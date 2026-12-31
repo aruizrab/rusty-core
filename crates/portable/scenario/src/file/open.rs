@@ -1,30 +1,44 @@
 //! What is added to a scenario while it runs.
 
 use std::collections::{BTreeMap, btree_map::Entry};
-use std::fmt;
+use std::fmt::{self, Display};
 use std::marker::PhantomData;
 use std::time::Duration;
 
 use rusty_core_types::{Gather as _, Supi};
-use serde::de::{MapAccess, Visitor};
+use serde::de::{IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_saphyr::Location;
 
-use super::profiles::ProfileFile;
-use super::{File, GroupFile, PhoneFile, Problems, StepFile, order, present, read, read_scenario};
-use crate::{Name, Problem, Scenario, spanned::Spanned};
+use super::phones::{PhoneFile, WrittenPhone};
+use super::profiles::{ProfileFile, Profiles, ReadProfiles};
+use super::{
+    File, GroupFile, Problems, StepFile, order, phones, present, read_scenario, read_tree,
+    read_type,
+};
+use crate::{Name, Problem, ProfileName, Scenario, spanned::Spanned, yaml::Yaml};
 
 /// A piece of a scenario file. All its times count from the moment at which it is added.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct PieceFile {
-    #[serde(default)]
+    #[serde(default, rename = "phones")]
+    written_phones: Section<WrittenPhone>,
+    /// Those of them that do nothing by themselves and are nowhere. The others are in `groups`.
+    #[serde(skip)]
     pub(super) phones: Section<PhoneFile>,
     #[serde(default)]
     pub(super) groups: Section<GroupFile>,
     /// New profiles for new groups. These can also have those of the run.
-    #[serde(default)]
-    pub(super) profiles: Section<Spanned<ProfileFile>>,
+    #[serde(default, rename = "profiles")]
+    #[expect(dead_code, reason = "they are read by themselves")]
+    written_profiles: Option<IgnoredAny>,
+    /// What these say.
+    #[serde(skip)]
+    pub(super) profiles: Section<Spanned<ProfileFile>, ProfileName>,
+    /// The presets that groups name themselves.
+    #[serde(skip)]
+    pub(super) presets: Profiles,
     /// New groups that are like one of the run. Only a piece can have them.
     #[serde(default)]
     pub(super) copies: Section<CopyFile>,
@@ -34,12 +48,12 @@ pub(super) struct PieceFile {
 }
 
 /// What belongs to each name, and where the name is.
-pub(super) struct Section<T> {
-    pub(super) named: BTreeMap<Name, T>,
-    places: BTreeMap<Name, Location>,
+pub(super) struct Section<T, N = Name> {
+    pub(super) named: BTreeMap<N, T>,
+    pub(super) places: BTreeMap<N, Location>,
 }
 
-impl<T> Default for Section<T> {
+impl<T, N> Default for Section<T, N> {
     fn default() -> Self {
         Self {
             named: BTreeMap::new(),
@@ -161,21 +175,44 @@ impl OpenScenario {
         // Empty lines in front of it make its places unique.
         let mut text = "\n".repeat(usize::try_from(known_lines).unwrap_or(usize::MAX));
         text.push_str(yaml);
-        let mut piece: PieceFile = read(&text).map_err(|problem| vec![shift(problem)])?;
+        let mut piece = PieceFile::read(&text, &self.file.profiles).map_err(shift_all)?;
         let mut problems = Problems::default();
         self.file.fill_copies(&mut piece, &mut problems);
         piece.move_to(now);
 
         self.file.check_new_names(&piece, &mut problems);
         let mut file = self.file.clone();
-        extend("profile", &mut file.profiles, piece.profiles, &mut problems);
+        extend(
+            |_, _| "a profile",
+            &mut file.profiles,
+            piece.profiles,
+            &mut problems,
+        );
+        for (name, preset) in piece.presets {
+            file.profiles.entry(name).or_insert(preset);
+        }
         let mut new = file.clone();
         new.phones = piece.phones.named.clone();
         new.groups = piece.groups.named.clone();
         let new_steps = piece.timeline.named.len();
-        extend("phone", &mut file.phones, piece.phones, &mut problems);
-        extend("group", &mut file.groups, piece.groups, &mut problems);
-        extend("step", &mut file.timeline, piece.timeline, &mut problems);
+        extend(
+            |_, _| "a phone",
+            &mut file.phones,
+            piece.phones,
+            &mut problems,
+        );
+        let what = |old: &GroupFile, new: &GroupFile| match (old.is_listed, new.is_listed) {
+            (true, true) => "a phone",
+            (false, false) => "a group",
+            _ => "something",
+        };
+        extend(what, &mut file.groups, piece.groups, &mut problems);
+        extend(
+            |_, _| "a step",
+            &mut file.timeline,
+            piece.timeline,
+            &mut problems,
+        );
         // With two of one name, other problems would not make sense.
         problems.into_result().map_err(shift_all)?;
         let mut problems = Problems {
@@ -227,8 +264,14 @@ fn lines(yaml: &str) -> u64 {
     yaml.bytes().filter(|octet| b"\r\n".contains(octet)).count() as u64 + 1
 }
 
-/// Adds `new` to `all`, and reports the names that are there already.
-fn extend<T>(what: &str, all: &mut BTreeMap<Name, T>, new: Section<T>, problems: &mut Problems) {
+/// Adds `new` to `all`, and reports the names that are there already. `what` says what an old and a new
+/// one with the same name are.
+fn extend<T, N: Ord + Display>(
+    what: impl Fn(&T, &T) -> &'static str,
+    all: &mut BTreeMap<N, T>,
+    new: Section<T, N>,
+    problems: &mut Problems,
+) {
     for (name, value) in new.named {
         match all.entry(name) {
             Entry::Vacant(free) => {
@@ -238,7 +281,8 @@ fn extend<T>(what: &str, all: &mut BTreeMap<Name, T>, new: Section<T>, problems:
                 let Some(&place) = new.places.get(taken.key()) else {
                     continue;
                 };
-                let message = format!("the run already has a {what} named {}", taken.key());
+                let what = what(taken.get(), &value);
+                let message = format!("the run already has {what} named {}", taken.key());
                 problems.add(place, message);
             }
         }
@@ -246,6 +290,35 @@ fn extend<T>(what: &str, all: &mut BTreeMap<Name, T>, new: Section<T>, problems:
 }
 
 impl PieceFile {
+    /// Fails at the first thing that it does not understand, or with all of that in the profiles.
+    /// `known` are the profiles of the run.
+    pub(super) fn read(yaml: &str, known: &Profiles) -> Result<Self, Vec<Problem>> {
+        let mut tree = read_tree(yaml).map_err(|problem| vec![problem])?;
+        if tree.value.is_empty() {
+            // Nothing at all is fine too, and reported elsewhere.
+            tree.value = Yaml::Map(Vec::new());
+        }
+        let mut piece: Self = read_type(&tree).map_err(|problem| vec![problem])?;
+        let mut problems = Problems::default();
+        let phones = std::mem::take(&mut piece.written_phones);
+        piece.phones.named = phones::sort(phones.named, &mut piece.groups.named, &mut problems);
+        problems.into_result()?;
+        for (name, place) in phones.places {
+            let is_plain = piece.phones.named.contains_key(&name);
+            let section = if is_plain {
+                &mut piece.phones.places
+            } else {
+                &mut piece.groups.places
+            };
+            section.insert(name, place);
+        }
+        let written = tree.value.get("profiles");
+        let read = ReadProfiles::new(written, piece.groups.named.values(), known)?;
+        piece.profiles = read.own;
+        piece.presets = read.presets;
+        Ok(piece)
+    }
+
     /// Makes its times those of the run.
     fn move_to(&mut self, now: Duration) {
         for step in self.timeline.named.values_mut() {
@@ -267,7 +340,8 @@ impl File {
                 problems.add(copy.count.referenced, message);
                 continue;
             }
-            let Some(original) = self.groups.get(&copy.of.value) else {
+            let original = self.groups.get(&copy.of.value);
+            let Some(original) = original.filter(|group| !group.is_listed) else {
                 let message = format!("the run has no group named {}", copy.of.value);
                 problems.add(copy.of.referenced, message);
                 continue;
@@ -326,6 +400,7 @@ impl File {
                 piece.groups.places.get(&group),
             );
             if let (Some(new), Some(&place)) = (new, place)
+                && !new.is_listed
                 && number <= new.count.value
             {
                 let message = format!(

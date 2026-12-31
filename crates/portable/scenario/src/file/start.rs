@@ -14,8 +14,8 @@ use serde_saphyr::Location;
 use super::timeline::{ActionWord, StepFile};
 use super::{File, Problems, Time, Word, present, without_default};
 use crate::{
-    Anchor, EventInterface, EventPattern, Name, SeenKind, Span, Start, When,
-    events::{ENCRYPTED, EXCHANGES, Exchange, Kind, REPORTS, TIMELINE},
+    Anchor, CellLimits, EventInterface, EventPattern, Name, SeenKind, Span, Start, When,
+    events::{ENCRYPTED, EXCHANGES, Exchange, Kind, NOT_SENT, REPORTS, TIMELINE},
     spanned::Spanned,
     start::in_order,
 };
@@ -514,6 +514,15 @@ impl File {
             && groups.any(|group| group.place().is_some() && group.gnbs.value.len() > 1)
     }
 
+    /// Whether a cell has a limit, from the start or because of a step.
+    fn can_limit_cells(&self) -> bool {
+        let usual = self.usual_limits().all;
+        let mut gnbs = self.gnbs.values();
+        let mut steps = self.timeline.values();
+        gnbs.any(|gnb| gnb.limits(&usual).cell != CellLimits::default())
+            || steps.any(|step| step.word() == ActionWord::ChangeLimits)
+    }
+
     /// What kind of node an event with this name is about.
     fn kind_of_event(&self, name: &Name) -> Option<Kind> {
         if self.groups.contains_key(name) {
@@ -591,9 +600,7 @@ impl File {
                 .collect()
         };
         let is_alone = match (&when.node, &when.peer) {
-            (Some(node), Some(peer)) => {
-                node.value == peer.value && !self.groups.contains_key(&node.value)
-            }
+            (Some(node), Some(peer)) => node.value == peer.value && !self.is_group(&node.value),
             _ => false,
         };
         if known.is_empty() || is_alone {
@@ -602,13 +609,13 @@ impl File {
             return;
         }
         let Some(name) = &when.name else { return };
-        if known
-            .iter()
-            .any(|names| names.contains(&name.value.as_str()))
-        {
+        let mut names: Vec<_> = known.concat();
+        if when.kind.value.0 == SeenKind::Sent || !self.can_limit_cells() {
+            names.retain(|name| *name != NOT_SENT);
+        }
+        if names.contains(&name.value.as_str()) {
             return;
         }
-        let mut names: Vec<_> = known.concat();
         names.sort_unstable();
         names.dedup();
         let is_message = when.kind.value.0 != SeenKind::Reported;

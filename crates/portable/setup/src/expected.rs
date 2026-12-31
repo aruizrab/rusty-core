@@ -55,6 +55,8 @@ pub struct Expected {
     /// The phones whose slices go away at times, with the one that does.
     #[serde(with = "crate::pairs")]
     without_slices: BTreeMap<NodeId, Snssai>,
+    /// Whether the network has limits, from the start or because of a step, so that nobody can say what happens.
+    pub has_limits: bool,
     now: Now,
 }
 
@@ -93,6 +95,7 @@ impl Told {
             Order::Phone(Command::OpenSession { .. } | Command::Ping { .. }) => Self::UseSession,
             Order::Phone(
                 Command::CloseSession(_)
+                | Command::StopWanting(_)
                 | Command::Move { .. }
                 | Command::Deregister
                 | Command::SwitchOff
@@ -117,6 +120,7 @@ impl Expected {
         let mut expected = Self {
             traffic,
             refused,
+            has_limits: scenario.has_limits(),
             ..Self::default()
         };
         expected.expect_outages(scenario);
@@ -133,6 +137,7 @@ impl Expected {
         now: Time,
     ) {
         self.refused.extend(refused);
+        self.has_limits |= all.has_limits();
         self.traffic.extend(traffic);
         self.expect_outages(all);
         if self.now.time == now {
@@ -207,7 +212,7 @@ impl Expected {
                 self.expect_closed((node, *session));
             }
             Order::Phone(Command::Ping { session, .. }) => self.expect_answer((node, *session)),
-            Order::Phone(Command::Move { .. }) | Order::Move { .. } => {}
+            Order::Phone(Command::Move { .. } | Command::StopWanting(_)) | Order::Move { .. } => {}
             Order::Phone(Command::Misbehave { .. }) | Order::Misbehave { .. } => {
                 self.expect_anything(node);
             }

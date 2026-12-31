@@ -106,6 +106,7 @@ pub(crate) fn decode(octets: &[u8]) -> ngap::Message {
 
 pub(crate) fn config() -> Config {
     Config {
+        rest_after: None,
         enforces_rates: false,
         protects: Protected {
             integrity: true,
@@ -215,6 +216,7 @@ pub(crate) fn connect() -> Uplink {
         cause: RrcEstablishmentCause::MoSignalling,
         s_tmsi: Some("004100000001".parse().expect("a valid identity")),
         nas: nas(0x41),
+        attempt: None,
         can_use_two: true,
     }
 }

@@ -44,7 +44,7 @@ limits:
     n2: {delay: 5ms}
     n3: {rate: 10Gbps, delay: 5ms, queue: 5MB}
   functions:
-    amf: {at_once: 4, time: 1ms, times: {InitialUEMessage: 5ms}, queue: 5000}
+    amf: {at_once: 4, time: 1ms, times: {InitialUeMessage: 5ms}, queue: 5000}
     upf: {user_plane: {packets: 1000000, rate: 10Gbps, queue: 5MB}}
 
 gnbs:
@@ -70,7 +70,8 @@ timeline:
 - **`change_limits` is a new word of the [timeline](0020-one-timeline.md#what).** A gNB as `who` means its cell, a
   link is named as for a fault, and a core function by its name. The keys are those above. A share, such as `"50%"`,
   is of what holds without any step, so two steps do not multiply. It is refused where there is no limit, while a
-  number can also set a new one. `for` and `undo` work. It counts as a fault only with `fault: true`, and then [labels
+  number can also set a new one. For a function, a share in `time` also counts for `times`, and anything else holds for
+  every message, so a step has no `times`. `for` and `undo` work. It counts as a fault only with `fault: true`, and then [labels
   what it does](#labels).
 - **A change does not lose what already waits.** Those messages go on at the new speed, also if the queue is now too
   long. Only new ones have to fit. When `phones` falls, nobody has to leave.
@@ -149,6 +150,36 @@ A cell is a gNB, and its two directions do not disturb each other.
   On Xn, this holds among signaling and among packets, each for itself, because packets do not wait for signaling that
   is sent again.
 - **`validate` refuses a queue that is too short for the longest packet**, on links and in cells.
+
+## Delays that vary
+
+A `delay` of a cell or link can be random, with the words that [traffic](../scenarios.md#traffic) has:
+`{each_time: {from: 4ms, to: 9ms}}`, `{each_time: {average: ...}}` or `{each_time: {median: ..., average: ...}}`
+([#1132](https://github.com/aruizrab/rusty-core/issues/1132), 2026-12-30).
+
+- **Messages do not draw a time each.** Nothing overtakes on a link, so on a busy one, each message would wait for the
+  slowest of those just before it. The more is sent, the closer all of them would come to the longest delay, which would
+  be nearly constant again.
+- **Instead, the delay of a way moves through its distribution**, as the queue of a router fills and empties. Points in
+  time have independent, normally distributed numbers, and between two points there is their weighted sum, with weights
+  whose squares add up to 1. So at each moment it is distributed normally too, and the place of this number in the normal
+  distribution is that of the delay in the one that the scenario asks for.
+- **The points are ten standard deviations of the delay apart**, or five times `at_most` if that is less. So moments
+  that are twice as far apart have independent delays. A real queue empties at most as fast as time
+  passes. Where the delay falls faster than that, messages arrive together, a little later than drawn. In a simulation of
+  400,000 messages on a busy link, this changed the average by less than 1% for a range, an exponential distribution
+  and a log-normal one with an average of 1.25 times the median, and by 12% for an average of 4 times the median. With
+  two standard deviations, it was up to 11%, and twice the average for the last one.
+- **A way is one direction of a link, or a phone in a cell.** A real cell delays phones for reasons of their own, such as
+  sending again what was lost on the air.
+- **It needs no state**, because the seed, the way and the time say everything. The last arrival of each way is kept
+  only until it has passed.
+- **It costs little more than a delay that is always the same.** 100,000 phones register and open a data session, all
+  recorded with `batch`, in 25 to 26 s without delays, 32 to 34 s with 5 ms on every interface, and 34 s with delays that
+  vary around that. For 200 phones, Valgrind counts 3.19, 3.25 and 3.32 million instructions for each. This was on a
+  shared cloud machine with 4 processors, on 30 December 2026.
+- **A bare range is refused**: `{from: 4ms, to: 9ms}` means elsewhere in a scenario that something is drawn once and
+  kept. A delay that each link draws once could get this form later.
 
 ## Core functions
 
@@ -315,10 +346,11 @@ tries again, is part of its description. Waits that the network asks for are 3GP
 
 ## How it repeats
 
-- **Integers only.** Rates, times and shares are integers, rounded always in the same way. The signal is the one float
-  before that, from the [radio model](../architecture.md#rules), and a table of whole dB turns it into an integer.
-- **Between the nodes, limits use no random numbers.** Only the time to wait in a refusal is one, from the node that
-  refuses. At the same moment, messages keep the order of their events.
+- **Integers only.** Rates, times and shares are integers, rounded always in the same way. Two floats come before that:
+  the signal from the [radio model](../architecture.md#rules), which a table of whole dB turns into an integer, and [delays
+  that vary](#delays-that-vary). What is not exact in IEEE 754 comes from `libm` there, so all platforms get the same.
+- **Between the nodes, only [delays that vary](#delays-that-vary) use random numbers**, from a hash of the seed, the
+  way and the time. The time to wait in a refusal is one too, from the node that refuses. At the same moment, messages keep the order of their events.
 - **A fault comes first.** It strikes a message when it is sent, and what is left of the message meets the limits when
   the delay of the fault is over. A lost one uses no capacity.
 - **What waits is part of the state of a run**, so [snapshots and forks](0017-snapshots.md) include it.

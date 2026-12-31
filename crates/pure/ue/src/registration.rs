@@ -45,6 +45,10 @@ pub(crate) struct Registration {
 }
 
 impl Registration {
+    pub(crate) const fn guti(&self) -> Option<Guti> {
+        self.guti
+    }
+
     fn stop_waiting(&mut self, ctx: &mut Ctx<'_>) {
         if let Some(timer) = self.answer_due.take() {
             ctx.cancel_timer(timer);
@@ -179,6 +183,7 @@ impl Phone {
             cause: RrcEstablishmentCause::MoSignalling,
             s_tmsi: guti.map(Guti::s_tmsi),
             nas: first.into(),
+            attempt: None,
             can_use_two: self.can_use_two(),
         };
         self.send_signaling(connect, ctx);

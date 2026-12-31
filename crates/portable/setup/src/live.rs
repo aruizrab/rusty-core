@@ -85,6 +85,7 @@ impl<R: Randomness> LiveCore<R> {
             ciphering: nas_algorithm(configuration.ciphering),
             periodic_update: configuration.periodic_update,
             session_inactivity_timer: None,
+            rest: amf::Rest::No,
             subscribers: subscribers(keys)?,
             home_network_keys: home_network_keys.gather(),
             allowed_gnbs: allowed.map(|gnbs| gnbs.keys().copied().gather()),

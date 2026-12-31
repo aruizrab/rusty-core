@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::ptr;
+use std::time::Duration;
 
 use rusty_core_codec::stream::MAX_STREAMS;
 use rusty_core_types::{Gather as _, PduSessionId, Snssai};
@@ -11,7 +13,9 @@ use serde::{Deserialize, Deserializer};
 use serde_saphyr::Location;
 
 use super::groups::GroupFile;
+use super::open::Section;
 use super::radio::{MobilityFile, Place, belongs_into_group};
+use super::timeline::ActionWord;
 use super::traffic::{self, StreamFile, TrafficFile};
 use super::user_plane::{chosen_server, no_server};
 use super::{
@@ -19,12 +23,25 @@ use super::{
     check_requested_slices, present, requested_slices, without_default,
 };
 use crate::{
-    Authentication, Device, GroupStream, GroupTraffic, Mix, Name, Portion, Profile, Subscription,
-    faults::DATA_NETWORK, profile::rounded, spanned::Spanned,
+    Authentication, FirstBurst, GroupStream, GroupTraffic, Mix, Name, Portion, Problem, Profile,
+    ProfileName, Subscription,
+    faults::DATA_NETWORK,
+    presets::{self, Presets},
+    profile::rounded,
+    spanned::Spanned,
+    yaml::{Node, Yaml},
 };
 
+/// When something can happen first, for the phones of a group, or for those of them with a profile. That
+/// is a registration, or the opening of this data session by a step.
+type Beginnings<'a> = BTreeMap<(Name, Option<&'a ProfileName>, Option<PduSessionId>), Duration>;
+
+/// How many percent of the phones with these keys begin a stream in so many nanoseconds. Many groups
+/// can have the same profile, and working it out takes a while.
+type Shares = BTreeMap<(*const ProfileFile, Name, u64), u8>;
+
 /// The section `profiles`.
-pub(super) type Profiles = BTreeMap<Name, Spanned<ProfileFile>>;
+pub(super) type Profiles = BTreeMap<ProfileName, Spanned<ProfileFile>>;
 
 /// Makes a struct with the keys of a profile after its own. Serde has `flatten` for that, but
 /// would lose the places of the values and accept unknown keys.
@@ -32,12 +49,12 @@ macro_rules! with_profile_keys {
     (
         $(#[$about:meta])*
         $visibility:vis struct $name:ident {
-            $($(#[$about_key:meta])* $key:ident: $type:ty,)*
+            $($(#[$about_key:meta])* $key_visibility:vis $key:ident: $type:ty,)*
         }
     ) => {
         $(#[$about])*
         $visibility struct $name {
-            $($(#[$about_key])* $key: $type,)*
+            $($(#[$about_key])* $key_visibility $key: $type,)*
             /// What the core knows about these phones.
             #[serde(default, deserialize_with = "present")]
             #[schemars(with = "Subscription", extend("default" = "valid"))]
@@ -67,13 +84,9 @@ macro_rules! with_profile_keys {
             #[serde(default, deserialize_with = "present")]
             #[schemars(with = "Time", transform = without_default)]
             pub(super) open_session_after: Option<Spanned<Time>>,
-            /// What kind of device the phones are, which decides their traffic unless `traffic` does.
-            #[serde(default, deserialize_with = "present")]
-            #[schemars(with = "Device", transform = without_default)]
-            pub(super) device: Option<Spanned<Word<Device>>>,
             /// What each phone sends and gets while it has its data sessions, until one second before
-            /// the end of the run: up to 32 streams by name, such as one for each app. If this and
-            /// `device` are absent, nothing.
+            /// the end of the run: up to 32 streams by name, such as one for each app. If
+            /// absent, nothing.
             #[serde(default, deserialize_with = "present")]
             #[schemars(
                 with = "BTreeMap<Name, StreamFile>",
@@ -86,8 +99,8 @@ macro_rules! with_profile_keys {
             #[serde(default, deserialize_with = "present")]
             #[schemars(with = "Name", extend("default" = DATA_NETWORK))]
             pub(super) server: Option<Spanned<Name>>,
-            /// How the phones move from when they first register on, if their group says where they are. If
-            /// absent, each one stays at a random place in the `area` of the group.
+            /// How the phones move from when they first register on, if they or their group say where they are. If
+            /// absent, each one stays at its `position` or at a random place in the `area`.
             #[serde(default, deserialize_with = "present")]
             #[schemars(with = "MobilityFile", transform = without_default)]
             pub(super) mobility: Option<Spanned<MobilityFile>>,
@@ -100,7 +113,130 @@ with_profile_keys! {
     /// What phones are and do by themselves. The phones of a group can have different profiles.
     #[derive(Clone, Default, Deserialize, JsonSchema)]
     #[serde(deny_unknown_fields)]
-    pub(super) struct ProfileFile {}
+    pub(super) struct ProfileFile {
+        /// The preset on which this profile builds, such as `simple_phone/1`. All other keys change
+        /// it: they replace its values, except that streams are changed one by one. `none` takes
+        /// something out.
+        #[serde(default, deserialize_with = "present")]
+        #[schemars(skip)]
+        pub(super) preset: Option<Spanned<ProfileName>>,
+        /// The preset whose values are written out in this profile. This only informs.
+        #[serde(default, deserialize_with = "present")]
+        #[schemars(with = "ProfileName", transform = without_default)]
+        pub(super) based_on: Option<Spanned<ProfileName>>,
+    }
+}
+
+/// The profiles of a file and the presets that its groups use.
+#[derive(Default)]
+pub(super) struct ReadProfiles {
+    /// Those in its section `profiles`.
+    pub(super) own: Section<Spanned<ProfileFile>, ProfileName>,
+    /// Those that a group names without a profile of its own.
+    pub(super) presets: Profiles,
+}
+
+impl ReadProfiles {
+    /// Reads the section `profiles`. `known` are those of the run to which this is added.
+    ///
+    /// A profile can only be read as such once the values of its preset are in it.
+    pub(super) fn new<'a>(
+        written: Option<&Node>,
+        groups: impl Iterator<Item = &'a GroupFile>,
+        known: &Profiles,
+    ) -> Result<Self, Vec<Problem>> {
+        let mut read = Self::default();
+        let mut problems = Problems::default();
+        let mut presets = Presets::default();
+        if let Some(written) = written {
+            if let Yaml::Map(profiles) = &written.value {
+                for (name, profile) in profiles {
+                    read.add_own(name, profile.clone(), &mut presets, &mut problems);
+                }
+            } else {
+                problems.add(written.referenced, "expected mapping start".to_owned());
+            }
+        }
+        for group in groups {
+            let Some(mix) = &group.profile else { continue };
+            for (at, name) in mix.value.names(mix.referenced) {
+                let is_known = read.own.named.contains_key(name) || known.contains_key(name);
+                if name.preset().is_some() && !is_known {
+                    read.add_preset(at, name, &mut presets, &mut problems);
+                }
+            }
+        }
+        problems.into_result()?;
+        Ok(read)
+    }
+
+    fn add_own(
+        &mut self,
+        name: &Node,
+        profile: Node,
+        presets: &mut Presets,
+        problems: &mut Problems,
+    ) {
+        let at = name.referenced;
+        let name = match ProfileName::try_from(name.name().to_owned()) {
+            Ok(name) => name,
+            Err(message) => return problems.add(at, message),
+        };
+        if name.preset().is_some() && profile.value.get("based_on").is_none() {
+            let message =
+                "only presets have a `/` in their names, so give this profile another one";
+            problems.add(at, message.to_owned());
+            return;
+        }
+        let place = profile.referenced;
+        let Some(keys) = read_keys(profile, presets, problems) else {
+            return;
+        };
+        if let (Some(_), Some(based_on)) = (&keys.preset, &keys.based_on) {
+            let message = "`based_on` only informs if the values of a preset are written out. Remove \
+                           it, because this profile has `preset`";
+            problems.add(based_on.referenced, message.to_owned());
+        }
+        self.own.places.insert(name.clone(), at);
+        self.own.named.insert(name, Spanned::new(keys, place));
+    }
+
+    fn add_preset(
+        &mut self,
+        at: Location,
+        name: &ProfileName,
+        presets: &mut Presets,
+        problems: &mut Problems,
+    ) {
+        if self.presets.contains_key(name) {
+            return;
+        }
+        let values = match presets.values(name.as_str(), at) {
+            Ok(values) => values,
+            Err(message) => return problems.add(at, message),
+        };
+        if let Some(mut keys) = read_keys(values, presets, problems) {
+            keys.preset = Some(Spanned::new(name.clone(), at));
+            self.presets.insert(name.clone(), Spanned::new(keys, at));
+        }
+    }
+}
+
+fn read_keys(profile: Node, presets: &mut Presets, problems: &mut Problems) -> Option<ProfileFile> {
+    let merged = presets.merge(profile, problems)?;
+    let read = merged.node.read().map(|mut keys: ProfileFile| {
+        if let Some(traffic) = &mut keys.traffic {
+            for (at, message) in &mut traffic.value.wrong {
+                merged.explain_missing(*at, message);
+            }
+        }
+        keys
+    });
+    read.map_err(|wrong| {
+        let (at, message) = merged.explain(wrong);
+        problems.add(at, message);
+    })
+    .ok()
 }
 
 /// Which profiles the phones of a group have: the name of one, a list of names for equal parts, or names with
@@ -109,16 +245,16 @@ with_profile_keys! {
 #[schemars(untagged, rename = "Mix")]
 pub(super) enum MixFile {
     /// All phones have this one.
-    One(Name),
+    One(ProfileName),
     /// Each of these has the same number of phones, or one more than others.
     Equal(
-        #[schemars(with = "Vec<Name>", length(min = 1, max = Mix::MOST), extend("uniqueItems" = true))]
-         Vec<Spanned<Name>>,
+        #[schemars(with = "Vec<ProfileName>", length(min = 1, max = Mix::MOST), extend("uniqueItems" = true))]
+         Vec<Spanned<ProfileName>>,
     ),
     /// Each of these has its share of the phones.
     Shares(
-        #[schemars(with = "BTreeMap<Name, Percent>", extend("minProperties" = 1))]
-        Vec<(Spanned<Name>, Spanned<Percent>)>,
+        #[schemars(with = "BTreeMap<ProfileName, Percent>", extend("minProperties" = 1))]
+        Vec<(Spanned<ProfileName>, Spanned<Percent>)>,
     ),
 }
 
@@ -138,7 +274,7 @@ impl<'de> Deserialize<'de> for MixFile {
             }
 
             fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<MixFile, E> {
-                let name = Name::try_from(name.to_owned()).map_err(E::custom)?;
+                let name = ProfileName::try_from(name.to_owned()).map_err(E::custom)?;
                 Ok(MixFile::One(name))
             }
 
@@ -166,7 +302,7 @@ impl<'de> Deserialize<'de> for MixFile {
 /// The phones of a group that get one of the profiles of its mix.
 #[derive(Clone)]
 pub(super) struct Part {
-    pub(super) name: Name,
+    pub(super) name: ProfileName,
     at: Location,
     /// How many there are in this part and all before it.
     until: u32,
@@ -174,6 +310,21 @@ pub(super) struct Part {
 }
 
 impl MixFile {
+    /// Its names and where they are. `at` is where the mix is.
+    fn names(&self, at: Location) -> Vec<(Location, &ProfileName)> {
+        match self {
+            Self::One(name) => vec![(at, name)],
+            Self::Equal(names) => {
+                let names = names.iter();
+                names.map(|name| (name.referenced, &name.value)).collect()
+            }
+            Self::Shares(shares) => {
+                let names = shares.iter().map(|(name, _)| name);
+                names.map(|name| (name.referenced, &name.value)).collect()
+            }
+        }
+    }
+
     /// Its parts for a group with this many phones, sorted by their names. `at` is where the mix is.
     pub(super) fn parts(&self, at: Location, all: u32) -> Vec<Part> {
         let mut parts: Vec<_> = match self {
@@ -213,7 +364,7 @@ impl MixFile {
 
 /// The one with this name among parts that are sorted by it. Many steps look for the same few, so
 /// this must not go through all.
-pub(super) fn part_of<'a>(parts: &'a [Part], name: &Name) -> Option<&'a Part> {
+pub(super) fn part_of<'a>(parts: &'a [Part], name: &ProfileName) -> Option<&'a Part> {
     let place = parts.binary_search_by_key(&name, |part| &part.name);
     parts.get(place.ok()?)
 }
@@ -222,7 +373,7 @@ pub(super) fn part_of<'a>(parts: &'a [Part], name: &Name) -> Option<&'a Part> {
 #[derive(Clone, Copy)]
 pub(super) struct PortionFile<'a> {
     /// The name of their profile, if they have one.
-    pub(super) name: Option<&'a Name>,
+    pub(super) name: Option<&'a ProfileName>,
     /// Where the group says that, or else something of the group itself.
     pub(super) at: Location,
     /// How many there are in this portion and all before it.
@@ -262,7 +413,6 @@ impl<'a> PortionFile<'a> {
             slice: self.only_slice(),
             requested_slices: requested_slices(self.either(|keys| &keys.requested_slices).cloned()),
             open_session_after: (self.keys.open_session_after.as_ref()).map(|wait| wait.value.0),
-            device: self.keys.device.as_ref().map(|device| device.value.0),
             traffic: streams.map(|streams| GroupTraffic {
                 streams,
                 real_percent: real_packets.map_or(100, |share| share.value.0),
@@ -284,6 +434,20 @@ const ABOUT_SUBSCRIBERS: [&str; 5] = [
 ];
 
 impl ProfileFile {
+    /// The preset that it is made of.
+    fn preset(&self) -> Option<&Spanned<ProfileName>> {
+        self.preset.as_ref().or(self.based_on.as_ref())
+    }
+
+    /// Whether this value of it comes from its preset.
+    fn is_of_preset<T>(&self, value: &Spanned<T>) -> bool {
+        // Values that come from there are said to be where its name is.
+        let place = |at: Location| (at.line(), at.column());
+        let mut preset = self.preset.iter();
+        self.based_on.is_some()
+            || preset.any(|preset| place(preset.referenced) == place(value.referenced))
+    }
+
     /// Its keys that are there, and where.
     fn present(&self) -> impl Iterator<Item = (&'static str, Location)> {
         fn place<T>(value: Option<&Spanned<T>>) -> Option<Location> {
@@ -296,10 +460,12 @@ impl ProfileFile {
             slice,
             requested_slices,
             open_session_after,
-            device,
             traffic,
             server,
             mobility,
+            // These say nothing about the phones.
+            preset: _,
+            based_on: _,
         } = self;
         let all = [
             ("subscription", place(subscription.as_ref())),
@@ -307,7 +473,6 @@ impl ProfileFile {
             ("slice", place(slice.as_ref())),
             ("requested_slices", place(requested_slices.as_ref())),
             ("open_session_after", place(open_session_after.as_ref())),
-            ("device", place(device.as_ref())),
             ("traffic", place(traffic.as_ref())),
             ("server", place(server.as_ref())),
             ("mobility", place(mobility.as_ref())),
@@ -317,7 +482,13 @@ impl ProfileFile {
 
     /// Whether such phones send or get traffic.
     pub(super) const fn sends(&self) -> bool {
-        self.device.is_some() || self.traffic.is_some()
+        self.traffic.is_some()
+    }
+
+    /// Whether they move by themselves if they have a place.
+    pub(super) fn moves(&self) -> bool {
+        let mobility = self.mobility.as_ref();
+        mobility.is_some_and(|mobility| !mobility.value.is_still())
     }
 
     /// Whether they do so as soon as they have the session of `open_session_after`.
@@ -328,33 +499,26 @@ impl ProfileFile {
 
     /// How many streams each of them has, before anybody looks whether that makes sense.
     pub(super) fn count_streams(&self) -> usize {
-        match &self.traffic {
-            Some(traffic) => traffic.value.count(),
-            None => (self.device.as_ref()).map_or(0, |device| device.value.0.streams().len()),
-        }
+        let traffic = self.traffic.as_ref();
+        traffic.map_or(0, |traffic| traffic.value.count())
     }
 
     /// The data sessions that the traffic uses, each with a place.
     pub(super) fn used_sessions(&self) -> Vec<(Location, PduSessionId)> {
-        match (&self.traffic, &self.device) {
-            (Some(traffic), _) => traffic::sessions(&traffic.value).collect(),
-            (None, Some(device)) => vec![(device.referenced, DEFAULT_SESSION)],
-            (None, None) => Vec::new(),
-        }
+        let traffic = self.traffic.iter();
+        let sessions = traffic.flat_map(|traffic| traffic::sessions(&traffic.value));
+        sessions.collect()
     }
 
     /// The key that says what they send.
     pub(super) fn traffic_place(&self) -> Option<Location> {
-        let traffic = self.traffic.as_ref().map(|traffic| traffic.referenced);
-        traffic.or(self.device.as_ref().map(|device| device.referenced))
+        self.traffic.as_ref().map(|traffic| traffic.referenced)
     }
 
     /// What they send and get.
     fn streams(&self) -> Option<BTreeMap<Name, GroupStream>> {
-        match (&self.traffic, &self.device) {
-            (Some(traffic), _) => Some(traffic::streams(&traffic.value)),
-            (None, device) => device.as_ref().map(|device| device.value.0.streams()),
-        }
+        let traffic = self.traffic.as_ref();
+        traffic.map(|traffic| traffic::streams(&traffic.value))
     }
 
     /// Reports what is wrong in what the phones do.
@@ -408,7 +572,7 @@ impl GroupFile {
     /// Those of its [`portions`](Self::portions) that have one of these profiles, which are sorted.
     pub(super) fn portions_with<'a>(
         &'a self,
-        chosen: &[Name],
+        chosen: &[ProfileName],
         profiles: &'a Profiles,
     ) -> Vec<PortionFile<'a>> {
         let parts = chosen.iter().filter_map(|name| part_of(&self.parts, name));
@@ -432,6 +596,7 @@ impl GroupFile {
         let portions = self.portions(profiles).into_iter();
         let portions = portions.map(|portion| Portion {
             name: portion.name.cloned(),
+            preset: portion.keys.preset().map(|preset| preset.value.clone()),
             until: portion.until,
             profile: portion.profile(&self),
         });
@@ -441,31 +606,21 @@ impl GroupFile {
     /// Reports a mix that does not say who gets which profile, and keys that are in the wrong place.
     pub(super) fn check_mix(&self, profiles: &Profiles, problems: &mut Problems) {
         let Some(mix) = &self.profile else { return };
-        let names: Vec<_> = match &mix.value {
-            MixFile::One(name) => vec![(mix.referenced, name)],
-            MixFile::Equal(names) => {
-                let names = names.iter();
-                names.map(|name| (name.referenced, &name.value)).collect()
-            }
-            MixFile::Shares(shares) => {
-                for (_, share) in shares {
-                    if share.value.0 == 0 {
-                        let message = "no phone would have this profile, so leave it out";
-                        problems.add(share.referenced, message.to_owned());
-                    }
+        let names = mix.value.names(mix.referenced);
+        if let MixFile::Shares(shares) = &mix.value {
+            for (_, share) in shares {
+                if share.value.0 == 0 {
+                    let message = "no phone would have this profile, so leave it out";
+                    problems.add(share.referenced, message.to_owned());
                 }
-                let sum = shares.iter().map(|(_, share)| u64::from(share.value.0));
-                let sum: u64 = sum.sum();
-                if !shares.is_empty() && sum != 100 {
-                    let message = format!("these shares have to add up to 100%, but give {sum}%");
-                    problems.add(mix.referenced, message);
-                }
-                let shares = shares.iter();
-                shares
-                    .map(|(name, _)| (name.referenced, &name.value))
-                    .collect()
             }
-        };
+            let sum = shares.iter().map(|(_, share)| u64::from(share.value.0));
+            let sum: u64 = sum.sum();
+            if !shares.is_empty() && sum != 100 {
+                let message = format!("these shares have to add up to 100%, but give {sum}%");
+                problems.add(mix.referenced, message);
+            }
+        }
         if names.is_empty() {
             let message = "this needs at least one profile".to_owned();
             problems.add(mix.referenced, message);
@@ -482,19 +637,21 @@ impl GroupFile {
         for (key, at) in self.own.present() {
             if !ABOUT_SUBSCRIBERS.contains(&key) {
                 let message = format!(
-                    "`{key}` belongs into a profile, because this group has the key `profile`"
+                    "`{key}` belongs into a profile, because this {} has the key `profile`",
+                    self.kind()
                 );
                 problems.add(at, message);
                 continue;
             }
-            let has_it = |name: &&(_, &Name)| {
+            let has_it = |name: &&(_, &ProfileName)| {
                 let profile = profiles.get(name.1);
                 profile.is_some_and(|profile| profile.value.present().any(|(own, _)| own == key))
             };
             if let Some((_, name)) = names.iter().take(Mix::MOST).find(has_it) {
                 let message = format!(
-                    "the profile {name} has `{key}` too. Either the group or its profiles can say \
-                     it"
+                    "the profile {name} has `{key}` too. Either the {} or its profiles can say \
+                     it",
+                    self.kind()
                 );
                 problems.add(at, message);
             }
@@ -503,7 +660,7 @@ impl GroupFile {
     }
 }
 
-pub(super) fn no_profile(name: &Name) -> String {
+pub(super) fn no_profile(name: &ProfileName) -> String {
     format!("there is no profile named {name}")
 }
 
@@ -516,7 +673,7 @@ impl File {
             if let Some(server) = &profile.value.server
                 && !profile.value.sends()
             {
-                problems.add(server.referenced, without_traffic("server", false));
+                problems.add(server.referenced, without_traffic("server", None));
             }
         }
     }
@@ -549,9 +706,97 @@ impl File {
         chosen.gather()
     }
 
+    /// The earliest moment at which phones of each group can register or open a data session by a
+    /// step.
+    fn beginnings(&self) -> Beginnings<'_> {
+        let windows = self.windows();
+        // Many steps can share those who do them, so each of these is looked at only once.
+        let mut earliest = BTreeMap::new();
+        for (name, step) in &self.timeline {
+            let session = match step.word() {
+                ActionWord::Register => None,
+                ActionWord::OpenSession => Some(step.session()),
+                _ => continue,
+            };
+            let Some(window) = windows.get(name) else {
+                continue;
+            };
+            let known = &*step.members.of;
+            let entry = earliest.entry((ptr::from_ref(known), session));
+            let (_, at) = entry.or_insert((known, window.first));
+            *at = window.first.min(*at);
+        }
+        let mut beginnings = Beginnings::new();
+        for ((_, session), (known, first)) in earliest {
+            for who in known.present() {
+                let group = self.groups.get_key_value(who).map(|(name, _)| name);
+                let Some(group) = group.cloned().or_else(|| self.group_of(who)) else {
+                    continue;
+                };
+                let profiles = known.profiles.iter().map(Some);
+                let of_all = known.profiles.is_empty().then_some(None);
+                for profile in profiles.chain(of_all) {
+                    let at = beginnings.entry((group.clone(), profile, session));
+                    let at = at.or_insert(first);
+                    *at = first.min(*at);
+                }
+            }
+        }
+        beginnings
+    }
+
+    /// Says which streams hardly any of these phones begin before the run ends, even if all have
+    /// their data session as early as the first of them can.
+    fn say_rare_streams(
+        &self,
+        group: &Name,
+        portion: &PortionFile<'_>,
+        beginnings: &Beginnings<'_>,
+        shares: &mut Shares,
+        hints: &mut Problems,
+    ) {
+        let earliest = |session: Option<PduSessionId>| {
+            let profiles = [None, portion.name].into_iter();
+            let found = profiles
+                .filter_map(|profile| beginnings.get(&(group.clone(), profile, session)).copied());
+            found.min()
+        };
+        for (name, stream) in portion.keys.streams().into_iter().flatten() {
+            let wait = portion.keys.open_session_after.as_ref();
+            let wait = wait.filter(|_| stream.session == DEFAULT_SESSION);
+            let by_itself =
+                wait.and_then(|wait| Some(earliest(None)?.saturating_add(wait.value.0)));
+            let by_step = earliest(Some(stream.session));
+            let Some(begins) = by_itself.into_iter().chain(by_step).min() else {
+                continue;
+            };
+            let left = self.traffic_end().saturating_sub(begins).as_nanos();
+            let left = u64::try_from(left).unwrap_or(u64::MAX);
+            let key = (ptr::from_ref(portion.keys), name.clone(), left);
+            let percent = *(shares.entry(key)).or_insert_with(|| stream.begins_within(left));
+            if percent < 10 {
+                let message = format!(
+                    "the run is too short for the stream {name}: only about {} of these phones begin \
+                     it before the end. A longer run, an earlier data session or a shorter `{}` helps",
+                    match percent {
+                        0 => "1% or less".to_owned(),
+                        _ => format!("{percent}%"),
+                    },
+                    match stream.first {
+                        FirstBurst::After(_) => "first",
+                        FirstBurst::Every | FirstBurst::Random => "every",
+                    }
+                );
+                hints.add(portion.at, message);
+            }
+        }
+    }
+
     /// What is not wrong, but probably not what somebody wants.
     pub(super) fn profile_hints(&self, hints: &mut Problems) {
-        for group in self.groups.values() {
+        let beginnings = self.beginnings();
+        let mut shares = Shares::new();
+        for (group_name, group) in &self.groups {
             let portions = group.portions(&self.profiles);
             for portion in &portions {
                 if let Some(name) = portion.name
@@ -564,14 +809,25 @@ impl File {
                     hints.add(portion.at, message);
                 }
             }
+            for portion in portions.iter().filter(|portion| portion.count > 0) {
+                self.say_rare_streams(group_name, portion, &beginnings, &mut shares, hints);
+            }
             let mut moving = portions.iter();
             if group.place().is_none()
-                && let Some(moving) = moving.find(|portion| portion.keys.mobility.is_some())
+                && let Some(moving) = moving.find(|portion| {
+                    let mobility = portion.keys.mobility.as_ref();
+                    mobility.is_some_and(|mobility| !portion.keys.is_of_preset(mobility))
+                })
             {
                 let own = moving.keys.mobility.as_ref();
                 let own = own.filter(|_| moving.name.is_none());
-                let message = "`mobility` has no effect in this group, because it does not say where \
-                               its phones are, with `area` or `points`";
+                let message = if group.is_listed {
+                    "`mobility` has no effect on this phone, because it does not say where it is, with \
+                     `position`, `area` or `points`"
+                } else {
+                    "`mobility` has no effect in this group, because it does not say where its phones \
+                     are, with `area` or `points`"
+                };
                 hints.add(
                     own.map_or(moving.at, |own| own.referenced),
                     message.to_owned(),
@@ -582,8 +838,29 @@ impl File {
         let used = used.flat_map(|group| group.portions(&self.profiles));
         let used: std::collections::BTreeSet<_> = used.filter_map(|portion| portion.name).gather();
         for (name, profile) in &self.profiles {
+            if let Some(preset) = &profile.value.preset
+                && let Some(newer) = presets::newer(&preset.value)
+            {
+                let message = format!("there is a newer version of this preset, {newer}");
+                hints.add(preset.referenced, message);
+            }
+            if let Some(preset) = &profile.value.based_on {
+                let name = &preset.value;
+                let is_alone = profile.value.present().next().is_none();
+                let message = presets::unknown_one(name).or_else(|| {
+                    is_alone.then(|| {
+                        format!(
+                            "`based_on` only informs, so these phones do nothing by themselves. To \
+                             get the values of the preset, write `preset: {name}`"
+                        )
+                    })
+                });
+                if let Some(message) = message {
+                    hints.add(preset.referenced, message);
+                }
+            }
             if !used.contains(name) {
-                let message = format!("no group has the profile {name}");
+                let message = format!("no phone has the profile {name}");
                 hints.add(profile.referenced, message);
             }
         }
@@ -591,10 +868,11 @@ impl File {
 }
 
 /// What is wrong with a key about traffic if there is none.
-pub(super) fn without_traffic(key: &str, has_profiles: bool) -> String {
-    if has_profiles {
-        format!("`{key}` needs a profile with the key `device` or `traffic` in this group")
+/// `whose` says whether this is about a group or a phone, if that has profiles.
+pub(super) fn without_traffic(key: &str, whose: Option<&str>) -> String {
+    if let Some(whose) = whose {
+        format!("`{key}` needs a profile with the key `traffic` in this {whose}")
     } else {
-        format!("`{key}` needs the key `device` or `traffic`")
+        format!("`{key}` needs the key `traffic`")
     }
 }

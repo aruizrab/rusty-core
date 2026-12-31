@@ -51,11 +51,13 @@ impl Labels {
             .extend(shown.map(|step| step.name.clone()));
     }
 
-    /// The label of the next event. Has to see every event of a run, in their order.
+    /// The label of the next event. Has to see every event of a run, in their order. `from_limit` is that of the step
+    /// that holds for the limit of the event, if there is one (ADR 22).
     pub(super) fn next(
         &mut self,
         event: &RunEvent<'_, Message, Timer, Event>,
         steps: &[NamedStep],
+        from_limit: Option<u64>,
     ) -> Option<u64> {
         let id = event.id.as_u64();
         // Without a cause, an event has no label. But what it causes can have one.
@@ -67,6 +69,7 @@ impl Labels {
                 of_step.or_else(|| Some(self.pending.get(&cause)?.label))
             }),
         };
+        let label = from_limit.or(label);
         match &event.kind {
             // It is about a whole interval, and not only about its cause.
             EventKind::Reported(Event::Measured(_)) => return None,
@@ -203,6 +206,7 @@ mod tests {
     use rusty_core_node::{Observer, Time};
     use rusty_core_scenario::Scenario;
     use rusty_core_setup::{AnyNode, CellLimits, LinkKind, LinkLimits, NetworkLimits, Simulation};
+    use rusty_core_types::Random;
 
     use super::*;
 
@@ -234,7 +238,7 @@ mod tests {
 
     impl Observer<AnyNode> for Open {
         fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
-            self.labels.next(event, &self.steps);
+            self.labels.next(event, &self.steps, None);
             let id = event.id.as_u64();
             let cause = event.cause.map(EventId::as_u64);
             match &event.kind {
@@ -313,14 +317,14 @@ mod tests {
         let limits = CellLimits {
             downlink: NonZeroU64::new(20_000),
             uplink: NonZeroU64::new(20_000),
-            delay: Duration::from_millis(1),
+            delay: Random::Fixed(1_000_000),
             queue: Some(100),
             phones: Some(8),
         };
         let cells = gnbs.map(|(id, _)| (id, limits)).collect();
         let link = |rate, queue| LinkLimits {
             rate: NonZeroU64::new(rate),
-            delay: Duration::from_millis(1),
+            delay: Random::Fixed(1_000_000),
             queue: Some(queue),
         };
         let links = BTreeMap::from([

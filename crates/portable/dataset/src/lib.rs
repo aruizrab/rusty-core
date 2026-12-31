@@ -10,6 +10,7 @@
 
 mod capture;
 mod decrypt;
+mod history;
 mod keys;
 mod manifest;
 mod news;
@@ -17,6 +18,7 @@ mod openmetrics;
 mod pcapng;
 mod private;
 mod sctp;
+mod start;
 mod tables;
 mod udp;
 mod validation;
@@ -27,10 +29,8 @@ use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::net::Ipv4Addr;
 
-use rusty_core_crypto::Direction;
-use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_node::{EventKind, NodeId, Observed, Observer, RunEvent};
-use rusty_core_scenario::{Configuration, Interface, Scenario, TableFormat};
+use rusty_core_scenario::{Configuration, Interface, Preset, Scenario, TableFormat};
 use rusty_core_setup::{
     AnyNode, Event, Message, Simulation, Timer, antennas, nas_ciphering, outside_name,
 };
@@ -39,6 +39,8 @@ use serde::Serialize;
 
 use capture::{N1Capture, SctpCapture, UdpCapture};
 use decrypt::{Copy, Decrypter};
+pub use history::History;
+use history::{Secrets, on_n1};
 use keys::{Authentications, KeyLog};
 use manifest::{Hashing, Manifest};
 pub use manifest::{Missing, Moment, Parent, ReachedLimit};
@@ -47,6 +49,7 @@ pub use openmetrics::CurrentMetrics;
 use openmetrics::OpenMetrics;
 use private::Privacy;
 use sctp::Protocol;
+use start::Start;
 pub use tables::Needed;
 pub use tables::{Content, INTERFACES, KINDS, Row, Rows};
 use tables::{PhoneTable, Sent, Tables};
@@ -54,6 +57,7 @@ use validation::{Captured, Lost, Seen};
 pub use version::VERSION;
 
 const SCENARIO: &str = "scenario.yaml";
+const SCENARIO_FULL: &str = "scenario-full.yaml";
 const CONFIGURATION: &str = "configuration.yaml";
 const N1: &str = "n1.pcapng";
 const N1_DECRYPTED: &str = "n1-decrypted.pcapng";
@@ -69,6 +73,7 @@ const PHONES_JSONL: &str = "phones.jsonl";
 const PHONES_PARQUET: &str = "phones.parquet";
 const METRICS: &str = "metrics.txt";
 const SNAPSHOT: &str = "snapshot.json";
+const START: &str = "start.json";
 const VALIDATION: &str = "validation.json";
 const MANIFEST: &str = "manifest.json";
 
@@ -143,7 +148,11 @@ impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
         let manifest = Manifest::new(scenario);
         let tables = &scenario.capture.tables;
         let mut recorder = Self::start(rows, tables, manifest, names, addresses, create)?;
+        recorder.seen = Seen::new(scenario);
         recorder.write(SCENARIO, yaml.as_bytes())?;
+        if let Some(full) = Preset::write_out(yaml) {
+            recorder.write(SCENARIO_FULL, full.as_bytes())?;
+        }
         for format in tables {
             let name = match format {
                 TableFormat::Jsonl => PHONES_JSONL,
@@ -167,6 +176,60 @@ impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
             recorder.authentications = Some(Authentications::new(scenario));
         }
         recorder.capture_all(&scenario.capture.interfaces)?;
+        Ok(recorder)
+    }
+
+    /// Starts a dataset in the middle of a run. It has everything that happens from now on, and a
+    /// list of what there is.
+    ///
+    /// `history` has followed the run from its start, and `simulation` is the run as it is now.
+    /// `scenario` and `yaml` are those that the run started with. If nothing has happened yet, this
+    /// is the same as [`Recorder::new`].
+    ///
+    /// # Errors
+    ///
+    /// If a file cannot be created or written.
+    pub fn join(
+        history: &History,
+        simulation: &Simulation,
+        scenario: &Scenario,
+        yaml: &str,
+        create: F,
+    ) -> io::Result<Self> {
+        let (names, addresses) = (simulation.names.clone(), simulation.addresses.clone());
+        let mut recorder = Self::new(scenario, yaml, names, addresses, create)?;
+        if !history.has_begun {
+            return Ok(recorder);
+        }
+        let moment = Moment::of(simulation);
+        recorder.manifest.started = Some(moment);
+        let start = Start::new(scenario, simulation, moment);
+        recorder.write(START, &json(&start)?)?;
+        recorder.seen = history.seen.clone();
+        recorder.seen.start(simulation);
+        if let Some(tables) = &mut recorder.tables {
+            tables.go_on_from(history.rows.clone());
+        }
+        let Some(Secrets {
+            authentications,
+            decrypter,
+        }) = history.secrets.clone()
+        else {
+            return Ok(recorder);
+        };
+        if let Some(keys) = &mut recorder.keys {
+            let names = &simulation.names;
+            let added = simulation.added.iter();
+            let added = added.filter_map(|id| Some((*id, names.get(id)?.as_str())));
+            keys.learn(added);
+            for authentication in decrypter.authentications() {
+                keys.add(authentication)?;
+            }
+        }
+        recorder.authentications = Some(authentications);
+        if let Some((from_start, _)) = &mut recorder.decrypted {
+            *from_start = decrypter;
+        }
         Ok(recorder)
     }
 
@@ -301,9 +364,19 @@ impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
         self.manifest.stopped = Some(moment);
     }
 
+    /// Says that the recording ends although the run can go on. The dataset then says so.
+    pub fn ended_at(&mut self, moment: Moment) {
+        self.manifest.ended = Some(moment);
+    }
+
     /// Says that the recording ends because of this limit, whether the run goes on or not.
     pub const fn reached(&mut self, limit: ReachedLimit) {
         self.manifest.reached_limit = Some(limit);
+    }
+
+    /// Whether it did not start with the run.
+    pub const fn has_joined(&self) -> bool {
+        self.manifest.started.is_some()
     }
 
     /// Says that something was added to the run so many times. `snapshot` is the content of a file
@@ -340,6 +413,7 @@ impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
         let lost = Lost {
             stopped: self.manifest.stopped,
             reached_limit: self.manifest.reached_limit,
+            has_ended: self.manifest.ended.is_some(),
             missing: self.manifest.missing.iter().map(Missing::events).sum(),
         };
         let phones: Vec<_> = self
@@ -440,6 +514,7 @@ impl<W: Write + Send, F> Recorder<W, F> {
     /// Learns what was added to the run, before anything of it is in an event.
     pub fn learn(&mut self, news: News) {
         let News { steps, names } = news;
+        self.seen.learn(&steps);
         if let Some(tables) = &mut self.tables {
             tables.add_steps(steps);
         }
@@ -499,26 +574,21 @@ impl<W: Write + Send, F> Recorder<W, F> {
         }
         let when = (event.time, event.id);
         let name = |id| node_name(&self.names, id).into_owned();
-        match &hidden.message {
-            Message::Uplink(Uplink::Connect { nas, .. } | Uplink::Nas(nas))
-            | Message::Downlink(Downlink::Nas(nas)) => {
-                if let Some(n1) = &mut self.n1 {
-                    n1.sent(when, nodes, &nas.0, None, name)?;
-                }
-                if let Some((decrypter, copy)) = &mut self.decrypted {
-                    let (phone, direction) = match hidden.message {
-                        Message::Uplink(_) => (event.node, Direction::Uplink),
-                        _ => (to, Direction::Downlink),
-                    };
-                    let opened = decrypter.open(phone, direction, &nas.0);
-                    let comment = opened.comment();
-                    let octets = match &opened {
-                        Copy::Opened { octets, .. } => octets,
-                        Copy::Same | Copy::Unreadable => &nas.0,
-                    };
-                    copy.sent(when, nodes, octets, comment.as_deref(), name)?;
-                }
+        if let Some((phone, direction, nas)) = on_n1(nodes, &hidden.message) {
+            if let Some(n1) = &mut self.n1 {
+                n1.sent(when, nodes, nas, None, name)?;
             }
+            if let Some((decrypter, copy)) = &mut self.decrypted {
+                let opened = decrypter.open(phone, direction, nas);
+                let comment = opened.comment();
+                let octets = match &opened {
+                    Copy::Opened { octets, .. } => octets,
+                    Copy::Same | Copy::Unreadable => nas,
+                };
+                copy.sent(when, nodes, octets, comment.as_deref(), name)?;
+            }
+        }
+        match &hidden.message {
             Message::N2(octets) => {
                 if let Some(n2) = &mut self.n2 {
                     n2.sent(when, nodes, (octets, hidden.stream()), name)?;

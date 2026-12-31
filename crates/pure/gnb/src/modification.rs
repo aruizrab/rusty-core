@@ -89,10 +89,14 @@ impl Gnb {
             self.connections.set_limit(ran_ue_id, limit);
             ctx.emit(|| Event::PhoneLimited { phone, limit });
         }
+        self.note_assistance(ran_ue_id, request.assistance.as_ref(), request.reports);
+        // §8.3.4.2.
+        let state = (request.reports).map(|_| self.rrc_state(ran_ue_id));
         let response = UeContextModificationResponse {
             amf_ue_id,
             ran_ue_id,
-            location: None,
+            state,
+            location: state.map(|_| self.config.location()),
             diagnostics: ignored,
         };
         self.send_n2(response, ctx);

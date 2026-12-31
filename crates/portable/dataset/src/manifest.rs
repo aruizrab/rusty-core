@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use rusty_core_node::{EventId, HideKeys, RunEvent, Time};
 use rusty_core_scenario::{LiveCapture, Scenario, TableFormat};
+use rusty_core_setup::Simulation;
 use serde::{Deserialize, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
@@ -25,6 +26,17 @@ pub struct Moment {
     pub time: Time,
     /// The number of the next event. Every event before has a lower one.
     pub next_event: EventId,
+}
+
+impl Moment {
+    /// Where a run is.
+    #[must_use]
+    pub fn of(simulation: &Simulation) -> Self {
+        Self {
+            time: simulation.sim.now(),
+            next_event: simulation.sim.next_event(),
+        }
+    }
 }
 
 /// The run that another one was forked from.
@@ -52,6 +64,8 @@ pub enum ReachedLimit {
     Waiting(u64),
     /// How large the recording may get.
     RecordingOctets(u64),
+    /// How much of the disk has to stay free.
+    FreeDiskOctets(u64),
 }
 
 impl fmt::Display for ReachedLimit {
@@ -63,6 +77,9 @@ impl fmt::Display for ReachedLimit {
             Self::MemoryOctets(octets) => write!(f, "{} of memory", Octets(octets)),
             Self::Waiting(count) => write!(f, "{count} messages and timers that wait"),
             Self::RecordingOctets(octets) => write!(f, "{} for a recording", Octets(octets)),
+            Self::FreeDiskOctets(octets) => {
+                write!(f, "{} of the disk that stay free", Octets(octets))
+            }
         }
     }
 }
@@ -157,6 +174,12 @@ pub(crate) struct Manifest {
     /// Where the run was forked from another one, if it was.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) parent: Option<Parent>,
+    /// Where the recording started, if that was not at the start of the run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) started: Option<Moment>,
+    /// Where the recording ended, if the run could go on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) ended: Option<Moment>,
     /// Where somebody stopped it, if that was before the scenario ended.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) stopped: Option<Moment>,
@@ -222,6 +245,8 @@ impl Manifest {
             replaced_identities: false,
             hidden_user_packets: false,
             parent: None,
+            started: None,
+            ended: None,
             stopped: None,
             reached_limit: None,
             changes: 0,

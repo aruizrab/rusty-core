@@ -4,25 +4,9 @@ use std::collections::BTreeMap;
 
 use rusty_core_codec::stream::{First, Key, Size, Stream};
 use rusty_core_types::{PduSessionId, Random, Supi};
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
-use crate::{Name, Value, chance, file::DEFAULT_SESSION};
-
-/// A kind of device. Each has traffic of its own.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum Device {
-    /// Mostly receives: about every 20 seconds, at random times, it sends 20 packets of 100
-    /// octets and gets 100 of 1358.
-    Smartphone,
-    /// Rarely sends, and little: about once a minute, at random times, one packet of 100
-    /// octets, and gets one of 60.
-    Sensor,
-    /// Sends video all the time: every second, it sends 100 packets of 1358 octets and gets 5
-    /// of 60.
-    Camera,
-}
+use crate::{Name, Value, chance};
 
 /// The traffic of a group.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -55,6 +39,24 @@ pub struct GroupStream {
     pub downlink: Option<BurstSize>,
     /// The data session that it uses. It runs while the phone has this one.
     pub session: PduSessionId,
+}
+
+impl GroupStream {
+    /// The chance in percent of a phone to begin a burst within this time from the start of the stream.
+    pub(crate) fn begins_within(&self, nanos: u64) -> u8 {
+        let is_within = |start: u64| u128::from(start <= nanos);
+        // Of 10,000 starts at a time within `every`, so many are early enough.
+        let share = |every: u64| match u128::from(every) {
+            0 => 10_000,
+            every => (u128::from(nanos) * 10_000 / every).min(10_000),
+        };
+        let chance = match &self.first {
+            FirstBurst::Every => self.every.average_of(|every| is_within(every) * 10_000),
+            FirstBurst::After(first) => first.average_of(|first| is_within(first) * 10_000),
+            FirstBurst::Random => self.every.average_of(share),
+        };
+        u8::try_from(chance / 100).unwrap_or(100)
+    }
 }
 
 /// How long after the start of a stream its first burst comes.
@@ -220,36 +222,4 @@ pub fn traffic_key(seed: u64, phone: Supi) -> u64 {
 pub fn stream_key(name: &Name) -> u64 {
     // This has nothing to do with chance, so the seed is always the same.
     chance::bits("stream", 0, name)
-}
-
-impl Device {
-    /// What such a device sends if the file does not say it. These are simple examples of our
-    /// own, not measurements.
-    pub(crate) fn streams(self) -> BTreeMap<Name, GroupStream> {
-        const SECOND: u64 = 1_000_000_000;
-        // From nothing to twice the average.
-        let about = |seconds: u64| {
-            let (from, to) = (0, 2 * seconds * SECOND);
-            Value::EachTime(Random::Uniform { from, to })
-        };
-        let (name, every, uplink, downlink) = match self {
-            Self::Smartphone => ("app", about(20), (20, 100), (100, 1358)),
-            Self::Sensor => ("readings", about(60), (1, 100), (1, 60)),
-            Self::Camera => ("video", Value::Fixed(SECOND), (100, 1358), (5, 60)),
-        };
-        let burst = |(packets, octets)| {
-            Some(BurstSize::Packets {
-                packets: Value::Fixed(packets),
-                octets: Value::Fixed(octets),
-            })
-        };
-        let stream = GroupStream {
-            every,
-            first: FirstBurst::Every,
-            uplink: burst(uplink),
-            downlink: burst(downlink),
-            session: DEFAULT_SESSION,
-        };
-        BTreeMap::from([(Name::known(name), stream)])
-    }
 }

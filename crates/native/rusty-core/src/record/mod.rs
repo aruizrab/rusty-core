@@ -1,6 +1,7 @@
 //! Records a run in a directory.
 
 mod beside;
+mod shelf;
 mod whole;
 
 use std::env::consts;
@@ -13,8 +14,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use rusty_core_dataset::{Missing, News, ReachedLimit, Recorder};
-use rusty_core_node::{Observer, RunEvent};
+use rusty_core_dataset::{History, Missing, News, ReachedLimit, Recorder};
+use rusty_core_node::{EventId, Observer, RunEvent};
+use rusty_core_playback::{Playback, Rest};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
 use serde::Serialize;
@@ -23,6 +25,7 @@ use crate::STACK;
 
 use beside::Beside;
 pub(crate) use beside::Queue;
+pub(crate) use shelf::Shelf;
 pub(crate) use whole::Unfinished;
 
 /// A run that is being recorded.
@@ -81,12 +84,15 @@ impl Size {
 }
 
 /// How to record.
+#[derive(Clone, Copy)]
 pub(crate) struct Options {
     pub(crate) readers: Readers,
     /// How many octets the files may have before the recording ends.
     pub(crate) limit: Option<u64>,
     /// To record on another thread, if the system lets this program start one.
     pub(crate) beside: Option<Queue>,
+    /// The first event, if the recording starts in the middle of a run.
+    pub(crate) joined: Option<EventId>,
     /// Whether the directory is there already, empty and only for this recording. Then whoever made
     /// it also removes it.
     pub(crate) is_made: bool,
@@ -101,6 +107,7 @@ impl Options {
             readers: Readers::Usual,
             limit: None,
             beside: is_idle.then_some(Queue::SIMULATION),
+            joined: None,
             is_made: false,
         }
     }
@@ -220,6 +227,41 @@ pub(crate) fn record<T>(
     Ok((result, completed))
 }
 
+/// Starts to record a run as it is now, in a new directory. `history` is what happened before.
+pub(crate) fn join(
+    directory: &Path,
+    options: Options,
+    run: &Playback,
+    history: &History,
+) -> io::Result<Recording> {
+    let new = |create| {
+        Recorder::join(
+            history,
+            run.simulation(),
+            run.scenario(),
+            run.yaml(),
+            create,
+        )
+    };
+    let options = Options {
+        joined: Some(run.moment().next_event),
+        ..options
+    };
+    Recording::start(directory, &options, new)
+}
+
+/// Ends a recording where the run is now.
+pub(crate) fn complete(
+    mut recording: Recording,
+    run: &Playback,
+    rest: Rest,
+) -> io::Result<Completed> {
+    if let Some(recorder) = recording.recorder() {
+        run.describe(recorder, rest)?;
+    }
+    recording.finish(Some(run.simulation()))
+}
+
 /// Who can read a recording.
 #[derive(Clone, Copy)]
 pub(crate) enum Readers {
@@ -263,6 +305,7 @@ impl Recording {
             readers,
             limit,
             beside,
+            joined,
             is_made,
         } = *options;
         let make = |it: &Path| {
@@ -300,7 +343,7 @@ impl Recording {
             };
             match beside {
                 None => Place::Here(keeper),
-                Some(queue) => Beside::start(keeper, queue, STACK),
+                Some(queue) => Beside::start(keeper, queue, joined, STACK),
             }
         });
         let place = match place {
@@ -320,6 +363,11 @@ impl Recording {
             has_gaps: false,
             size,
         })
+    }
+
+    /// Where the files are.
+    pub(crate) fn directory(&self) -> &Path {
+        &self.directory
     }
 
     /// What has to watch the run.
@@ -345,8 +393,18 @@ impl Recording {
         }
     }
 
-    /// To look at its size, which is a moment behind. Up to 16 MiB of rows for the event table in Parquet are
-    /// missing.
+    /// Whether the next events may have to wait until others are recorded.
+    pub(crate) fn is_behind(&self) -> bool {
+        matches!(&self.place, Some(Place::Beside(beside)) if beside.is_behind())
+    }
+
+    /// How many octets it has, with what is written at the end. It is a moment behind, and up to
+    /// 16 MiB of rows for the event table in Parquet are missing.
+    pub(crate) fn octets(&self) -> u64 {
+        self.size.octets()
+    }
+
+    /// To look at its size also once it is complete.
     pub(crate) fn size(&self) -> Size {
         self.size.clone()
     }
@@ -501,6 +559,7 @@ impl Keeper {
         let host = serde_json::to_string_pretty(&host)? + "\n";
         fs::write(self.directory.join("host.json"), host)?;
         let dataset = recorder.finish(end)?;
+        self.size.waiting.store(0, Ordering::Relaxed);
         Ok(Completed {
             checksum: dataset.checksum,
             problems: dataset.problems,

@@ -8,9 +8,14 @@ use rusty_core_types::Random;
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde_json::Value as Json;
 
-use super::yaml::{Wrong, Yaml};
-use super::{Percent, Time, values::Rate};
-use crate::{FirstBurst, Value, spanned::Spanned};
+use super::{
+    Percent, Time,
+    values::{Rate, Size},
+};
+use crate::{
+    FirstBurst, Value,
+    yaml::{Node, WrongAt, Yaml},
+};
 
 /// Reads a number with its unit.
 pub(super) type Unit = fn(Written) -> Result<u64, String>;
@@ -40,31 +45,8 @@ pub(super) fn rate(written: Written) -> Result<u64, String> {
     Rate::try_from(written.text()).map(|rate| rate.0.get())
 }
 
-/// How many octets: a whole number and one of the units B, kB, MB and GB. A kB has 1000 B.
-#[derive(JsonSchema)]
-#[expect(dead_code, reason = "only describes the text in the schema")]
-#[schemars(rename = "Size")]
-pub(super) struct SizeText(#[schemars(regex(pattern = r"^[1-9][0-9]*(B|kB|MB|GB)$"))] String);
-
 pub(super) fn size(written: Written) -> Result<u64, String> {
-    let text = written.text();
-    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
-    let (number, unit) = text.split_at(digits);
-    let unit: u64 = match unit {
-        "B" => 1,
-        "kB" => 1_000,
-        "MB" => 1_000_000,
-        "GB" => 1_000_000_000,
-        _ => 0,
-    };
-    if number.is_empty() || number.starts_with('0') || unit == 0 {
-        return Err(format!(
-            "invalid size {text:?}, expected a whole number above zero and a unit (B, kB, MB, GB), such as 500kB"
-        ));
-    }
-    let number = number.parse::<u64>().ok();
-    let octets = number.and_then(|number| number.checked_mul(unit));
-    octets.ok_or_else(|| format!("size {text:?} is too large"))
+    Size::try_from(written.text()).map(|size| size.0)
 }
 
 /// How many packets a burst has.
@@ -90,7 +72,7 @@ pub(super) fn whole_number(written: Written) -> Result<u64, String> {
 pub(super) struct Drawn<T>(PhantomData<T>);
 
 /// Reads a [`Drawn`].
-pub(super) fn drawn(from: &Spanned<Yaml>, read: Unit) -> Result<Value, Wrong> {
+pub(super) fn drawn(from: &Node, read: Unit) -> Result<Value, WrongAt> {
     match &from.value {
         Yaml::Map(_) => {}
         Yaml::Plain(_) => return single(from, read).map(Value::Fixed),
@@ -125,15 +107,15 @@ pub(super) fn drawn(from: &Spanned<Yaml>, read: Unit) -> Result<Value, Wrong> {
 /// The maps that say how to draw. Each has some of the keys.
 struct Keys<'a> {
     /// `from` and `to`.
-    range: [Option<&'a Spanned<Yaml>>; 2],
-    one_of: Option<&'a Spanned<Yaml>>,
-    each_time: Option<&'a Spanned<Yaml>>,
+    range: [Option<&'a Node>; 2],
+    one_of: Option<&'a Node>,
+    each_time: Option<&'a Node>,
     /// `median`, `average` and `at_most`.
-    others: [Option<&'a Spanned<Yaml>>; 3],
+    others: [Option<&'a Node>; 3],
 }
 
 impl<'a> Keys<'a> {
-    fn new(from: &'a Spanned<Yaml>) -> Result<Self, Wrong> {
+    fn new(from: &'a Node) -> Result<Self, WrongAt> {
         let names = [
             "from",
             "to",
@@ -154,7 +136,7 @@ impl<'a> Keys<'a> {
 }
 
 /// Reads a value that is not a map.
-fn single(from: &Spanned<Yaml>, read: Unit) -> Result<u64, Wrong> {
+fn single(from: &Node, read: Unit) -> Result<u64, WrongAt> {
     let Yaml::Plain(plain) = &from.value else {
         return from.wrong("these forms cannot be inside of each other");
     };
@@ -168,14 +150,15 @@ fn single(from: &Spanned<Yaml>, read: Unit) -> Result<u64, Wrong> {
 }
 
 /// What `one_of` holds.
-fn shares(from: &Spanned<Yaml>, read: Unit) -> Result<Value, Wrong> {
+fn shares(from: &Node, read: Unit) -> Result<Value, WrongAt> {
     let mut all = Vec::new();
     if !matches!(from.value, Yaml::Map(_)) {
         return from.wrong("`one_of` holds values with their shares, such as {1s: 50%, 5s: 50%}");
     }
     for (value, share) in from.value.entries() {
+        let value = value.name();
         let written = value.parse().map(Written::Number);
-        let written = written.unwrap_or_else(|_| Written::Text(value.clone()));
+        let written = written.unwrap_or_else(|_| Written::Text(value.to_owned()));
         let text = match &share.value {
             Yaml::Plain(Json::String(text)) => text.clone(),
             Yaml::Plain(other) => other.to_string(),
@@ -190,9 +173,9 @@ fn shares(from: &Spanned<Yaml>, read: Unit) -> Result<Value, Wrong> {
 }
 
 /// What `each_time` holds.
-fn each(from: &Spanned<Yaml>, read: Unit) -> Result<Random, Wrong> {
+fn each(from: &Node, read: Unit) -> Result<Random, WrongAt> {
     let keys = Keys::new(from)?;
-    let read = |value: &Spanned<Yaml>| single(value, read);
+    let read = |value: &Node| single(value, read);
     let [median, average, at_most] = keys.others;
     let limit = || at_most.map(read).transpose();
     match (keys.range, median, average) {
@@ -224,11 +207,14 @@ fn each(from: &Spanned<Yaml>, read: Unit) -> Result<Random, Wrong> {
     )
 }
 
-/// A time from the start of a stream, or the word `random`.
+/// A time from the start of a stream, or one of the words `every` and `random`.
 #[derive(JsonSchema)]
 #[expect(dead_code, reason = "only describes the value in the schema")]
 #[schemars(untagged)]
 pub(super) enum FirstFile {
+    /// One `every`.
+    #[schemars(with = "String", extend("const" = "every"))]
+    Every,
     /// A time within one `every`, drawn once by each phone.
     #[schemars(with = "String", extend("const" = "random"))]
     Random,
@@ -237,11 +223,12 @@ pub(super) enum FirstFile {
 }
 
 /// Reads a [`FirstFile`].
-pub(super) fn first(from: &Spanned<Yaml>) -> Result<FirstBurst, Wrong> {
-    if matches!(&from.value, Yaml::Plain(Json::String(word)) if word == "random") {
-        return Ok(FirstBurst::Random);
+pub(super) fn first(from: &Node) -> Result<FirstBurst, WrongAt> {
+    match from.text().as_deref() {
+        Some("every") => Ok(FirstBurst::Every),
+        Some("random") => Ok(FirstBurst::Random),
+        _ => drawn(from, time).map(FirstBurst::After),
     }
-    drawn(from, time).map(FirstBurst::After)
 }
 
 impl<T: JsonSchema> JsonSchema for Drawn<T> {
@@ -252,20 +239,7 @@ impl<T: JsonSchema> JsonSchema for Drawn<T> {
     fn json_schema(generator: &mut SchemaGenerator) -> Schema {
         let unit = generator.subschema_for::<T>();
         let percent = generator.subschema_for::<Percent>();
-        let map = |description: &str, keys: &[&str], required: &[&str]| {
-            let properties: serde_json::Map<_, _> = keys
-                .iter()
-                .map(|key| ((*key).to_owned(), unit.clone().to_value()))
-                .collect();
-            schemars::json_schema!({
-                "description": description,
-                "type": "object",
-                "properties": properties,
-                "required": required,
-                "additionalProperties": false,
-            })
-        };
-        let range = |description| map(description, &["from", "to"], &["from", "to"]);
+        let range = |description| map_of(&unit, description, &["from", "to"], &["from", "to"]);
         schemars::json_schema!({
             "description": "A value, or how each phone draws one.",
             "anyOf": [
@@ -284,31 +258,7 @@ impl<T: JsonSchema> JsonSchema for Drawn<T> {
                     "required": ["one_of"],
                     "additionalProperties": false,
                 },
-                {
-                    "description": "Drawn anew for each burst.",
-                    "type": "object",
-                    "properties": {
-                        "each_time": {
-                            "anyOf": [
-                                range("Each value between these two has the same chance."),
-                                map(
-                                    "Exponential, like the time between events that do not depend on each other. \
-                                     What is more than `at_most` becomes that.",
-                                    &["average", "at_most"],
-                                    &["average"],
-                                ),
-                                map(
-                                    "Log-normal: mostly small, with a few very large ones. What is more than \
-                                     `at_most` becomes that.",
-                                    &["median", "average", "at_most"],
-                                    &["median", "average"],
-                                ),
-                            ],
-                        },
-                    },
-                    "required": ["each_time"],
-                    "additionalProperties": false,
-                },
+                each_time::<T>(generator, "Drawn anew for each burst."),
             ],
         })
     }
@@ -346,5 +296,65 @@ pub(super) fn problem_of(value: &Value) -> Option<String> {
             },
         ) if at_most <= average => "`at_most` has to be more than `average`".to_owned(),
         _ => return None,
+    })
+}
+
+/// A number that is drawn anew each time.
+pub(super) struct EachTimeSchema<T>(PhantomData<T>);
+
+impl<T: JsonSchema> JsonSchema for EachTimeSchema<T> {
+    fn schema_name() -> Cow<'static, str> {
+        format!("{}EachTime", T::schema_name()).into()
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        each_time::<T>(generator, "It varies all the time.")
+    }
+}
+
+fn each_time<T: JsonSchema>(generator: &mut SchemaGenerator, description: &str) -> Schema {
+    let unit = generator.subschema_for::<T>();
+    let range = |description| map_of(&unit, description, &["from", "to"], &["from", "to"]);
+    schemars::json_schema!({
+        "description": description,
+        "type": "object",
+        "properties": {
+            "each_time": {
+                "anyOf": [
+                    range("Each value between these two has the same chance."),
+                    map_of(
+                        &unit,
+                        "Exponential, like the time between events that do not depend on each other. \
+                         What is more than `at_most` becomes that.",
+                        &["average", "at_most"],
+                        &["average"],
+                    ),
+                    map_of(
+                        &unit,
+                        "Log-normal: mostly small, with a few very large ones. What is more than \
+                         `at_most` becomes that.",
+                        &["median", "average", "at_most"],
+                        &["median", "average"],
+                    ),
+                ],
+            },
+        },
+        "required": ["each_time"],
+        "additionalProperties": false,
+    })
+}
+
+/// A map in which each key has such a value.
+fn map_of(unit: &Schema, description: &str, keys: &[&str], required: &[&str]) -> Schema {
+    let properties: serde_json::Map<_, _> = keys
+        .iter()
+        .map(|key| ((*key).to_owned(), unit.clone().to_value()))
+        .collect();
+    schemars::json_schema!({
+        "description": description,
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        "additionalProperties": false,
     })
 }

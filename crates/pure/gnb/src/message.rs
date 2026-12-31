@@ -10,7 +10,7 @@ use rusty_core_codec::{
         RrcEstablishmentCause,
     },
     rate::Way,
-    rrc::{HandoverCommand, SecondGnbCommand},
+    rrc::{HandoverCommand, InactiveRnti, SecondGnbCommand},
     session::{Ambr, Protected, TrafficProtection},
     traffic::{Amount, IpPacket, TunnelDatagram},
     xnap,
@@ -136,6 +136,8 @@ pub enum Command {
         /// The other gNB.
         gnb: NodeId,
     },
+    /// It takes this many phones from now on, or any number. If there are more, they stay.
+    TakePhones(Option<u32>),
 }
 
 /// What a phone tells the gNB over the radio.
@@ -152,6 +154,10 @@ pub enum Uplink {
         s_tmsi: Option<STmsi>,
         /// Its first message to the core.
         nas: NasPdu,
+        /// A number of its own, if it dropped a connection to this gNB before. The gNB answers with
+        /// [`Downlink::Heard`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attempt: Option<u8>,
         /// Whether it can use a second gNB (TS 37.340 §4.1.3.3). A real gNB asks for that, and the
         /// phone answers with its `UECapabilityInformation` (TS 38.331 §5.6.1.3).
         #[serde(default, skip_serializing_if = "Not::not")]
@@ -179,8 +185,8 @@ pub enum Uplink {
         /// Shows that it has the key for this gNB, see
         /// [`arrival_code`](rusty_core_codec::rrc::arrival_code).
         code: [u8; 4],
-        /// Whether it keeps its first gNB, for which this one is the second. Only the radio needs to know,
-        /// because the gNB finds that by the identity.
+        /// Whether it keeps its first gNB, for which this one is the second. The gNB finds that by the identity,
+        /// and needs this only if it does not know that.
         #[serde(default, skip_serializing_if = "Not::not")]
         stays: bool,
     },
@@ -200,6 +206,14 @@ pub enum Uplink {
     /// is no such message in RRC: a real gNB sends a page to nobody in particular, and everyone
     /// in the cell hears it (TS 38.331 §5.3.2). Here the gNB has to know who that is.
     Listen(STmsi),
+    /// The phone, which rested, needs its radio again, or only says that it is there. It stands for an
+    /// `RRCResumeRequest` (TS 38.331 §5.3.13).
+    Resume {
+        /// The identity that it got for this.
+        identity: InactiveRnti,
+        /// Why it comes.
+        cause: ResumeCause,
+    },
     /// The phone does not listen here any more with this identity.
     StopListening(STmsi),
     /// The gNB does not hear the phone any more, which has vanished. The phone sends no such
@@ -219,6 +233,7 @@ impl HideKeys for Uplink {
                 cause: _,
                 s_tmsi: _,
                 nas: NasPdu(_),
+                attempt: _,
                 can_use_two: _,
             }
             | Self::Nas(NasPdu(_))
@@ -227,6 +242,7 @@ impl HideKeys for Uplink {
             | Self::UsesSecond { .. }
             | Self::LostSecond { .. }
             | Self::Listen(_)
+            | Self::Resume { .. }
             | Self::StopListening(_)
             | Self::Silence
             | Self::Release => self.clone(),
@@ -243,9 +259,27 @@ impl HideKeys for Uplink {
     }
 }
 
+/// Why a phone that rested comes back (`ResumeCause`, TS 38.331 §6.2.2, as far as our phones have a reason).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ResumeCause {
+    /// It was called.
+    Called,
+    /// It has something to say to the core.
+    Signaling,
+    /// It has a packet to send.
+    Data,
+    /// It says that it is there, or that it has another gNB. Otherwise it goes on resting.
+    Update,
+}
+
 /// What the gNB tells a phone over the radio. See [`Uplink`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Downlink {
+    /// The gNB has heard that the phone connects, with this number. What the phone hears before this belongs to a
+    /// connection that it has dropped. It stands for the contention resolution of the random access, which repeats
+    /// what the phone said of itself (TS 38.300 §8.1, §9.2.6, TS 38.331 §5.3.3.3). Only a phone that
+    /// may still hear something old needs it.
+    Heard(u8),
     /// The phone cannot connect, because the gNB cannot pass its first message on or has no room (TS 38.331
     /// §5.3.15).
     Reject {
@@ -318,6 +352,22 @@ pub enum Downlink {
     /// The core looks for the phone with this identity (TS 38.331 §5.3.2). It is for phones
     /// without a connection.
     Page(STmsi),
+    /// The phone lets go of the radio, but keeps its connection with the core and its sessions. It stands for an
+    /// `RRCRelease` that suspends the connection (TS 38.331 §5.3.8.3).
+    Rest {
+        /// With which the phone comes back.
+        identity: InactiveRnti,
+        /// T380: how often it has to say that it is there.
+        update_every: Duration,
+    },
+    /// The gNB looks for the phone that rests with this identity (TS 38.331 §5.3.2).
+    CallResting(InactiveRnti),
+    /// The phone, which rested, has its radio again, as it was. It stands for an `RRCResume` (TS 38.331
+    /// §5.3.13.4).
+    Resumed,
+    /// The gNB does not know the phone, which rested. It stands for an `RRCSetup`, with which the phone
+    /// starts anew (TS 38.331 §5.3.13.7).
+    CannotResume,
     /// The connection ends.
     Release,
     /// There is no connection for what the phone sent. It is no news if a release came before.
@@ -328,7 +378,8 @@ pub enum Downlink {
 impl HideKeys for Downlink {
     fn without_keys(&self) -> Self {
         match self {
-            Self::Reject { .. }
+            Self::Heard(_)
+            | Self::Reject { .. }
             | Self::Nas(NasPdu(_))
             | Self::SessionReady { .. }
             | Self::SessionReleased { .. }
@@ -339,6 +390,10 @@ impl HideKeys for Downlink {
             | Self::SecondServes(_)
             | Self::LeaveSecond
             | Self::Page(_)
+            | Self::Rest { .. }
+            | Self::CallResting(_)
+            | Self::Resumed
+            | Self::CannotResume
             | Self::Release
             | Self::NoConnection => self.clone(),
             Self::Data {
@@ -367,6 +422,12 @@ pub enum Timer {
     /// The gNB has not heard the phone with this number for a while. If it did not connect again
     /// meanwhile, it is gone.
     Silence(RanUeNgapId),
+    /// The phone with this number may have been quiet for long enough to rest.
+    Rest(RanUeNgapId),
+    /// The phone with this number, which rests, should have said that it is there.
+    RestGuard(RanUeNgapId),
+    /// Call the phone with this number again, which rests.
+    CallResting(RanUeNgapId),
     /// The phone with this number should have moved to another gNB.
     Handover(RanUeNgapId),
     /// Ask the AMF again to switch the path of the phone with this number.
@@ -416,6 +477,33 @@ pub enum Event {
     },
     /// The AMF looks for a phone that listens here, and the gNB called it.
     PhonePaged {
+        /// The phone.
+        phone: NodeId,
+    },
+    /// A quiet phone rests from now on. The core only knows if it asked for it.
+    PhoneRests {
+        /// The phone.
+        phone: NodeId,
+    },
+    /// A phone that rests said that it is there.
+    PhoneStillRests {
+        /// The phone.
+        phone: NodeId,
+    },
+    /// The gNB called a phone that rests, because something waits for it.
+    RestingPhoneCalled {
+        /// The phone.
+        phone: NodeId,
+    },
+    /// A phone that rested uses its radio again.
+    PhoneResumed {
+        /// The phone.
+        phone: NodeId,
+        /// Why it came.
+        cause: ResumeCause,
+    },
+    /// A phone that rested wants to come back, but the gNB does not know it. It has to connect anew.
+    PhoneNotResumed {
         /// The phone.
         phone: NodeId,
     },
@@ -821,6 +909,10 @@ pub enum DropReason {
     BetweenGnbs,
     /// It was not sent yet when the phone lost its connection.
     NotSent,
+    /// The phone rests, and too many packets wait for it already.
+    Resting,
+    /// It waited for a phone that rested and did not come.
+    NotReached,
 }
 
 /// Why a phone is no longer connected.
@@ -832,6 +924,10 @@ pub enum ReleaseReason {
     PhoneLost,
     /// The gNB does not hear the phone any more.
     PhoneSilent,
+    /// The phone rested, and did not come when it was called, or did not say in time that it is there.
+    NotReached,
+    /// The phone should rest, but went on as if it had a radio.
+    MissedRest,
     /// The phone connected again.
     Reconnected,
     /// The gNB and the AMF do not agree on its numbers (TS 38.413 §10.6).
