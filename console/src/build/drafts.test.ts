@@ -23,6 +23,15 @@ test("a second file with the same name can be told apart, also when it is saved"
   assert.deepEqual(names(opened(first, "bus.yaml", "c")), ["bus 2.yaml", "bus.yaml"]);
 });
 
+test("a file with the same text as an open network is saved with its own line ends", () => {
+  const [first] = opened([], "a.yaml", "a\nb\n", true) as [Draft];
+  const windows = opened([first], "b.yaml", "\uFEFFa\r\nb\r\n", true);
+  assert.deepEqual(windows, [{ ...first, dress: { hasMark: true, lineEnd: "\r\n" } }]);
+  // *Go on with* and *Change it* have no file.
+  assert.deepEqual(opened(windows, "a.yaml", "a\nb\n"), windows);
+  assert.deepEqual(opened(windows, "a.yaml", "a\nb\n", true), [first]);
+});
+
 test("only the last five that somebody changed stay, whatever else is opened", () => {
   let drafts: readonly Draft[] = [];
   for (let number = 1; number <= 7; number++) drafts = edited(opened(drafts, `${number}`, "empty"), `work ${number}`);

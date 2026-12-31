@@ -170,9 +170,9 @@ export async function openDataset(dataset: Dataset): Promise<void> {
 }
 
 /** Opens a scenario to change it. One that was changed here before keeps what it was, and so do the others. */
-export function build(name: string, text: string): void {
+export function build(name: string, text: string, isFile = false): void {
   close();
-  drafts.value = opened(drafts.peek(), name, text);
+  drafts.value = opened(drafts.peek(), name, text, isFile);
   screen.value = { is: "build" };
 }
 

@@ -340,6 +340,9 @@ export function rename(text: string, before: string, after: string): string {
       throw new Refusal(`Something else is called ${after} already.`);
     const key = entries(file, kind).find(([name]) => name === before)?.[2] as Scalar;
     write(key, after);
+    for (const { key } of limitedIn(file)?.items ?? []) {
+      if (wordIn(key) === before) write(key as Scalar, after);
+    }
     for (const word of namesIn(file)) {
       const name = String(word.value);
       if (name === before) write(word, after);
@@ -360,6 +363,7 @@ export function remove(text: string, name: string): string {
       word === name || (kind === "groups" && word !== undefined && numberIn(word, name) !== undefined);
     if (kind === "upfs" && entries(file, "upfs").length < 2) throw new Refusal("A network needs a UPF.");
     take(file, kind, name);
+    limitedIn(file)?.delete(name);
     for (const [, node] of entries(file, "upfs")) {
       const others = node?.get("upfs", true);
       if (kind === "upfs" && isSeq(others)) without(others, name);
@@ -789,6 +793,13 @@ function peopleIn(step: YAMLMap | undefined): unknown[] {
     // `move` has a place there.
     wordOf(step, "do") === "hand_over" ? step?.get("to", true) : undefined,
   ].filter((one) => one !== undefined);
+}
+
+/** What core functions can do, by their names. */
+function limitedIn(file: Document): YAMLMap | undefined {
+  const limits = file.get("limits", true);
+  const all = isMap(limits) ? limits.get("functions", true) : undefined;
+  return isMap(all) ? all : undefined;
 }
 
 /** The list of those whose devices are not allowed. */

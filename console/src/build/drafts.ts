@@ -20,13 +20,14 @@ const MOST = 5;
 
 /**
  * Puts the one with this text first, which makes it the open one. Those that somebody changed stay behind it, so that a new
- * one never takes the place of work that is not saved.
+ * one never takes the place of work that is not saved. What somebody chose as a file is saved with the line ends of that
+ * file, and any other text as before.
  */
-export function opened(drafts: readonly Draft[], name: string, file: string): readonly Draft[] {
+export function opened(drafts: readonly Draft[], name: string, file: string, isFile = false): readonly Draft[] {
   const { text, dress } = undressed(file);
   const same = drafts.find(({ history }) => textOf(history) === text);
   const others = drafts.filter((one) => one !== same && one.history.texts.length > 1).slice(0, MOST);
-  if (same) return [same, ...others];
+  if (same) return [isFile ? { ...same, dress } : same, ...others];
   let free = name;
   for (let number = 2; others.some((one) => one.name === free); number++) {
     free = name.replace(/(\.ya?ml)?$/, ` ${number}$1`);

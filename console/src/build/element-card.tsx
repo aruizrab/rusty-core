@@ -31,6 +31,7 @@ const OTHERS: Readonly<Record<string, string>> = {
   move: "Go to another place",
   hand_over: "Go to another gNB",
   disconnect: "Lose the connection to the AMF",
+  change_limits: "Get other limits",
 };
 
 /** What an element is, and how to change that without dragging. */

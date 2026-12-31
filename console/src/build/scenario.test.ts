@@ -155,6 +155,20 @@ describe("a scenario that people build", () => {
     assert.doesNotMatch(left, /crash/);
   });
 
+  it("follows the limits of a UPF", () => {
+    const text = example("busy-core.yaml");
+    const renamed = rename(text, "upf", "edge");
+    assert.match(renamed, /^ {4}edge: \{time: 1ms, user_plane: /m);
+    assert.match(renamed, /^ {4}who: edge$/m);
+    assert.doesNotMatch(renamed, /^ +upf:|who: upf/m);
+    const { text: two } = addUpf(text);
+    const left = remove(two, "upf");
+    assert.doesNotMatch(left, /^ +upf:|who: upf/m);
+    assert.match(left, /^ {4}udm: \{at_once: none, time: 1ms\}$/m);
+    const only = SMALL.replace("gnbs:\n", "limits:\n  functions:\n    upf: {time: 1ms}\ngnbs:\n");
+    assert.match(remove(addUpf(only).text, "upf"), /limits:\n {2}functions:\n? *\{\}/);
+  });
+
   it("follows the gNB that a phone is handed over to", () => {
     const text = example("on-the-move.yaml");
     const targets = (one: string) => [...one.matchAll(/do: hand_over, to: ([a-z-]+)/g)].map(([, name]) => name);

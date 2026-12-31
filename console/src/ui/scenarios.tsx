@@ -84,7 +84,7 @@ export function Scenarios() {
             } else {
               // `file.text()` drops the byte order mark, and then it would also be gone when somebody saves the file.
               const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
-              build(file.name, decoder.decode(await file.arrayBuffer()));
+              build(file.name, decoder.decode(await file.arrayBuffer()), true);
             }
           }}
         />
