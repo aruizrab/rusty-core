@@ -646,11 +646,11 @@ fn a_phone_that_moves_meanwhile_is_told_to_leave_at_its_new_gnb() {
         let accept = says(&network, &mut phone, NetworkDeregistrationAccept);
         let log = network.n2_from(OTHER_GNB, accept);
         assert_eq!(log.release_cause(), LEFT);
-        // From then on, the gNB only has to let it go.
+        // From then on, the gNB only has to let it go, and knows that.
         let log = network.n2_from(OTHER_GNB, request);
-        assert!(matches!(
-            log.n2[..],
-            [ngap::Message::PathSwitchRequestFailure(_)]
-        ));
+        assert_eq!(
+            (&log.n2[..], &log.reported[..]),
+            (&[][..], &[Event::Ignored][..])
+        );
     }
 }

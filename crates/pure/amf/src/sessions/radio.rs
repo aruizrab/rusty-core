@@ -51,6 +51,9 @@ struct Pending {
 struct RadioSession {
     /// Whether the gNB has the session, going by its answers.
     is_there: bool,
+    /// Whether the gNB has it since the phone moved there, and it was not set up anew after that.
+    #[serde(default)]
+    came_along: bool,
     /// In the order in which they were sent.
     pending: VecDeque<Pending>,
     /// What sets the session up again once the gNB has confirmed that it let go of it.
@@ -91,6 +94,7 @@ impl RadioSessions {
         for session in sessions {
             let there = RadioSession {
                 is_there: true,
+                came_along: true,
                 ..RadioSession::default()
             };
             radio.insert(*session, there);
@@ -140,8 +144,10 @@ impl RadioSessions {
             since: now,
             set_up: None,
         });
-        if task == Task::Release {
-            radio.next = None;
+        match task {
+            Task::SetUp => radio.came_along = false,
+            Task::Modify => {}
+            Task::Release => radio.next = None,
         }
         self.sessions.insert(session, radio);
     }
@@ -247,13 +253,21 @@ impl RadioSessions {
             .is_some_and(RadioSession::is_set_up)
     }
 
+    /// Whether the gNB still has the session with which the phone moved there. Another one can have
+    /// the same number.
+    pub(crate) fn still_has(&self, session: PduSessionId) -> bool {
+        let radio = self.sessions.get(&session);
+        radio.is_some_and(|radio| radio.came_along && radio.is_set_up())
+    }
+
     /// Records an answer of the gNB. Returns who wants to know it, and which message of the SMF it
-    /// answers, or `None` if the gNB was not told to do this.
+    /// answers, or `None` if the gNB was not told to do this. `is_there` counts for a setup: the gNB
+    /// did it, or refused because it has the session already.
     pub(crate) fn answered(
         &mut self,
         session: PduSessionId,
         task: Task,
-        succeeded: bool,
+        is_there: bool,
     ) -> Option<(Client, Option<RequestId>)> {
         let radio = self.sessions.get_mut(&session)?;
         let position = radio.pending.iter().position(|told| told.task == task)?;
@@ -262,8 +276,9 @@ impl RadioSessions {
         let was_let_go = self.let_go.contains(&session);
         self.let_go.retain(|other| *other != session);
         match task {
-            // A gNB that refuses a session can have it already (TS 38.413 §8.2.1.4).
-            Task::SetUp => radio.is_there |= succeeded || was_let_go,
+            // A gNB that refuses a session can have it already (TS 38.413 §8.2.1.4). Then the AMF
+            // has it released before the next try.
+            Task::SetUp => radio.is_there |= is_there || was_let_go,
             Task::Modify => {}
             Task::Release => radio.is_there = false,
         }
