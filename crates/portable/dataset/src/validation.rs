@@ -333,9 +333,20 @@ impl Seen {
         }
         let expected = end.expected();
         // With short delays, some of it met a change on the way. If there is more than that, all of it is a problem.
+        // Nobody can say what a phone can do once it has misbehaved, or its slice has gone. That it has nothing to
+        // replay is about the step itself. Nobody is told to send a burst, so it is no step that a phone does not
+        // send one.
+        let is_excused = |node, undone, excuses: Excuses| {
+            let gone = self.gone.get(..excuses.gone).unwrap_or_default();
+            let slice = expected.slice_that_goes_away(node);
+            undone == Undone::Burst
+                || excuses.struck
+                || (excuses.misbehaved && undone != Undone::Replay)
+                || slice.is_some_and(|slice| gone.contains(&slice))
+        };
         let mut orders: BTreeMap<NodeId, u64> = BTreeMap::new();
-        for (&(node, undone, _), &(_, times)) in &self.undone {
-            if !matches!(undone, Undone::Burst | Undone::Replay) {
+        for (&(node, undone, excuses), &(_, times)) in &self.undone {
+            if undone != Undone::Replay && !is_excused(node, undone, excuses) {
                 *orders.entry(node).or_default() += times;
             }
         }
@@ -348,16 +359,8 @@ impl Seen {
             if expected.is_refused(node) {
                 continue;
             }
-            // Nobody can say what a phone can do once it has misbehaved, or its slice has gone.
-            // That it has nothing to replay is about the step itself. Nobody is told to send a
-            // burst, so it is no step that a phone does not send one.
-            let gone = self.gone.get(..excuses.gone).unwrap_or_default();
-            let slice = expected.slice_that_goes_away(node);
-            let is_open = undone == Undone::Burst
-                || excuses.struck
-                || (excuses.misbehaved && undone != Undone::Replay)
-                || (is_cut_off(node) && undone != Undone::Replay)
-                || slice.is_some_and(|slice| gone.contains(&slice));
+            let is_open =
+                is_excused(node, undone, excuses) || (is_cut_off(node) && undone != Undone::Replay);
             let found = if is_open { &mut notes } else { &mut problems };
             found.add(|| {
                 let (node, text) = (node_name(names, node), undone.text());

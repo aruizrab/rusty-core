@@ -496,6 +496,13 @@ fn short_delays_excuse_orders_that_met() {
         json!(["phone-1 had nothing to replay at 0.500000000 s"])
     );
     assert_eq!(notes, json!([soon]));
+
+    // What has an excuse of its own does not count, whether a phone misbehaved or its slice went away.
+    let flood = "  a: {at: 500ms, who: phone-1, do: flood, every: 100ms, times: 2}
+  b: {at: 900ms, who: phone-1, do: ping}";
+    let excused = "phone-1 could not send a ping at 0.900000000 s";
+    let all = steps(&delayed(&format!("{flood}\n{met}")));
+    assert_eq!(all, (json!([]), json!([soon, excused])));
 }
 
 /// A limit excuses only what failed after it was there, and one that limits nothing excuses nothing.

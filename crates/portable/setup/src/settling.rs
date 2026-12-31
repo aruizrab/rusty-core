@@ -12,6 +12,7 @@ use std::{
 use rusty_core_codec::{
     gtpu,
     nas::sm::{PduAddress, SmCause},
+    pfcp::Seid,
     traffic::Ipv4Header,
 };
 use rusty_core_gnb::{self as gnb, Downlink, Uplink};
@@ -34,6 +35,10 @@ pub(crate) struct Settling {
     addresses: BTreeMap<Ipv4Addr, NodeId>,
     /// The phone whose user packet a node has just got.
     carried: Option<NodeId>,
+    /// The phones of the sessions for which a UPF ever kept packets. It drops them later, because of a message that is not
+    /// about a user packet.
+    #[serde(with = "crate::pairs")]
+    kept: BTreeMap<(NodeId, Seid), NodeId>,
 }
 
 impl Settling {
@@ -90,8 +95,18 @@ impl Settling {
                 self.carried = self.phone_of(*from, message.with_keys(), Some(event.node));
             }
             EventKind::Input(_) => self.carried = None,
+            EventKind::Reported(Event::Upf(upf::Event::Buffered { session, .. })) => {
+                if let Some(phone) = self.carried {
+                    self.kept.insert((event.node, *session), phone);
+                }
+            }
             EventKind::Reported(event_of_node) if is_late(event_of_node) => {
-                let phone = self.carried;
+                let phone = self.carried.or_else(|| match event_of_node {
+                    Event::Upf(upf::Event::Dropped { session, .. }) => {
+                        self.kept.get(&(event.node, (*session)?)).copied()
+                    }
+                    _ => None,
+                });
                 let phone = phone.filter(|&phone| self.is_changing(phone, event.time));
                 return phone;
             }
@@ -193,6 +208,7 @@ const fn is_late(event: &Event) -> bool {
 mod tests {
     use rusty_core_codec::{
         ngap::NasPdu,
+        pfcp::delivery::Datagram,
         session::SessionType,
         traffic::{Amount, IpPacket, TunnelDatagram},
     };
@@ -375,7 +391,6 @@ mod tests {
         for reason in [
             upf::DropReason::NoMatch,
             upf::DropReason::Rule,
-            upf::DropReason::NotWanted,
             upf::DropReason::BufferFull,
         ] {
             all.push((UPF, SERVER_NODE, Message::N6(down()), by_upf(reason)));
@@ -397,6 +412,38 @@ mod tests {
             network.0.set(Duration::ZERO);
             network.get(500, node, from, &message);
             assert_eq!(network.report(500, node, &dropped), None, "{dropped:?}");
+        }
+    }
+
+    /// The UPF gives up what waited when the SMF tells it to, so long after the packet came.
+    #[test]
+    fn a_waiting_packet_that_is_given_up_is_late() {
+        let seid = Seid;
+        let smf = NodeId::new(3, 0);
+        for (kept, given_up, millis, expected) in [
+            (seid(5), Some(seid(5)), 1000, Some(PHONE)),
+            (seid(5), Some(seid(5)), 1001, None),
+            (seid(5), Some(seid(6)), 1000, None),
+            (seid(5), None, 1000, None),
+        ] {
+            let mut network = Network::new();
+            network.get(1, UPF, SERVER_NODE, &Message::N6(packet(SERVER, ADDRESS)));
+            let buffered = upf::Event::Buffered {
+                session: kept,
+                amount: Amount::default(),
+            };
+            assert_eq!(network.report(1, UPF, &buffered.into()), None);
+            network.get(millis, UPF, smf, &Message::N4(Datagram(vec![])));
+            let dropped = upf::Event::Dropped {
+                session: given_up,
+                reason: upf::DropReason::NotWanted,
+                amount: Amount::default(),
+            };
+            let late = network.report(millis, UPF, &dropped.clone().into());
+            assert_eq!(late, expected, "{given_up:?} after {millis} ms");
+            // Another UPF can have a session with the same number.
+            let other = NodeId::new(1, 1);
+            assert_eq!(network.report(millis, other, &dropped.into()), None);
         }
     }
 
