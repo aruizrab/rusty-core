@@ -5,7 +5,7 @@ Date: 2026-12-25. Status: accepted.
 ## Context
 
 Every run should have measurements with the names of TS 28.552, in the dataset and for Prometheus
-([#49](https://github.com/aruizrab/rusty-core/issues/49)). [The goals](https://github.com/aruizrab/rusty-core/blob/v0.5.0/docs/goals.md) want them as events
+([#49](https://github.com/aruizrab/rusty-core/issues/49)). [The goals](https://github.com/aruizrab/rusty-core/blob/v0.6.0/docs/goals.md) want them as events
 with causes, for the dataset and for whoever is watching. Their definitions have to be right, they are
 part of the checksum of a run, and a run of 100,000 phones has
 [little time and memory left](../performance.md).
