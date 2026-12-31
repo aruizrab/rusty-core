@@ -12,6 +12,13 @@ updates:
     groups:
       minor-and-patch:
         update-types: [minor, patch]
+      # One pull request for each, but for both directories, because both lock files have the crates of the workspace.
+      major:
+        update-types: [major]
+        group-by: dependency-name
+    ignore:
+      # Pinned only for oxirush-pfcp, which says which version it needs. So it changes together with that one, by hand.
+      - dependency-name: oxirush-utils
   - package-ecosystem: npm
     directory: /console
     schedule:
