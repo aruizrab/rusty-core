@@ -15,7 +15,7 @@ use rusty_core_codec::{
     traffic::{Amount, IpPacket, TunnelDatagram},
 };
 use rusty_core_node::{HideKeys, NodeId};
-use rusty_core_types::Teid;
+use rusty_core_types::{Qfi, Teid};
 use serde::{Deserialize, Serialize, Serializer};
 
 fn nanoseconds<S: Serializer>(time: &Duration, serializer: S) -> Result<S::Ok, S::Error> {
@@ -179,6 +179,8 @@ pub enum Event {
         phone: Option<Ipv4Addr>,
         /// Their direction.
         way: Way,
+        /// Their flow, if the rate is for this one alone.
+        flow: Option<Qfi>,
         /// How many.
         amount: Amount,
     },

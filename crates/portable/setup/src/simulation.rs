@@ -5,12 +5,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rusty_core_codec::{
-    nas::{GmmCause, sm::SmCause},
+    nas::{
+        GmmCause,
+        sm::{PduAddress, SmCause},
+    },
     ngap::{EncodeError, InvalidElement, NodeName, TunnelAddress},
 };
 use rusty_core_gnb::{self as gnb, Gnb};
 use rusty_core_node::{EventId, NodeId, Observer, Time};
-use rusty_core_pcf as pcf;
+use rusty_core_pcf::{self as pcf, FlowsOfPhones};
 use rusty_core_radio::{Area, RadioMap};
 use rusty_core_scenario::{
     Action, Added, Gnb as GnbSection, Group, GroupTraffic, Name, NamedStep, Phone as PhoneSection,
@@ -27,6 +30,7 @@ use rusty_core_ue::{self as ue, ConcealmentKey, Phone, WrongNetwork};
 use crate::{
     AnyNode, Between, Event, Expected, Faults, Message, SimKeys,
     core::{AMF, Core, PCF, SMF, UDM, UPF},
+    flows::{self, PhoneKinds},
     home_network_key,
     limits::{Limits, NetworkLimits, changes::Changes, limits_of, network_limits},
     measurements::Measurements,
@@ -169,6 +173,7 @@ impl Simulation {
             slices: &network.slices,
             has_nssf: network.nssf.is_some(),
             has_pcf: network.pcf.is_some(),
+            flows: flows::at_start(scenario),
             prohibited_devices: prohibited_devices(scenario)?,
             ciphering: nas_ciphering(scenario),
             periodic_update: network.periodic_update,
@@ -344,6 +349,10 @@ impl Simulation {
             }),
         };
         let event = self.sim.announce(change, observer);
+        if !neighbors.is_empty() {
+            let now = self.sim.now();
+            self.sim.hook_mut().expected.settling.connect(now);
+        }
         for (id, gnb, neighbor) in neighbors {
             // The message is lost if this one is off, now or before it arrives.
             if let Some(AnyNode::Gnb(node)) = self.sim.node_mut(id) {
@@ -365,6 +374,12 @@ impl Simulation {
         if new.enforces_rates() {
             self.enforce_rates();
         }
+        let (kinds, phones) = PhoneKinds::new(&all);
+        let kinds = self.sim.hook_mut().timeline.know_phones(kinds);
+        if let Some(AnyNode::Pcf(pcf)) = self.sim.node_mut(PCF) {
+            // Nobody has other flows before one of the new steps begins, and new phones have no session yet.
+            pcf.know_flows(FlowsOfPhones { kinds, phones });
+        }
         let now = self.sim.now();
         let between = self.sim.hook_mut();
         between.faults.add(faults);
@@ -372,8 +387,30 @@ impl Simulation {
         let never = between.timeline.add(steps, now, Some(event));
         between.timeline.never_begin(never, &mut between.expected);
         between.timeline.add_subscribers(&subscribers);
+        let had_delays = !between.expected.settling.within().is_zero();
         between.expected.change(&all, refused, traffic, now);
+        if !had_delays && !between.expected.settling.within().is_zero() {
+            self.know_addresses();
+        }
         Ok(event)
+    }
+
+    /// The first delays come now, so from now on, who a packet is for has to be known. Until then, that would only
+    /// take memory.
+    fn know_addresses(&mut self) {
+        let phones = self.sim.nodes().filter_map(|(id, node)| match node {
+            AnyNode::Phone(phone) => Some((id, phone)),
+            _ => None,
+        });
+        let addresses = phones.flat_map(|(id, phone)| {
+            let sessions = phone.data_sessions();
+            sessions.filter_map(move |(_, session)| match session.address? {
+                PduAddress::V4(address) | PduAddress::V4v6(address, _) => Some((address, id)),
+                PduAddress::V6(_) => None,
+            })
+        });
+        let addresses: Vec<_> = addresses.collect();
+        self.sim.hook_mut().expected.settling.know(addresses);
     }
 
     /// From now on, everybody keeps to the rates that the core says.
@@ -516,11 +553,17 @@ fn physical_identities(gnbs: &BTreeMap<Name, GnbSection>) -> impl Iterator<Item 
 /// What the keys of phones depend on, for each gNB. A network has many pairs of them, so nobody should look for
 /// one cell among all.
 fn cells(scenario: &Scenario) -> BTreeMap<&Name, gnb::Cell> {
-    // Without a radio model, no phone moves.
-    let arfcn = scenario.radio.as_ref().map_or(0, |radio| radio.channel);
-    let identities = physical_identities(&scenario.gnbs);
-    let cells = identities.map(|pci| gnb::Cell { pci, arfcn });
-    scenario.gnbs.keys().zip(cells).gather()
+    let gnbs = scenario
+        .gnbs
+        .iter()
+        .zip(physical_identities(&scenario.gnbs));
+    gnbs.map(|((name, gnb), pci)| {
+        let radio = scenario.radio.as_ref().zip(gnb.site);
+        // Without a radio model, no phone moves.
+        let arfcn = radio.map_or(0, |(radio, site)| radio.channel_of(site));
+        (name, gnb::Cell { pci, arfcn })
+    })
+    .gather()
 }
 
 /// The address on N3 of the gNB with this position. It is private, and nothing else in a
@@ -757,8 +800,8 @@ impl<'a> Movements<'a> {
             cells: Arc::clone(cells),
             measure_every: radio.measure_every,
             handover: radio.handover,
-            // No scenario can say so yet (issue #743).
-            can_use_two: false,
+            can_use_two: movement.can_use_two,
+            second: radio.second_gnb.filter(|_| movement.can_use_two),
         })
     }
 }

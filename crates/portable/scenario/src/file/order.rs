@@ -409,6 +409,16 @@ impl Possible {
             ActionWord::HandOver if self.sessions_of_network.is_empty() => Some(format!(
                 "{who} has no data session, and gNBs only hand over phones with one"
             )),
+            ActionWord::AddSecondGnb | ActionWord::ReleaseSecondGnb if !self.is_registered => Some(
+                format!("{who} is not registered, so it cannot have a second gNB"),
+            ),
+            ActionWord::AddSecondGnb | ActionWord::ReleaseSecondGnb
+                if self.sessions_of_network.is_empty() =>
+            {
+                Some(format!(
+                    "{who} has no data session, and only phones with one have a second gNB"
+                ))
+            }
             // Without a session, there is no answer to a ping, which is worth simulating. And an
             // attacker need not be registered.
             _ => None,

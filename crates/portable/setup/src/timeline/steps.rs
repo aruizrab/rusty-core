@@ -6,8 +6,8 @@ use rusty_core_node::{NodeId, Time};
 use rusty_core_pcf as pcf;
 use rusty_core_radio::Mobility;
 use rusty_core_scenario::{
-    self as scenario, Action, LimitChange, MisbehaviorKind, Name, PhoneRate, PolicyChange, Repeat,
-    Span, Spread, Step, What, Withdrawal, chance,
+    self as scenario, Action, FlowChange, LimitChange, MisbehaviorKind, Name, PhoneRate,
+    PolicyChange, Repeat, Span, Spread, Step, What, Withdrawal, chance,
 };
 use rusty_core_types::{Gather as _, PduSessionId, collections::BTreeMap};
 use rusty_core_ue::{self as ue, Command};
@@ -71,6 +71,10 @@ pub(super) enum Does {
     Fail,
     /// The gNB of each phone hands it over to this one.
     HandOver(NodeId),
+    /// The gNB of each phone has this one serve it too.
+    AddSecond(NodeId),
+    /// The gNB of each phone ends what its second one does for it.
+    ReleaseSecond,
     /// Only one function has this setting.
     Set(Setting),
     /// It strikes messages. That is done elsewhere, see [`crate::Faults`].
@@ -124,6 +128,10 @@ impl Planned {
                 Does::Tell(Order::new(action, directory, (name, seed))?),
             ),
             What::HandOver { who, to } => (choice(who)?, Does::HandOver(directory.node(to)?)),
+            What::AddSecondGnb { who, gnb } => {
+                (choice(who)?, Does::AddSecond(directory.node(gnb)?))
+            }
+            What::ReleaseSecondGnb(who) => (choice(who)?, Does::ReleaseSecond),
             What::Restart(who) => (choice(who)?, Does::Restart),
             What::Disconnect(who) => (choice(who)?, Does::Disconnect),
             What::Fail(who) => (choice(who)?, Does::Fail),
@@ -170,6 +178,10 @@ impl Planned {
                     downlink: *downlink,
                 };
                 (Choice::only(PCF), Does::Set(Setting::PhoneRate(limit)))
+            }
+            What::ChangeFlows(FlowChange { slice, flows, .. }) => {
+                let flows = Setting::Flows((*slice, flows.clone()));
+                (Choice::only(PCF), Does::Set(flows))
             }
         };
         let stages = step

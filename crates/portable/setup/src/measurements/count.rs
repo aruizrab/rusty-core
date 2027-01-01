@@ -123,7 +123,7 @@ impl Times {
 }
 
 /// `value / by`, which TS 28.552 wants as a whole number.
-fn rounded(value: u128, by: u128) -> u64 {
+pub(super) fn rounded(value: u128, by: u128) -> u64 {
     u64::try_from((value + by / 2) / by).unwrap_or(u64::MAX)
 }
 

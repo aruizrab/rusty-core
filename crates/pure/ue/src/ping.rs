@@ -3,9 +3,9 @@
 use core::{net::Ipv4Addr, time::Duration};
 
 use rusty_core_codec::{
-    icmp::{Echo, EchoKind},
-    nas::sm::{Direction, Matches, PduAddress, QosRule},
-    traffic::{Amount, IpPacket},
+    icmp::{Echo, EchoKind, ICMP},
+    nas::sm::{Direction, PduAddress, QosRule},
+    traffic::{Amount, IpPacket, Ipv4Header},
 };
 use rusty_core_node::{Time, TimerId};
 use rusty_core_types::{PduSessionId, Qfi, collections::BTreeMap};
@@ -53,20 +53,27 @@ impl Pings {
 }
 
 /// The flow for a packet of a session with IP packets (TS 24.501 §6.2.5.1.3): that of the
-/// first rule that matches.
-///
-/// `None` if no rule matches, or if it depends on a filter that looks into the packet,
-/// which the phone cannot do yet.
-fn flow_of(rules: &[QosRule]) -> Option<Qfi> {
-    let uplink = rules.iter().filter_map(|rule| {
-        let filters = rule.filters.iter();
-        let filters = filters.filter(|filter| filter.direction != Direction::Downlink);
-        // One filter that matches is enough.
-        let is_certain = filters.map(|filter| filter.matches == Matches::All).max()?;
-        Some((rule, is_certain))
+/// first rule that matches, if any does. One filter that matches is enough.
+fn flow_of(rules: &[QosRule], packet: &Ipv4Header) -> Option<Qfi> {
+    let matching = rules.iter().filter(|rule| {
+        let mut filters = rule.filters.iter();
+        filters.any(|filter| {
+            filter.direction != Direction::Downlink && filter.matches.fit_from_phone(packet)
+        })
     });
-    let (rule, is_certain) = uplink.min_by_key(|(rule, _)| rule.precedence)?;
-    is_certain.then_some(rule.flow)
+    let first = matching.min_by_key(|rule| rule.precedence)?;
+    Some(first.flow)
+}
+
+/// What a flow is chosen by for a ping to this host.
+pub(crate) const fn header(to: Ipv4Addr) -> Ipv4Header {
+    Ipv4Header {
+        traffic_class: 0,
+        protocol: ICMP,
+        source: Ipv4Addr::UNSPECIFIED,
+        destination: to,
+        ports: None,
+    }
 }
 
 impl DataSession {
@@ -92,12 +99,30 @@ impl Phone {
             .ok_or(SendFailure::NoUserPlane)
     }
 
-    /// The address and the flow for IPv4 packets that the phone sends in a session.
-    pub(crate) fn way_out(&self, session: PduSessionId) -> Result<(Ipv4Addr, Qfi), SendFailure> {
+    /// The address for IPv4 packets that the phone sends in a session.
+    pub(crate) fn way_out(&self, session: PduSessionId) -> Result<Ipv4Addr, SendFailure> {
         let open = self.usable_session(session)?;
-        let from = open.ipv4_address().ok_or(SendFailure::NoIpv4Address)?;
-        let flow = flow_of(&open.qos_rules).ok_or(SendFailure::NoFlow)?;
-        Ok((from, flow))
+        open.ipv4_address().ok_or(SendFailure::NoIpv4Address)
+    }
+
+    /// The address and the flow for packets with this header, whatever it says about who sends them.
+    pub(crate) fn way_of(
+        &self,
+        session: PduSessionId,
+        packet: Ipv4Header,
+    ) -> Result<(Ipv4Addr, Qfi), SendFailure> {
+        let open = self.usable_session(session)?;
+        let source = open.ipv4_address().ok_or(SendFailure::NoIpv4Address)?;
+        let packet = Ipv4Header { source, ..packet };
+        let flow = flow_of(&open.qos_rules, &packet).ok_or(SendFailure::NoFlow)?;
+        Ok((source, flow))
+    }
+
+    /// The flow for packets that no other rule is about (TS 24.501 §6.2.5.1.1.2).
+    pub(crate) fn default_flow(&self, session: PduSessionId) -> Option<Qfi> {
+        let open = self.usable_session(session).ok()?;
+        let rule = open.qos_rules.iter().find(|rule| rule.default)?;
+        Some(rule.flow)
     }
 
     /// Sends a ping, which the phone was told to send at `asked`.
@@ -245,7 +270,7 @@ impl Waiting {
 mod tests {
     use alloc::{vec, vec::Vec};
 
-    use rusty_core_codec::nas::sm::PacketFilter;
+    use rusty_core_codec::nas::sm::{Matches, PacketFilter};
 
     use super::*;
 
@@ -269,13 +294,21 @@ mod tests {
     #[test]
     fn the_rule_with_the_lowest_precedence_gives_the_flow() {
         use Direction::{Both, Downlink, Uplink};
-        // Protocol 17.
+        // A packet of UDP to port 53.
+        let packet = Ipv4Header {
+            traffic_class: 0,
+            protocol: 17,
+            source: Ipv4Addr::new(10, 0, 0, 1),
+            destination: Ipv4Addr::new(198, 51, 100, 1),
+            ports: Some((40_000, 53)),
+        };
         let udp = || Matches::Components(vec![0x30, 17]);
+        let tcp = || Matches::Components(vec![0x30, 6]);
         let last = rule(255, 1, vec![(Both, Matches::All)]);
-        let first = rule(3, 2, vec![(Uplink, Matches::All)]);
-        let other_way = rule(1, 3, vec![(Downlink, Matches::All)]);
-        let unclear = rule(2, 4, vec![(Both, udp())]);
-        let certain = rule(2, 5, vec![(Both, udp()), (Uplink, Matches::All)]);
+        let first = rule(3, 2, vec![(Uplink, udp())]);
+        let other_way = rule(1, 3, vec![(Downlink, udp())]);
+        let other = rule(2, 4, vec![(Both, tcp())]);
+        let one_of_two = rule(2, 5, vec![(Both, tcp()), (Uplink, udp())]);
         for (rules, flow) in [
             (vec![last.clone()], Some(1)),
             (vec![last.clone(), first.clone()], Some(2)),
@@ -283,13 +316,14 @@ mod tests {
                 vec![last.clone(), other_way.clone(), first.clone()],
                 Some(2),
             ),
-            // A packet of the wrong flow would be worse than none.
-            (vec![last, unclear, first], None),
-            (vec![other_way, certain], Some(5)),
-            (vec![rule(1, 3, vec![(Downlink, Matches::All)])], None),
+            (vec![last.clone(), other.clone(), first], Some(2)),
+            (vec![last, other.clone()], Some(1)),
+            (vec![other_way.clone(), one_of_two], Some(5)),
+            (vec![other_way, other], None),
             (vec![], None),
         ] {
-            assert_eq!(flow_of(&rules).map(Qfi::get), flow, "{rules:?}");
+            let found = flow_of(&rules, &packet);
+            assert_eq!(found.map(Qfi::get), flow, "{rules:?}");
         }
     }
 }

@@ -21,6 +21,10 @@
 //! then, also if it is more. A change says only what is different, and one slice has at most one
 //! change at a time.
 //!
+//! Some of its packets can have [flows of their own](FlowsOfPhones), also with a guaranteed rate. The
+//! operator says that for each phone, because no subscription in the UDM does. A change of a slice is
+//! only about the ordinary flow.
+//!
 //! # Included data
 //!
 //! A contract can include an amount of data. The SMF then reports what the sessions of the phone use, and
@@ -41,7 +45,6 @@
 //!
 //! # What it leaves out
 //!
-//! - It has no rules for single flows (PCC rules), so no flow has a guaranteed rate.
 //! - It does not know subscribers, and has no UDR to ask.
 //! - It tells an AMF only how much all sessions of a phone may use together, and no other policy
 //!   for phones (TS 29.507 §4.2.2.3).
@@ -52,6 +55,7 @@
 extern crate alloc;
 
 mod allowance;
+mod flows;
 mod notices;
 mod phones;
 
@@ -75,6 +79,7 @@ use serde::{Deserialize, Serialize};
 
 use allowance::Accounts;
 pub use allowance::{Allowance, Then};
+pub use flows::{FlowsOfKind, FlowsOfPhones, FlowsOfSessions};
 use notices::Notices;
 pub use phones::Limit;
 use phones::Phones;
@@ -107,7 +112,7 @@ impl Change {
 }
 
 /// What an operator tells the PCF.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Command {
     /// Decide something else for a slice. This replaces an earlier change of it.
     Change {
@@ -126,6 +131,8 @@ pub enum Command {
     LimitPhones(Limit),
     /// Go by the subscriptions again for that.
     EndLimit,
+    /// Give data sessions other flows of their own.
+    SetFlows(FlowsOfPhones),
     /// The subscription of a new phone includes an amount of data, from now on. This does nothing for a phone that
     /// has one already.
     AddAllowance {
@@ -211,7 +218,11 @@ impl HideKeys for Command {
             }
             | Self::AddData { supi: _, amount: _ }
             | Self::UseUpData { supi: _, amount: _ }
-            | Self::RenewData { supi: _ } => *self,
+            | Self::RenewData { supi: _ }
+            | Self::SetFlows(FlowsOfPhones {
+                kinds: _,
+                phones: _,
+            }) => self.clone(),
         }
     }
 }
@@ -277,6 +288,11 @@ pub enum Event {
         /// How many registered phones this changes.
         phones: u32,
     },
+    /// Data sessions of some phones have other flows of their own now.
+    FlowsChanged {
+        /// How many open sessions this changes.
+        sessions: u32,
+    },
     /// An AMF did not take over such a limit.
     LimitRefused {
         /// The phone.
@@ -339,6 +355,8 @@ pub enum Event {
 pub struct Pcf {
     /// What the operator changed.
     changes: BTreeMap<Snssai, Change>,
+    /// The flows that sessions have besides the ordinary one.
+    flows: FlowsOfPhones,
     /// The sessions that it knows.
     associations: BTreeMap<Supi, SmallMap<PduSessionId, Association>>,
     phones: Phones,
@@ -392,6 +410,20 @@ impl Pcf {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The same, but these phones have flows of their own.
+    #[must_use]
+    pub fn with_flows(flows: FlowsOfPhones) -> Self {
+        let mut pcf = Self::new();
+        pcf.flows.set(flows);
+        pcf
+    }
+
+    /// As [`Command::SetFlows`], but without telling anybody. So it must not change the flows of a session
+    /// that is open.
+    pub fn know_flows(&mut self, flows: FlowsOfPhones) {
+        self.flows.set(flows);
     }
 
     /// The same, with phones whose contract includes an amount of data.
@@ -508,6 +540,7 @@ impl Pcf {
             decision: self.decide(supi, slice, subscribed),
             is_stopped: self.is_stopped(supi),
             monitoring: self.monitoring(supi),
+            flows: self.flows.of(supi, session, slice).to_vec(),
         })
     }
 
@@ -568,11 +601,31 @@ impl Pcf {
             }
             Command::LimitPhones(limit) => self.limit_phones(Some(limit), ctx),
             Command::EndLimit => self.limit_phones(None, ctx),
+            Command::SetFlows(flows) => self.set_flows(flows, ctx),
             Command::AddAllowance { supi, allowance } => self.add_allowance(supi, allowance, ctx),
             Command::AddData { supi, amount } => self.add_data(supi, amount, ctx),
             Command::UseUpData { supi, amount } => self.use_up_data(supi, amount, ctx),
             Command::RenewData { supi } => self.renew_data(supi, ctx),
         }
+    }
+
+    fn set_flows(&mut self, flows: FlowsOfPhones, ctx: &mut Ctx<'_, Self>) {
+        let before = self.flows.set(flows);
+        let mut concerned = Vec::new();
+        for (&supi, sessions) in &self.associations {
+            for (&session, known) in sessions {
+                if before.differs(&self.flows, supi, session, known.slice) {
+                    concerned.push(SmPolicyRef {
+                        supi,
+                        session,
+                        number: known.number,
+                    });
+                }
+            }
+        }
+        let sessions = count(&concerned);
+        ctx.emit(|| Event::FlowsChanged { sessions });
+        self.tell_about_sessions(concerned, ctx);
     }
 
     /// The open sessions of a slice that may do something else after a change (TS 29.512 §4.2.3.2).
@@ -635,8 +688,8 @@ impl Pcf {
         let answer = match message {
             npcf::Message::CreateSmPolicy(request) => {
                 let result = self.create(from, &request, ctx);
-                if let Err(error) = result {
-                    ctx.emit(|| Event::Refused(error));
+                if let Err(error) = &result {
+                    ctx.emit(|| Event::Refused(*error));
                 }
                 npcf::Message::CreateSmPolicyResponse(request.respond(result))
             }

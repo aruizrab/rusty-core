@@ -15,10 +15,11 @@ use std::time::Duration;
 use rusty_core_amf as amf;
 use rusty_core_gnb::{self as gnb, Downlink};
 use rusty_core_node::{EventId, EventKind, FaultEffect, NodeId, RunEvent, Time};
+use rusty_core_pcf::FlowsOfKind;
 use rusty_core_scenario::{Name, Scenario};
 use rusty_core_sim::{Action, Incident, Nodes, Report, Sim};
 use rusty_core_types::{
-    Gather as _, Supi,
+    Gather as _, Snssai, Supi,
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
 };
 use rusty_core_udm::Subscriber;
@@ -33,6 +34,7 @@ use crate::{
     AnyNode, Between, Event, Expected, Faults, Message, SetupError, Timer,
     changes::{Changes, Setting},
     core::AMF,
+    flows::PhoneKinds,
     limits::Limits,
     simulation::gnb_node,
     waiting::{self, Missing, Never, Next, Waiters, Waiting},
@@ -370,6 +372,17 @@ enum Turn {
     Stops,
 }
 
+/// What a step can change at the PCF. The newest step says all that counts for the same.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Policy {
+    /// What data sessions of a slice may do.
+    Slice(Snssai),
+    /// What phones may use.
+    Phones,
+    /// Which streams have flows of their own.
+    Flows,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 enum Happens {
     /// The step with this number starts to wait for its event.
@@ -479,7 +492,13 @@ impl Timeline {
         };
         // Nothing has begun yet, so nothing can be missing.
         let _never = timeline.add(steps, Time::ZERO, None);
+        timeline.know_phones(PhoneKinds::new(scenario).0);
         timeline
+    }
+
+    /// Takes the kinds of all phones of the run. Returns the flows that they have now.
+    pub(crate) fn know_phones(&mut self, kinds: PhoneKinds) -> BTreeMap<u32, FlowsOfKind> {
+        self.changes.know_phones(kinds)
     }
 
     /// Remembers who begins each step, because a step that is added later can ask for that.
@@ -1195,9 +1214,13 @@ impl Timeline {
                 }
                 node.unwrap_or(TIMELINE)
             }
-            Does::Tell(_) | Does::HandOver(_) | Does::Restart | Does::Disconnect | Does::Fail => {
-                TIMELINE
-            }
+            Does::Tell(_)
+            | Does::HandOver(_)
+            | Does::AddSecond(_)
+            | Does::ReleaseSecond
+            | Does::Restart
+            | Does::Disconnect
+            | Does::Fail => TIMELINE,
         };
         Some(self.say(number, node, StepEvent::Undone(name)))
     }
@@ -1354,12 +1377,21 @@ impl Timeline {
             Does::Tell(order) => {
                 self.tell(node, &order.in_round(round), cause, (nodes, expected));
             }
-            Does::HandOver(to) => {
+            Does::HandOver(_) | Does::AddSecond(_) | Does::ReleaseSecond => {
                 if let Some(AnyNode::Phone(phone)) = nodes.node(node) {
-                    let message = gnb::Command::HandOver {
-                        phone: node,
-                        to,
-                        hears: phone.can_hear(to),
+                    let message = match does {
+                        Does::HandOver(to) => gnb::Command::HandOver {
+                            phone: node,
+                            to,
+                            hears: phone.can_hear(to),
+                        },
+                        Does::AddSecond(gnb) => gnb::Command::AddSecond {
+                            phone: node,
+                            gnb,
+                            sessions: Vec::new(),
+                            hears: phone.can_hear(gnb),
+                        },
+                        _ => gnb::Command::ReleaseSecond { phone: node },
                     };
                     self.due.push_back(Due::Told {
                         cause,
@@ -1545,7 +1577,7 @@ impl Timeline {
                     } else {
                         Downlink::Signal
                     };
-                    expected.loses_signal(id);
+                    expected.uncount(id);
                     self.due.push_back(Due::Hears {
                         cause,
                         gnb,
@@ -1654,16 +1686,16 @@ impl Timeline {
 
     /// Whether another step changes the same policy at this moment.
     fn changes_policy_now(&self, number: u32) -> bool {
-        // A step without a slice is for whole phones.
-        let slice = |number| match self.step(number).map(|step| &step.does) {
-            Some(Does::Set(Setting::Policy(slice, _))) => Some(Some(*slice)),
-            Some(Does::Set(Setting::PhoneRate(_))) => Some(None),
+        let policy = |number| match self.step(number).map(|step| &step.does) {
+            Some(Does::Set(Setting::Policy(slice, _))) => Some(Policy::Slice(*slice)),
+            Some(Does::Set(Setting::PhoneRate(_))) => Some(Policy::Phones),
+            Some(Does::Set(Setting::Flows(_))) => Some(Policy::Flows),
             _ => None,
         };
-        let own = slice(number);
+        let own = policy(number);
         self.rest_of_now().any(|happens| match happens {
             Happens::Begins(other) | Happens::NextRound(_, other, _) => {
-                own.is_some() && slice(*other) == own
+                own.is_some() && policy(*other) == own
             }
             _ => false,
         })

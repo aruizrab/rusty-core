@@ -22,6 +22,7 @@ const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
 const FAULTS: &str = include_str!("../../../../scenarios/faults.yaml");
 const SLICES: &str = include_str!("../../../../scenarios/slice-outages.yaml");
 const POLICIES: &str = include_str!("../../../../scenarios/policy-changes.yaml");
+const TRAFFIC: &str = include_str!("../../../../scenarios/traffic.yaml");
 const MOVING: &str = include_str!("../../../../scenarios/moving-phones.yaml");
 /// Nothing happens in it by itself.
 const EMPTY: &str = "
@@ -310,6 +311,23 @@ fn new_phones_can_go_from_one_gnb_to_another() {
     let more = group.replace("crowd", "more").replace("910", "920");
     let more = more.replace("east", "middle, east");
     check_repeats(&yaml, [&group, restart, LEAVE, &more]);
+}
+
+/// With delays, that takes a moment, in which nothing is wrong. A gNB that does not connect later is.
+#[test]
+fn gnbs_take_a_moment_to_know_each_other() {
+    let (start_of_file, _) = MOVING.split_once("groups:").unwrap();
+    let limits = "limits: {links: {n2: {delay: 8ms}, xn: {delay: 8ms}}}";
+    let rest = "timeline: {}\ncapture: {interfaces: []}\nstop: {at: 20s}\n";
+    let mut playback = start(&format!("{start_of_file}{limits}\n{rest}"));
+    let mut lines = Lines::new(&playback);
+    play_to(&mut playback, 9000, &mut lines);
+    change(&mut playback, &moving(GROUP), &mut lines);
+    for millis in (9000..9700).step_by(3) {
+        play_to(&mut playback, millis, &mut lines);
+        assert_eq!(playback.simulation().outcome().1, [""; 0], "{millis}");
+    }
+    assert!(lines.has("west", "XnSetUp"));
 }
 
 /// Whichever of the two is off when they become neighbors, both know it once it is back.
@@ -716,6 +734,25 @@ fn each_step_with_several_upfs_does_the_same_when_it_is_added_later() {
     assert_eq!(each_step_later(yaml), 6);
 }
 
+/// The PCF learns of phones and their streams when a step can be about them for the first time.
+#[test]
+fn each_step_with_flows_does_the_same_when_it_is_added_later() {
+    let flows = "flows: {small: {streams: [call], five_qi: 2, guaranteed: {uplink: 500kbps, \
+                 downlink: 500kbps}, highest: {uplink: 500kbps, downlink: 500kbps}}}";
+    let step = format!("  help: {{at: 10s, for: 4s, who: pcf, do: change_policy, {flows}}}\n");
+    let yaml = include_str!("../../../../scenarios/calls.yaml");
+    let help = yaml.find("  help:\n").unwrap();
+    let end = yaml.find("capture:\n").unwrap();
+    let yaml = format!("{}{step}\n{}", &yaml[..help], &yaml[end..]);
+    let yaml = yaml.replace("at: 40s", "at: 16s");
+    assert_eq!(each_step_later(&yaml), 2);
+    // Without a contract that has flows, the PCF knows nothing of them before.
+    let flows = yaml.find("    flows:\n").unwrap();
+    let end = yaml.find("phones: {}").unwrap();
+    let without = format!("{}{}", &yaml[..flows], &yaml[end..]);
+    assert_eq!(each_step_later(&without), 2);
+}
+
 #[test]
 fn each_outage_does_the_same_when_it_is_added_later() {
     assert_eq!(each_step_later(SLICES), 3);
@@ -738,6 +775,21 @@ fn each_move_does_the_same_when_it_is_added_later() {
     let yaml = yaml.replace("model: still", "model: still\n    open_session_after: 1s");
     let yaml = yaml.replace("{at: 5s, who: sensors", "{at: 0s, who: sensors");
     assert_eq!(each_step_later(&yaml), 3);
+}
+
+#[test]
+fn each_step_about_a_second_gnb_does_the_same_when_it_is_added_later() {
+    let yaml = include_str!("../../../../scenarios/two-gnbs.yaml");
+    let more = "timeline:
+  b-get: {at: 11s, who: {of: tram, share: \"50%\"}, do: add_second_gnb, to: west, every: 4s, times: 2}
+  c-lose: {at: 14s, who: tram, do: release_second_gnb, over: 2s}
+";
+    let yaml = yaml.replacen("timeline:\n", more, 1);
+    let yaml = yaml.replacen("{at: 1s, who: [tram", "{at: 0s, who: [tram", 1);
+    let yaml = yaml.replacen("two_gnbs: 50%", "two_gnbs: 100%", 1);
+    let yaml = yaml.replacen("count: 10", "count: 3", 1);
+    let yaml = yaml.replacen("at: 60s", "at: 25s", 1);
+    assert_eq!(each_step_later(&yaml), 4);
 }
 
 #[test]
@@ -999,6 +1051,95 @@ fn what_phones_should_do_is_known_after_changes_too() {
         for name in all {
             assert_eq!(is_registered(&playback, name), there.contains(&name));
         }
+    }
+}
+
+/// Steps that make everything on these interfaces take this long.
+fn delays(delay: &str) -> String {
+    let steps = ["radio", "n2", "n3", "n4", "n6"].map(|interface| {
+        let who = match interface {
+            "radio" => "gnb-1".to_owned(),
+            _ => format!("{{interface: {interface}}}"),
+        };
+        let what = format!("do: change_limits, delay: {delay}");
+        format!("  delay-{interface}: {{at: 0s, who: {who}, {what}}}\n")
+    });
+    format!("timeline:\n{}", steps.concat())
+}
+
+/// From then on, an order can meet the one before it on the way, also if that came at the moment of the change.
+#[test]
+fn short_delays_can_come_later() {
+    for before in [0, 500] {
+        let mut playback = start(PING);
+        let mut lines = Lines::new(&playback);
+        play_to(&mut playback, 2000, &mut lines);
+        let ping = "timeline: {a: {at: 0s, who: phone-1, do: ping}}";
+        let leave = "timeline: {b: {at: 0s, who: phone-1, do: deregister}}";
+        if before == 0 {
+            change(&mut playback, ping, &mut lines);
+            play_to(&mut playback, 2000, &mut lines);
+        }
+        change(&mut playback, &delays("50ms"), &mut lines);
+        if before > 0 {
+            play_to(&mut playback, 2000 + before, &mut lines);
+            change(&mut playback, ping, &mut lines);
+        }
+        play_to(&mut playback, 2010 + before, &mut lines);
+        change(&mut playback, leave, &mut lines);
+        play_to(&mut playback, 2900, &mut lines);
+        let expected = playback.simulation().expected();
+        assert!(!expected.has_limits);
+        assert_eq!(
+            names(&playback, &expected.unpredictable),
+            ["phone-1"],
+            "{before}"
+        );
+    }
+}
+
+/// It does not matter whether the delays were there when the first of them came, only that it was at that moment.
+#[test]
+fn what_came_at_the_moment_of_the_first_delays_can_be_met() {
+    let deregister = "timeline: {a: {at: 0s, who: phone-1, do: deregister}}";
+    let ping = "timeline: {b: {at: 0s, who: phone-1, do: ping}}";
+    let open = "timeline: {a: {at: 0s, who: phone-1, do: open_session, session: 2}}";
+    let ping_there = "timeline: {b: {at: 0s, who: phone-1, do: ping, session: 2}}";
+    for (first, second, is_unpredictable) in [(deregister, ping, true), (open, ping_there, false)] {
+        let mut playback = start(PING);
+        let mut lines = Lines::new(&playback);
+        play_to(&mut playback, 2500, &mut lines);
+        change(&mut playback, first, &mut lines);
+        play_to(&mut playback, 2500, &mut lines);
+        change(&mut playback, &delays("50ms"), &mut lines);
+        play_to(&mut playback, 2510, &mut lines);
+        change(&mut playback, second, &mut lines);
+        play_to(&mut playback, 2600, &mut lines);
+        let expected = playback.simulation().expected();
+        assert_eq!(
+            !expected.unpredictable.is_empty(),
+            is_unpredictable,
+            "{first}"
+        );
+        assert_eq!(
+            names(&playback, &expected.uncounted_pings),
+            ["phone-1"],
+            "{first}"
+        );
+    }
+}
+
+/// What is on its way then is not missing, although the data sessions were open before the delays came.
+#[test]
+fn packets_can_be_on_their_way_after_short_delays_came_later() {
+    let mut playback = start(TRAFFIC);
+    let mut lines = Lines::new(&playback);
+    play_to(&mut playback, 4000, &mut lines);
+    change(&mut playback, &delays("8ms"), &mut lines);
+    for millis in (4000..6000).step_by(7) {
+        play_to(&mut playback, millis, &mut lines);
+        let wrong = playback.simulation().outcome().1;
+        assert_eq!(wrong, [""; 0], "{millis}");
     }
 }
 
@@ -1507,4 +1648,43 @@ fn a_contract_that_is_added_makes_all_rates_count() {
         nodes,
         BTreeSet::from(["\"old-1\"", "\"upf\""].map(str::to_owned))
     );
+}
+
+/// The PCF knows the streams of new phones too, whatever holds at that time.
+#[test]
+fn new_phones_have_the_flows_of_their_contract_and_of_steps() {
+    let yaml = include_str!("../../../../scenarios/calls.yaml");
+    let mut playback = start(yaml);
+    let mut lines = Lines::new(&playback);
+    play_to(&mut playback, 15_000, &mut lines);
+    let group = |name: &str, first: u32, contract: &str| {
+        format!(
+            "  {name}: {{count: 1, first_supi: imsi-999700000000{first}, gnbs: [gnb-1], profile: person, \
+             contract: {contract}, real_packets: \"0%\"}}\n"
+        )
+    };
+    let added = format!(
+        "groups:\n{}{}timeline: {{join: {{at: 0s, who: [rich, poor], do: register}}}}",
+        group("rich", 101, "caller"),
+        group("poor", 102, "plain"),
+    );
+    change(&mut playback, &added, &mut lines);
+    to_the_end(&mut playback, &mut lines);
+    let flows = |phone: u32| -> Vec<(u64, u64)> {
+        let rows = lines.json().filter(|row| {
+            let name = row["name"].as_str().unwrap_or_default();
+            let is_said = ["DataSessionOpened", "DataSessionChanged"].contains(&name);
+            is_said && row["data"]["supi"] == format!("imsi-999700000000{phone}")
+        });
+        let of = |row: Value| {
+            let flows = row["data"]["flows"].as_array().map_or(0, Vec::len);
+            (
+                row["time_ns"].as_u64().unwrap() / 1_000_000_000,
+                flows as u64,
+            )
+        };
+        rows.map(of).collect()
+    };
+    assert_eq!(flows(101), [(15, 1)]);
+    assert_eq!(flows(102), [(15, 0), (20, 1), (30, 0)]);
 }

@@ -16,6 +16,7 @@ use super::{
     fullness::Where,
     load::Load,
     pipe::Pipe,
+    usage::{Usage, take_ended},
 };
 use crate::{Event, Message};
 
@@ -42,6 +43,8 @@ pub(super) struct Links {
     used: BTreeMap<Place, Wire>,
     /// When which of them has to act next.
     wakes: BTreeSet<(Time, Place)>,
+    /// What those did in this interval that have no limit any more.
+    ended: Vec<(Where, Usage)>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -103,10 +106,16 @@ impl Links {
     }
 
     /// The rate at which a link sends. If there is no limit any more, that is `None` once nothing is left of what waited.
-    pub(super) fn rate_of(&mut self, place: Place, limits: LinkLimits) -> Option<NonZeroU64> {
+    pub(super) fn rate_of(
+        &mut self,
+        now: Time,
+        place: Place,
+        limits: LinkLimits,
+    ) -> Option<NonZeroU64> {
         limits.rate.or_else(|| {
-            let wire = self.used.get(&place)?;
+            let wire = self.used.get_mut(&place)?;
             if wire.pipe.count() == 0 && wire.unsent.is_empty() {
+                self.ended.push((place.into(), wire.pipe.measure(now)));
                 self.used.remove(&place);
                 return None;
             }
@@ -135,6 +144,20 @@ impl Links {
         wires
             .map(|wire| wire.pipe.count() + wire.unsent.len())
             .sum()
+    }
+
+    /// What each did in the interval that ends now.
+    pub(super) fn measure(&mut self, end: Time, changes: &Changes, all: &mut Vec<(Where, Usage)>) {
+        take_ended(&mut self.ended, all);
+        let wires = self.used.iter_mut();
+        let usages = wires.map(|(&place, wire)| (place, wire.pipe.measure(end)));
+        let usages: Vec<_> = usages.collect();
+        for (place, usage) in usages {
+            // It is still there if nothing was sent since its limit ended.
+            if !usage.is_nothing() || changes.link(place, self.usual(place)).rate.is_some() {
+                all.push((place.into(), usage));
+            }
+        }
     }
 
     pub(super) fn next_time(&self) -> Option<Time> {

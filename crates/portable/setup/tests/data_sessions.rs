@@ -380,6 +380,7 @@ fn a_session_carries_packets_until_the_phone_closes_it() {
         supi: network.supi,
         session: session(1),
         address,
+        flows: vec![],
     });
     assert!(log.reports.contains(&opened), "{:?}", log.reports);
     assert_eq!(network.sessions_of_phone()[&session(1)], address);

@@ -13,7 +13,7 @@ use super::limits::{
     short_queue, time_or_usual, useless_queue,
 };
 use super::values::{Rate, Size};
-use super::{File, Problems, Time, place, present, without_default};
+use super::{File, Problems, SchemaMap, Time, place, present, without_default};
 use crate::{
     EXCHANGES, EventInterface, FunctionChange, FunctionLimits, Kind, Name, NewLimit,
     UserPlaneChange, UserPlaneLimits, faults::UPF, spanned::Spanned,
@@ -40,7 +40,7 @@ pub(super) struct FunctionFile {
     time: Option<Spanned<OrNone<Time>>>,
     /// How long it needs for some messages instead, by their names in the event tables.
     #[serde(default)]
-    #[schemars(with = "BTreeMap<String, LimitSchema<Time>>")]
+    #[schemars(with = "SchemaMap<String, LimitSchema<Time>>")]
     times: BTreeMap<String, Spanned<OrNone<Time>>>,
     /// How many messages can wait. One more is lost.
     #[serde(default, deserialize_with = "present")]

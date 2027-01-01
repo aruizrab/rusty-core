@@ -30,6 +30,7 @@ mod changes;
 mod contracts;
 mod data;
 mod drawn;
+mod flows;
 mod functions;
 mod gnb_groups;
 mod groups;
@@ -58,7 +59,7 @@ use limits::{GnbLimitsFile, LimitsFile};
 pub use open::{Added, OpenScenario};
 use phones::{PhoneFile, WrittenPhone};
 use profiles::{Profiles, ReadProfiles};
-use radio::{PositionFile, RadioFile};
+use radio::{FIRST_CHANNEL, LAST_CHANNEL, PositionFile, RadioFile};
 use timeline::StepFile;
 use user_plane::{MAX_SERVERS, MAX_UPFS, Reach, ServerFile, ServerFiles, UpfFile, UpfFiles};
 
@@ -86,6 +87,10 @@ const MIN_INACTIVITY: Duration = Duration::from_secs(1);
 /// The same as in the AMF.
 const DEFAULT_PERIODIC_UPDATE: Duration = Duration::from_hours(1);
 
+/// Stands for a [`BTreeMap`] in the schema, because Schemars does not know ours.
+#[expect(clippy::disallowed_types, reason = "only its schema is used")]
+type SchemaMap<K, V> = std::collections::BTreeMap<K, V>;
+
 /// A Rusty Core scenario: one complete experiment.
 #[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -110,13 +115,15 @@ pub(crate) struct File {
     #[schemars(with = "LimitsFile", transform = without_default)]
     limits: Option<LimitsFile>,
     /// Simulated base stations by name.
+    #[schemars(with = "SchemaMap<Name, GnbFile>")]
     gnbs: BTreeMap<Name, GnbFile>,
     /// Groups of simulated base stations by name.
     #[serde(default)]
+    #[schemars(with = "SchemaMap<Name, gnb_groups::GnbGroupFile>")]
     gnb_groups: GnbGroups,
     /// Simulated phones by name.
     #[serde(rename = "phones")]
-    #[schemars(with = "BTreeMap<Name, WrittenPhone>")]
+    #[schemars(with = "SchemaMap<Name, WrittenPhone>")]
     written_phones: BTreeMap<Name, WrittenPhone>,
     /// Those of them that do nothing by themselves and are nowhere. The others are in `groups`.
     #[serde(skip)]
@@ -124,11 +131,11 @@ pub(crate) struct File {
     /// What the network lets phones do, by the name of the contract. As soon as a file has this, phones, gNBs
     /// and UPFs drop what is more than a rate.
     #[serde(default)]
-    #[schemars(with = "BTreeMap<Name, contracts::ContractFile>")]
+    #[schemars(with = "SchemaMap<Name, contracts::ContractFile>")]
     contracts: ContractFiles,
     /// What phones are and do by themselves, by the name of the profile.
     #[serde(default, rename = "profiles")]
-    #[schemars(with = "BTreeMap<ProfileName, changes::WrittenProfile>", transform = without_default)]
+    #[schemars(with = "SchemaMap<ProfileName, changes::WrittenProfile>", transform = without_default)]
     #[expect(dead_code, reason = "they are read by themselves")]
     written_profiles: Option<IgnoredAny>,
     /// What these say, and the presets that groups name themselves.
@@ -136,10 +143,11 @@ pub(crate) struct File {
     profiles: Profiles,
     /// Groups of simulated phones by name.
     #[serde(default)]
-    #[schemars(with = "BTreeMap<Name, groups::WrittenGroup>")]
+    #[schemars(with = "SchemaMap<Name, groups::WrittenGroup>")]
     groups: BTreeMap<Name, GroupFile>,
     /// Everything that happens, by the name of the step. Steps at the same time happen in the
     /// order of their names.
+    #[schemars(with = "SchemaMap<Name, StepFile>")]
     timeline: BTreeMap<Name, StepFile>,
     /// What to record.
     capture: CaptureFile,
@@ -196,7 +204,7 @@ struct NetworkFile {
     /// network has one called `upf`, which reaches every gNB and server.
     #[serde(default, deserialize_with = "present")]
     #[schemars(
-        with = "BTreeMap<Name, UpfFile>",
+        with = "SchemaMap<Name, UpfFile>",
         extend("minProperties" = 1, "maxProperties" = MAX_UPFS),
         transform = without_default
     )]
@@ -209,7 +217,7 @@ struct NetworkFile {
     /// Servers in the data network by name, such as one near some gNBs. There is always one called
     /// `internet` in the center. They answer all that phones send them.
     #[serde(default)]
-    #[schemars(with = "BTreeMap<Name, ServerFile>", extend("maxProperties" = MAX_SERVERS))]
+    #[schemars(with = "SchemaMap<Name, ServerFile>", extend("maxProperties" = MAX_SERVERS))]
     servers: ServerFiles,
     /// How signaling and the packets of phones are protected.
     #[serde(default)]
@@ -293,6 +301,11 @@ struct GnbFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "GnbLimitsFile", transform = without_default)]
     limits: Option<GnbLimitsFile>,
+    /// Number of the channel of its cell, if that is not the one in `radio` (NR-ARFCN, TS 38.104 §5.4.2.1).
+    /// Needs the section `radio`.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "u32", range(min = FIRST_CHANNEL, max = LAST_CHANNEL), transform = without_default)]
+    channel: Option<Spanned<u32>>,
     /// What it cannot do for the packets of phones on the radio. It refuses data sessions that
     /// require it.
     #[serde(default)]
@@ -545,6 +558,7 @@ pub(crate) fn parse_with_hints(yaml: &str) -> Result<(Scenario, Vec<Problem>), V
     file.profile_hints(&mut hints);
     file.reach_hints(&mut hints);
     file.contract_hints(&mut hints);
+    file.flow_hints(&mut hints);
     let chosen = file.chosen_kinds();
     let scenario = file.into_scenario();
     for step in scenario.for_nobody() {
@@ -715,7 +729,7 @@ impl Problems {
 
     /// Reports each value that repeats an earlier one in the file. `message` gets the value and
     /// where the earlier one is, such as "on line 7".
-    pub(crate) fn repeats<T: Ord>(
+    pub(crate) fn repeats<T: Ord + Clone>(
         &mut self,
         mut values: Vec<(Location, T)>,
         message: impl Fn(&T, &str) -> String,
@@ -882,6 +896,15 @@ impl File {
         gnbs.gather()
     }
 
+    /// Whether any two of these gNBs are connected. What only one of two wants is reported elsewhere.
+    fn are_some_connected(&self, gnbs: &BTreeSet<&Name>) -> bool {
+        let xn = |name| Some(self.gnbs.get(name)?.xn.as_ref());
+        // Without `xn`, a gNB is connected to each that does not refuse.
+        let open = gnbs.iter().filter(|name| matches!(xn(**name), Some(None)));
+        let mut named = gnbs.iter().filter_map(|name| xn(*name)?);
+        open.count() > 1 || named.any(|xn| xn.value.iter().any(|other| gnbs.contains(&other.value)))
+    }
+
     /// Reports gNBs that cannot be connected as they say.
     fn check_xn(&self, problems: &mut Problems) {
         let moving = self.gnbs_of_moving_phones();
@@ -1021,6 +1044,7 @@ impl File {
         }
         self.check_profiles(problems);
         self.check_contracts(problems);
+        self.check_flows(problems);
         self.check_groups(problems);
         self.check_radio(problems);
         self.check_limits(problems);

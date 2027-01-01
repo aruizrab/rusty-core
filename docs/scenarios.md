@@ -492,12 +492,12 @@ timeline:
 
 | Key of `change_policy` | Says | If absent |
 |---|---|---|
-| `slice` | The slice whose data sessions change, one of the network | Required, but see `phone_rate` below |
+| `slice` | The slice whose data sessions change, one of the network | Required, but see `phone_rate` and `flows` below |
 | `for` | After how long the change ends | It stays |
 | `session_rate` | The most that each data session may send as `uplink` and receive as `downlink`, or one of them. Each is a number up to 65535 with `kbps`, `Mbps`, `Gbps` or `Tbps`, and at most `4Tbps` | As before |
 | `five_qi` | How urgent its traffic is and how much of it may get lost, as a 5QI without a guaranteed rate from TS 23.501 table 5.7.4-1: 5 to 10, 69, 70, 79 or 80 | As before |
 
-A change needs at least one of the last two. If several changes of a slice overlap, the one that began last counts for
+A change needs `session_rate`, `five_qi` or both. If several changes of a slice overlap, the one that began last counts for
 what it says, and the others for the rest. When one is over, data sessions may do what the others say.
 Without such a step, they may do the same as without a PCF.
 
@@ -509,6 +509,7 @@ Without such a step, they may do the same as without a PCF.
   After more than eight minutes without an answer it gives up and reports `ChangeUnanswered`. Then the data session
   keeps what it has until the next change.
 - Nothing treats traffic with another `five_qi` differently so far.
+- A step with [`flows`](#flows-of-their-own) leaves all of that as it is, and gives some streams a flow of their own.
 
 The AMF also asks the PCF about each phone that registers (TS 29.507): how much all its data sessions may use together.
 That is 1 Gbit/s each way, or what a step with `phone_rate` says, which can be less or more:
@@ -528,9 +529,9 @@ AMF, the PCF does not know the phone, which then keeps the 1 Gbit/s of its subsc
 
 #### Rates that are kept
 
-**As soon as a scenario has a [contract](#contracts), or a step with `session_rate` or `phone_rate`, phones, gNBs and
-UPFs keep to all rates in the whole run**, and drop what is more. That includes the time before and after the step, and
-rates that neither a contract nor a step says, such as the usual 50 Mbit/s from a data session and 100 Mbit/s to it. In
+**As soon as a scenario has a [contract](#contracts), or a step with `session_rate`, `phone_rate` or `flows`, phones,
+gNBs and UPFs keep to all rates in the whole run**, and drop what is more. That includes the time before and after the
+step, and rates that neither a contract nor a step says, such as the usual 50 Mbit/s from a data session and 100 Mbit/s to it. In
 other runs, nobody drops anything because of a rate. If a contract or such a step [is added to a live
 run](control-api.md#calls), that counts from then on.
 
@@ -538,6 +539,7 @@ run](control-api.md#calls), that counts from then on.
 |---|---|
 | Of a data session | The phone for what it sends, and the UPF in both directions |
 | Of all data sessions of a phone together | The gNB in both directions |
+| `highest` of a [flow of its own](#flows-of-their-own) | The gNB and the UPF in both directions |
 
 - **A rate is an average over two seconds.** After a quiet time, a phone can use what two seconds allow at once.
   In two seconds, 1 Mbit/s are 250,000 octets of IP packets.
@@ -700,6 +702,7 @@ fault of messages, it counts its rounds. A phone that misbehaves repeats that by
 | `move` | goes to another place, or moves in another way. See [Moving phones during a run](#moving-phones-during-a-run) |
 | `hand_over` | is handed over to another gNB, whatever it hears |
 | `add_data`, `use_up_data`, `renew_data` | gets or loses [included data](#included-data) |
+| `add_second_gnb`, `release_second_gnb` | uses another gNB too from now on, or only one again. See [Two gNBs at once](#two-gnbs-at-once) |
 | `replay`, `flood`, `malformed`, `wrong_keys`, `take_over` | [misbehaves](#misbehaving-phones) |
 
 A step about a data session has more keys, all optional:
@@ -1061,6 +1064,7 @@ timeline:
 | `traffic` P | What the phones [send and get](#traffic) | Nothing |
 | `server` P | The [server](#upfs-and-servers) that the phones exchange this traffic with | `internet` |
 | `mobility` P | How the phones [move](#movement) | They stay where they are |
+| `two_gnbs` | Which share of the phones can use [two gNBs at once](#two-gnbs-at-once), such as `50%` | `0%` |
 | `real_packets` | Which share of the phones sends every packet, such as `"10%"` | `"100%"` |
 
 The phones have the name of the group and a number: `sensors-1`, `sensors-2` and so on. They do nothing before the
@@ -1100,7 +1104,7 @@ timeline:
 | `first_id` | gNB ID of the first one. Each other one is one higher than the one before | Required |
 | `tracking_area` | The tracking area of all of them | Required |
 | `grid` | Where they are: the place of the first one, the `spacing` between neighbors in whole meters, and how many `columns` are in a row. The first row goes to the east, and each further one is north of the one before | Required with the section `radio`, and only possible then |
-| `inactivity_timer`, `rest_after`, `height`, `limits`, `cannot_protect` | The same as in `gnbs`, for each of them | As in `gnbs` |
+| `inactivity_timer`, `rest_after`, `height`, `channel`, `limits`, `cannot_protect` | The same as in `gnbs`, for each of them | As in `gnbs` |
 | `xn` | To which gNBs each of them is connected over Xn, as in `gnbs`. The name of a group, also of this one, stands for all others in it to which phones can go, and `[]` for no connection | All gNBs that share a group of moving phones |
 
 - **They are called like the group**, with a hyphen and their number from 1, and behave like gNBs in `gnbs`.
@@ -1188,6 +1192,7 @@ phones:
 | `gnbs` | The gNBs that it can use, in place of `gnb`. Several need one of the next three keys | `gnb` is required |
 | `position` | The place where it stays, unless a [step](#moving-phones-during-a-run) sends it somewhere | It has no such place |
 | `area`, `points` | Where it is or moves, as for a [group](#movement). Only one of these and `position` is possible | It has no such place |
+| `two_gnbs` | With `true`, it can use [two gNBs at once](#two-gnbs-at-once) | `false` |
 | `profile` | The name of its [profile](#profiles) or [preset](presets.md) | It has the keys of a profile itself |
 
 It can also have all keys of a [group](#groups) that are marked with P. With `profile`, the same rule as for groups says which of them
@@ -1221,6 +1226,7 @@ timeline:
 |---|---|---|
 | `session_rate` | The most that each data session may use, as `uplink`, `downlink` or both | 50 Mbit/s up, 100 Mbit/s down |
 | `phone_rate` | The most that all data sessions of a phone may use together | 1 Gbit/s in each direction |
+| `flows` | [Flows of their own](#flows-of-their-own) for some streams of the phone, by name | Everything is in one flow |
 | `data` | How much data it includes, and what comes then. See [Included data](#included-data) | Nothing is counted |
 
 - **`contract` is a name, a list for equal parts, or names with shares**, as `profile` is. A group can have it, or a
@@ -1276,6 +1282,8 @@ timeline:
 - **`stop` drops all traffic at the UPF.** The phone stays registered, keeps its data sessions and can open new ones. It
   notices only that nobody answers.
 - **`slow_down` replaces only the rates that it names.** `validate` prints a hint if one is not lower than before.
+- **[Flows of their own](#flows-of-their-own) use up the same amount**, and `stop` drops them too. `slow_down` leaves the rates
+  of a flow with a guaranteed rate as they are.
 - **A bit more than the amount gets through**, because the UPF reports when it is reached, and packets go on until the
   new rule arrives. A burst that stands for many packets counts as a whole.
 - **Open data sessions change at once.** A phone without a connection learns its new rate when it uses its data session
@@ -1309,6 +1317,60 @@ all traffic arrives.
 `left` in the reports of the PCF is what it knows. The UPF reports only when a part is used up or a data session ends,
 so more can be gone already.
 
+#### Flows of their own
+
+Usually, everything in a data session is treated alike and shares its rate. A flow is a part of a data session that is
+treated in another way (TS 23.501 §5.7.1), such as a call that must not suffer from a large download. Try
+[`calls.yaml`](../scenarios/calls.yaml).
+
+```yaml
+network:
+  # and everything else that a network needs
+  pcf: {}
+
+contracts:
+  caller:
+    session_rate: {uplink: 5Mbps, downlink: 5Mbps}
+    flows:
+      call:
+        streams: [voice]
+        five_qi: 1
+        guaranteed: {uplink: 32kbps, downlink: 32kbps}
+        highest: {uplink: 64kbps, downlink: 64kbps}
+
+timeline:
+  tournament: {at: 1h, for: 2h, who: pcf, do: change_policy, slice: "1", flows: {game: {streams: [game], five_qi: 80}}}
+```
+
+| Key of a flow | Says | If absent |
+|---|---|---|
+| `streams` | The names of the streams in [`traffic`](#traffic) that it carries | Required |
+| `five_qi` | How it is treated, as a 5QI from TS 23.501 table 5.7.4-1. For example, 1 is for calls, 2 for video calls, and 80 for games and other things that need quick answers | Required |
+| `guaranteed` | What it gets also when there is not enough for everybody, as `uplink` and `downlink`. A 5QI with a guaranteed rate needs it, and others cannot have it | Nothing is guaranteed |
+| `highest` | The most that it may use, in the same way. The same 5QIs need it, and others cannot have it. At least as much as `guaranteed` | It shares the rate of its data session |
+
+- **A flow is in each data session that one of its streams uses**, as long as that is open, also while the streams are
+  quiet. A phone without such a stream does not get it. `validate` prints a hint if nobody has one, or if those who do
+  may only use another slice than the step is for.
+- **A flow with a guaranteed rate has a rate of its own**: neither `session_rate` nor `phone_rate` counts it. One without
+  shares both with everything else.
+- **With `change_policy`**, the flows come on top of those of the contracts, in the data sessions of `slice`, or in all
+  without it. One with the same name replaces the other as a whole. A stream is in one flow only, so of several, the
+  newest gets it. Such a step has no `session_rate`, `five_qi` or `phone_rate`.
+- **Open data sessions change too**, and lose no packets because of that, with one exception: if
+  [N3 or N9 is slower](#limits-of-the-network) than N2 and N4, the UPF gives an old flow up before the last packets
+  of the phone in it arrive, and drops these with `no rule is about it`. The UPF counts the rate of the data session anew after a
+  change, so up to two seconds' worth of it can pass there once more. The gNB still counts everything, and drops
+  what is too much for a phone with one data session.
+- At most 15 streams of a data session can be in such flows, because phones have room for 16 packet filters
+  (TS 24.501 §6.4.1.3). A stream counts if any contract or step of the file has it in a flow, also if these are never
+  there at the same time.
+- **A full cell does not prefer such a flow so far**, so a guarantee only keeps it out of the other rates.
+  [#770](https://github.com/aruizrab/rusty-core/issues/770) will change that.
+
+In the events of a run, `DataSessionOpened` and `DataSessionChanged` of the SMF have all `flows` of a data session, with
+their names and numbers, and a change is `FlowsChanged` of the PCF.
+
 ### Movement
 
 The phones of a group can stay at a place or move around. They then hear each gNB better or worse,
@@ -1338,15 +1400,17 @@ groups:
 
 A position is a number of whole meters to the east (`x`) and north (`y`) of an origin of your
 choice, at most 100 km away. With the section `radio`, every gNB needs a `position`. The `height` of its
-antenna in meters, from 10 to 150, is optional.
+antenna in meters, from 10 to 150, is optional, and so is its `channel`. Cells on the same channel disturb each other,
+and those on different ones do not.
 
 | Key of `radio` | Says | If absent |
 |---|---|---|
 | `environment` | The kind of place: `rural_macro`, `urban_macro`, or `urban_micro` for antennas below the roofs | Required |
-| `channel` | Number of the channel that all cells use (NR-ARFCN). From 100000 to 875000, which is 0.5 to 7.125 GHz | 632628, which is 3.49 GHz |
+| `channel` | Number of the channel that cells use (NR-ARFCN), unless a gNB has a `channel` of its own. From 100000 to 875000, which is 0.5 to 7.125 GHz | 632628, which is 3.49 GHz |
 | `power` | What each cell sends, in dBm | 46 |
 | `measure_every` | How often a phone measures the cells and reports where it is. At least `1ms` | `200ms` |
 | `handover` | When a phone with a connection goes to another gNB, see below | See below |
+| `second_gnb` | When it uses another gNB too, see [Two gNBs at once](#two-gnbs-at-once) | See there |
 
 An antenna is 35 m high by default for `rural_macro`, 25 m for `urban_macro` and 10 m for `urban_micro`.
 
@@ -1478,6 +1542,68 @@ can be in a bad cell for longer.
 The [event tables](datasets.md#where-phones-are) say where each phone was and what it heard. That is a row
 for each phone and measurement, so choose a longer `measure_every` for many phones.
 
+#### Two gNBs at once
+
+A phone can use a second gNB besides its own (dual connectivity, TS 37.340). The second one then carries its data
+sessions, and the first one its signaling. Try [`two-gnbs.yaml`](../scenarios/two-gnbs.yaml).
+
+```yaml
+groups:
+  tram:
+    # and everything else that a group needs
+    gnbs: [west, east]
+    two_gnbs: 50%
+```
+
+`two_gnbs` says which share of the phones can do it. It is the chance of each phone, so the share of a small group can
+differ. The group needs `area` or `points` and at least two gNBs, and these have to be connected over [Xn](#xn).
+A [single phone](#single-phones) has `two_gnbs: true` instead.
+
+A phone gets a second gNB if it has a connection and a data session and hears another gNB of its group well enough. When it
+hears that one too badly, it only uses its own again. If it hears a third one clearly better than the second one, that one
+takes its place. All of this goes on if the phone hears another gNB better than its first one, but that one refuses it. The
+key `second_gnb` of `radio` says what well and badly mean, for example
+`second_gnb: {add_above: -95, drop_below: -105}`:
+
+| Key of `second_gnb` | Says | If absent |
+|---|---|---|
+| `add_above` | How well the phone has to hear a gNB that becomes its second one, in dBm | -100 |
+| `drop_below` | How badly it hears its second gNB when it loses that, in dBm. Not more than `add_above` | -110 |
+| `offset` | How much better a third gNB has to be than the second one, in dB. From 0 to 15 | 3 |
+| `hysteresis` | How much further it has to go in each case, in dB. From 0 to 15 | 1 |
+| `time_to_trigger` | How long that has to last. At most `5120ms` | `320ms` |
+| `automatic` | With `false`, none of this happens, and only steps decide | `true` |
+
+If the other gNB refuses or does not answer, the first one asks it again after 1 second at the earliest, and after each
+further failure waits twice as long, up to a minute.
+
+Two steps do it by hand, whatever the phone hears:
+
+```yaml
+timeline:
+  more: {at: 10s, who: camera, do: add_second_gnb, to: east}
+  less: {at: 20s, who: camera, do: release_second_gnb}
+```
+
+- **`add_second_gnb`** moves all data sessions of the phone to the gNB in `to`, as the radio does. Sessions that open later
+  stay at its first gNB. If the phone has a second gNB already, the new one takes its place and gets only the sessions
+  that were there, also if the radio decides. To move the later ones too, release the second gNB first
+  ([#1181](https://github.com/aruizrab/rusty-core/issues/1181)).
+- **`at_gnb` finds phones by their first gNB**, not by their second one.
+- **What the phone hears counts afterwards as before.** So the radio can undo a step as soon as `time_to_trigger` has passed.
+  With `automatic: false` it does not.
+- **If it cannot be done**, the gNB reports `SecondGnbNotAdded` with the cause, or `CommandIgnored` if there is no second gNB to
+  release. The run goes on, and does not fail because of that.
+- **What the phone sends to its second gNB just before it leaves it can be lost**, also if the radio decides. The slower the
+  radio, the more ([#1194](https://github.com/aruizrab/rusty-core/issues/1194)).
+
+A handover ends the use of the second gNB. The phone gets another one as soon as it hears one well enough. The first gNB asks the
+core to send the packets of a session to the second one, and until then passes them on (TS 37.340 §10.2.2). A
+session is always at one of the two gNBs. Splitting its traffic over both is not possible yet
+([#1053](https://github.com/aruizrab/rusty-core/issues/1053)).
+
+If a gNB has an [`inactivity_timer`](#quiet-phones), that one of the second gNB counts for the sessions there.
+
 ### Traffic
 
 A phone with `traffic` exchanges bursts of UDP packets with a host in the data network, through the
@@ -1602,10 +1728,10 @@ gnbs:
 
 | Key | Says | If absent |
 |---|---|---|
-| `downlink`, `uplink` | What it carries to and from phones with the best signal. The phones share it, and a weaker signal takes more of it, for groups that [move](#movement) | No limit |
+| `downlink`, `uplink` | What it carries to and from phones with the best signal. The phones share it, and a weaker signal takes more of it, for groups that [move](#movement). With [two gNBs at once](#two-gnbs-at-once), the signal of each counts in its own cell | No limit |
 | `delay` | How long everything takes from when it is sent until it arrives. It can [vary](#delays-that-vary) | No time |
 | `queue` | How much can wait for each phone, and how much from it. What finds no room is lost, but never signaling. At least `2kB` | No limit |
-| `phones` | The most phones that can be connected. The gNB sends others away for 1 to 16 seconds. Emergency calls, priority users and phones that the network calls get in anyway | No limit |
+| `phones` | The most phones that can be connected. The gNB sends others away for 1 to 16 seconds. Emergency calls, priority users and phones that the network calls get in anyway. A phone that uses the gNB as its [second one](#two-gnbs-at-once) counts too | No limit |
 
 `links` has a key for each interface: `n2`, `n3`, `n4`, `n6`, `n9` if [any UPFs are connected](#chains-of-upfs), `xn`, and `sbi` for the calls between core functions. It
 holds for every link of this kind, and each direction has all of it for itself:
@@ -1654,7 +1780,7 @@ of its own. A packet takes as long as the slower of `packets` and `rate` says:
   [ADR 22](adr/0022-limits-and-congestion.md).
 
 As with faults, `sim` cannot say what should come out of a run with limits. So it exits with 0, and says what would be
-wrong without them.
+wrong without them. [Short delays](#runs-with-short-delays) are no such limits.
 
 ### Delays that vary
 
@@ -1692,6 +1818,56 @@ core functions can expire.
   them is only how they are distributed.
 - **The seed decides them.** The same seed gives the same delays.
 - **They are chosen, not measured**, so take numbers that fit your network.
+
+### Usual delays
+
+There is no single right value. These are for orientation, each for one direction:
+
+| Where | How long | Source |
+|---|---|---|
+| `cell` | 2 to 8 ms in private 5G networks | Measurements that [this study](https://arxiv.org/html/2511.21277v2) sums up |
+| `cell` | 4 ms as the target for normal mobile data, without sleeping phones | TR 38.913 §7.5 |
+| `cell`, with a satellite in between | up to 13 ms if it flies at 600 km, up to 271 ms if it is geostationary | TR 38.821 §4.2, which has twice that for both ways ([document](https://www.3gpp.org/ftp/Specs/archive/38_series/38.821/)) |
+| `n3`, from the gNB to the UPF that ends N6 | 20 ms is what 3GPP sets aside for most services, 1 to 5 ms for the most urgent ones | TS 23.501 §5.7.4, the notes below the table. It ends at the UPF, so `n6` comes on top |
+| Any link over a long distance | 0.5 ms for 100 km of fiber, without devices in between | Light needs about 5 µs for each kilometer there |
+| `n4` and `sbi`, between data centers of a region | below about 1 ms, because the way there and back should stay below about 2 ms | [Azure](https://learn.microsoft.com/en-us/azure/availability-zones/az-overview). [AWS](https://docs.aws.amazon.com/whitepapers/latest/aws-fault-isolation-boundaries/availability-zones.html) only says less than 10 ms |
+
+The targets of 3GPP are no measurements, and real networks can be slower. How much delays vary around such values depends on the
+network, and we found no public numbers for the links of an operator.
+
+### Runs with short delays
+
+A `delay` of at most 100 ms on each interface only changes when things happen, and not how a run ends. So if the network has no
+other limits, the run is checked as one without delays: something wrong at the end makes `sim` fail, and the dataset
+invalid. For a delay that varies, what counts is what only one of three million is above: about 15 times the average for
+`{average: ...}`. So an average of 6 ms is short, and one of 7 ms needs an `at_most` of 100 ms or less.
+
+With delays, things meet on the way that never meet without them. A packet can arrive at a gNB that the phone has just left,
+as in a real network. So these are not checked:
+
+- **How many pings and packets a phone got**, once one of them came too late or too early while the phone changed
+  something, such as its gNB, or had no room in a queue until the change was over. The same is true if one is still on
+  its way when the run ends.
+- **What a phone does shortly after it was told something else, or shortly before the end of the run.** If the two can
+  disturb each other, such as `close_session` and `ping`, nothing about the phone is checked until it is told to register
+  again. The same is true if `network_deregister` or `network_close_session` meets something that a phone does by itself,
+  such as waking up.
+- **A phone that opens or closes a data session while it goes to another gNB**, also if a `ping` makes it ask for the
+  session again. The message can get lost between the two gNBs, and the phone asks again only after 16 s (T3580 and T3582, TS 24.501
+  §10.3). Nothing is checked either, until it is told to register again.
+- **Whether the gNBs are connected**, shortly after the start, or after you added the first phones that move.
+- **A phone that comes before the network is ready**, shortly after the start. Its gNB turns it away until it
+  has reached the core, and the phone tries again after 10 s. Then too, nothing is checked until it is told to register again.
+
+Shortly is 64 times the average delay plus 16 times the longest one, on the slowest interface: 640 ms if all messages need
+8 ms, and 8 s if they need 100 ms. To have everything checked, leave that much time at the start, between the steps of a phone, and at
+the end, and give moving phones a `register` now and then. `sim` does not say what it did not check.
+
+Delays can decide whether a phone sleeps at the moment of a step. If the network closes the data session of a sleeping phone, the
+phone does not hear of it, and a later `open_session` fails, with delays as without.
+
+A step that makes a delay longer with a share, such as `delay: "200%"`, counts as a limit, however short the
+delay is then. Give the delay itself to keep the check.
 
 ### Limits that change
 

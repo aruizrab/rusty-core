@@ -483,6 +483,7 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
             time,
             node: to,
             kind,
+            is_excused: false,
         };
         let slot = self.nodes.get_mut(&to).filter(|_| off.is_none());
         let Some(slot) = slot else {
@@ -493,7 +494,7 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
             } else {
                 EventKind::Lost(shown)
             };
-            publish(&mut self.hook, observer, &event(kind));
+            publish(&mut self.hook, observer, event(kind));
             if is_outside && let Input::Message { from, message } = input {
                 self.outbound.push(Outbound { from, to, message });
             }
@@ -503,7 +504,7 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
         publish(
             &mut self.hook,
             observer,
-            &event(EventKind::Input(input.observed())),
+            event(EventKind::Input(input.observed())),
         );
         let mut effects = mem::take(&mut self.effects);
         let kept = Kept {
@@ -544,7 +545,7 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
             },
         );
         for (id, report) in reports {
-            publish(&mut self.hook, observer, &reported(id, self.now, &report));
+            publish(&mut self.hook, observer, reported(id, self.now, &report));
         }
         answer
     }
@@ -564,6 +565,7 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
             time,
             node,
             kind,
+            is_excused: false,
         };
         match effect {
             Effect::Send { id, to, message } => {
@@ -571,7 +573,7 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
                     to,
                     message: Observed::new(&message),
                 };
-                publish(&mut self.hook, observer, &event(id, message_sent));
+                publish(&mut self.hook, observer, event(id, message_sent));
                 self.transmit(id, [node, to], message, observer);
             }
             Effect::SetTimer { id, timer } => {
@@ -579,7 +581,7 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
                     at: id.at(),
                     timer: &timer,
                 };
-                publish(&mut self.hook, observer, &event(id.event(), timer_set));
+                publish(&mut self.hook, observer, event(id.event(), timer_set));
                 let input = Input::Timer(timer);
                 self.queue
                     .insert(time, (id.at(), id.event()), Pending { to: node, input });
@@ -596,7 +598,7 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
                     publish(
                         &mut self.hook,
                         observer,
-                        &event(id, EventKind::TimerCancelled { set }),
+                        event(id, EventKind::TimerCancelled { set }),
                     );
                 }
             }
@@ -604,7 +606,7 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
                 publish(
                     &mut self.hook,
                     observer,
-                    &event(id, EventKind::Reported(&report)),
+                    event(id, EventKind::Reported(&report)),
                 );
             }
         }
@@ -643,7 +645,7 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
                 Tampering::Duplicate(after) => FaultEffect::Duplicated { after: *after },
             };
             let kind = EventKind::Fault { fault, effect };
-            publish(&mut self.hook, observer, &event(id, last, from, now, kind));
+            publish(&mut self.hook, observer, event(id, last, from, now, kind));
             match tampering {
                 Tampering::Drop => {
                     is_dropped = true;
@@ -665,7 +667,7 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
             let id = self.next_id.take_next();
             let effect = FaultEffect::Duplicated { after };
             let kind = EventKind::Fault { fault, effect };
-            publish(&mut self.hook, observer, &event(id, cause, from, now, kind));
+            publish(&mut self.hook, observer, event(id, cause, from, now, kind));
             let time = now.after(delay.saturating_add(after));
             self.deliver((time, id), [from, to], copy, observer);
         }
@@ -771,7 +773,7 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
             publish(
                 &mut self.hook,
                 observer,
-                &event(id, cause, from, self.now, kind),
+                event(id, cause, from, self.now, kind),
             );
         }
     }
@@ -824,8 +826,9 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
                 time: self.now,
                 node,
                 kind: EventKind::Fault { fault, effect },
+                is_excused: false,
             };
-            publish(&mut self.hook, observer, &event);
+            publish(&mut self.hook, observer, event);
         };
         match event {
             Incident::Restart(mut state) | Incident::Start(mut state) => {
@@ -877,8 +880,9 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
                             to,
                             message: Observed::new(&notice),
                         },
+                        is_excused: false,
                     };
-                    publish(&mut self.hook, observer, &event);
+                    publish(&mut self.hook, observer, event);
                     // It tells of a loss and is no message on the wire, so nothing holds it.
                     self.enqueue(
                         self.now,
@@ -952,6 +956,7 @@ const fn reported<M: HideKeys, T, E>(
         time,
         node: *node,
         kind: EventKind::Reported(event),
+        is_excused: false,
     }
 }
 
@@ -969,20 +974,21 @@ const fn event<M: HideKeys, T, E>(
         time,
         node,
         kind,
+        is_excused: false,
     }
 }
 
-/// Tells the hook and whoever watches.
+/// Tells the hook and whoever watches. They also learn whether the hook has an excuse for it.
 fn publish<N: Node>(
     hook: &mut impl Hook<N>,
     observer: &mut (impl Observer<N> + ?Sized),
-    event: &RunEvent<'_, N::Message, N::Timer, N::Event>,
+    mut event: RunEvent<'_, N::Message, N::Timer, N::Event>,
 ) {
     if hook.observes() {
-        hook.observe(event);
+        event.is_excused = hook.observe(&event);
     }
     if observer.wants_events() {
-        observer.event(event);
+        observer.event(&event);
     }
 }
 
@@ -1013,7 +1019,7 @@ pub mod pairs {
     /// If there is something else.
     pub fn deserialize<'de, K, V, D>(deserializer: D) -> Result<BTreeMap<K, V>, D::Error>
     where
-        K: Deserialize<'de> + Ord,
+        K: Deserialize<'de> + Ord + Clone,
         V: Deserialize<'de>,
         D: Deserializer<'de>,
     {

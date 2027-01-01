@@ -191,6 +191,7 @@ mod tests {
             session,
             phone,
             way,
+            flow: None,
             amount,
         };
 

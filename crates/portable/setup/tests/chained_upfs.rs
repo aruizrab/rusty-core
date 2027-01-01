@@ -1,6 +1,6 @@
 //! Sessions that pass several UPFs, through the whole core, against `scenarios/chained-upfs.yaml`.
 
-use std::net::Ipv4Addr;
+use std::{net::Ipv4Addr, time::Duration};
 
 use rusty_core_codec::pfcp::{self, Body};
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
@@ -572,4 +572,143 @@ fn a_new_session_gets_another_address() {
     let different: BTreeSet<_> = run.addresses.iter().map(|(address, _)| address).collect();
     assert_eq!(different.len(), 3);
     assert_eq!(run.answers.len(), 6);
+}
+
+const CALLS: &str = include_str!("../../../../scenarios/calls.yaml");
+
+/// What happened to the flows of calls.
+#[derive(Debug, Default, PartialEq)]
+struct Calls {
+    /// The packets that phones got, by stream.
+    received: BTreeMap<String, u64>,
+    /// How many data sessions changed.
+    changes: usize,
+    /// The packets that no rule of a UPF was about.
+    unknown: u64,
+}
+
+impl Observer<AnyNode> for Calls {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        match event.kind {
+            EventKind::Reported(Event::Phone(ue::Event::TrafficReceived {
+                stream,
+                amount,
+                ..
+            })) => *self.received.entry(stream.to_string()).or_default() += amount.packets,
+            EventKind::Reported(Event::Smf(smf::Event::DataSessionChanged { .. })) => {
+                self.changes += 1;
+            }
+            EventKind::Reported(Event::Upf(upf::Event::Dropped {
+                reason: upf::DropReason::NoMatch,
+                amount,
+                ..
+            })) => self.unknown += amount.packets,
+            _ => {}
+        }
+    }
+}
+
+/// The example with calls through UPFs that stand one behind the other. Only the last one has the
+/// server.
+fn calls_through(upfs: usize, limits: &str) -> Calls {
+    let chain = (1..=upfs).map(|upf| match (upf, upf == upfs) {
+        (1, true) => String::new(),
+        (1, false) => "    u1: {servers: [], upfs: [u2]}\n".to_owned(),
+        (_, false) => format!(
+            "    u{upf}: {{gnbs: [], servers: [], upfs: [u{}]}}\n",
+            upf + 1
+        ),
+        (_, true) => format!("    u{upf}: {{gnbs: []}}\n"),
+    });
+    let chain: String = chain.collect();
+    let upfs = if chain.is_empty() {
+        chain
+    } else {
+        format!("  upfs:\n{chain}")
+    };
+    let yaml = CALLS.replace("\ngnbs:", &format!("{upfs}{limits}\ngnbs:"));
+    let scenario = Scenario::parse(&yaml).unwrap_or_else(|problems| panic!("{problems:?}"));
+    let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
+    let mut calls = Calls::default();
+    let end = Time::ZERO.after(scenario.stop.at);
+    simulation.sim.run_until(end, &mut calls);
+    assert_eq!(simulation.outcome().1, [""; 0]);
+    calls
+}
+
+/// Each packet stays in its flow on N9, and the rates are kept only at the server.
+#[test]
+fn flows_go_through_several_upfs() {
+    let direct = calls_through(1, "");
+    assert!(direct.changes > 0 && direct.received["call"] > 0);
+    assert_eq!(direct.unknown, 0);
+    for upfs in [2, 3] {
+        assert_eq!(calls_through(upfs, ""), direct, "{upfs} UPFs");
+    }
+}
+
+/// The phone hears of other flows only once the UPF at the server knows them.
+#[test]
+fn flows_change_without_losses_while_n4_is_slow() {
+    for upfs in [1, 2, 3] {
+        let calls = calls_through(upfs, "limits: {links: {n4: {delay: 300ms}}}\n");
+        assert!(calls.changes > 0);
+        assert_eq!(calls.unknown, 0, "{upfs} UPFs");
+    }
+}
+
+/// When data sessions changed.
+#[derive(Default)]
+struct Changes(Vec<Time>);
+
+impl Observer<AnyNode> for Changes {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if let EventKind::Reported(Event::Smf(smf::Event::DataSessionChanged { .. })) = event.kind {
+            self.0.push(event.time);
+        }
+    }
+}
+
+/// The UPF at the gNB says in the meantime that the session is quiet, and answers at once when the SMF
+/// asks it to watch again.
+#[test]
+fn a_change_of_flows_waits_for_the_upf_at_the_server_only() {
+    let yaml = r#"
+format: 2
+seed: 1
+network:
+  plmn: 999-70
+  slices: ["1"]
+  security: {}
+  pcf: {}
+  session_inactivity_timer: 10s
+  upfs: {near: {servers: [], upfs: [far]}, far: {gnbs: []}}
+gnbs: {gnb-1: {id: 000001/24, tracking_area: "000001"}}
+phones: {}
+groups:
+  people:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [gnb-1]
+    open_session_after: 500ms
+    traffic: {call: {first: 50s, every: 1s, uplink: {packets: 1, octets: 100}}}
+timeline:
+  start: {at: 1s, who: people, do: register}
+  slow: {at: 5s, who: {interface: n4, to: far}, do: delay, by: 4s, fault: false}
+  change: {at: 9s, who: pcf, do: change_policy, flows: {call: {streams: [call], five_qi: 7}}}
+capture: {interfaces: []}
+stop: {at: 20s}
+"#;
+    let scenario = Scenario::parse(yaml).unwrap_or_else(|problems| panic!("{problems:?}"));
+    let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
+    let mut changes = Changes::default();
+    let end = Time::ZERO.after(scenario.stop.at);
+    simulation.sim.run_until(end, &mut changes);
+    let [time] = changes.0[..] else {
+        panic!("{:?}", changes.0);
+    };
+    assert!(
+        changed >= Time::ZERO.after(Duration::from_secs(13)),
+        "{changed:?}"
+    );
 }

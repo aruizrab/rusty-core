@@ -6,7 +6,7 @@ use core::net::Ipv4Addr;
 
 use rusty_core_codec::{
     nas::sm::SmCause,
-    pfcp::{CreatedPdr, Seid},
+    pfcp::{CreatedPdr, Seid, Tunnel},
     sbi::nsmf::SmContextRef,
 };
 use rusty_core_node::{Ctx, NodeId};
@@ -24,6 +24,8 @@ use crate::{
 pub(super) struct Chain {
     /// What the session has in them, beginning at the data network.
     behind: Vec<Seid>,
+    /// Where packets from the phone arrive at the data network.
+    tunnel: Option<Tunnel>,
     /// The UPFs that still have to be asked. The last one is the next.
     missing: Vec<NodeId>,
     /// How many still have to say that they send packets for the phone to the next one.
@@ -36,6 +38,7 @@ impl Chain {
         between.reverse();
         Self {
             behind: Vec::with_capacity(between.len()),
+            tunnel: None,
             missing: between,
             connecting: 0,
         }
@@ -48,6 +51,14 @@ impl DataSession {
         let chain = self.chain.as_deref();
         let behind = chain.and_then(|chain| chain.behind.first().copied());
         behind.or(self.user_plane)
+    }
+
+    /// Where the UPF at the data network gets packets from the phone.
+    pub(super) fn tunnel_to_anchor(&self) -> Option<Tunnel> {
+        let Some(chain) = self.chain.as_deref() else {
+            return self.for_gnb.as_ref().and_then(rules::tunnel_of);
+        };
+        chain.tunnel
     }
 
     /// All that it has in UPFs, that at the gNB first.
@@ -86,6 +97,10 @@ impl Smf {
         };
         let earlier = chain.behind.last().copied();
         let next = chain.missing.pop();
+        if chain.tunnel.is_none() {
+            let tunnel = rules::uplink_tunnel(created);
+            chain.tunnel = tunnel.and_then(rules::tunnel_to_upf);
+        }
         if let Some(earlier) = earlier {
             chain.connecting += 1;
             let is_asked = rules::tunnel_between(created).is_some_and(|tunnel| {
@@ -156,7 +171,11 @@ impl Smf {
         if session.user_plane == Some(seid) {
             return false;
         }
-        // Later, only its limits change, and nothing waits for that.
+        if matches!(session.stage, Stage::Active) {
+            // The phone hears of other flows only after the UPF at the data network.
+            self.upf_is_ready(id, ctx);
+            return true;
+        }
         if let (Stage::Creating { .. }, Some(chain)) =
             (&session.stage, session.chain.as_deref_mut())
         {

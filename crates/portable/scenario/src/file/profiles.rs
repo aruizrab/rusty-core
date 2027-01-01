@@ -21,8 +21,8 @@ use super::traffic::{self, StreamFile, TrafficFile};
 use super::user_plane::{chosen_server, no_server};
 use super::who::Readable;
 use super::{
-    DEFAULT_SESSION, File, MAX_REQUESTED_SLICES, Percent, Problems, SliceText, Time, Word,
-    check_requested_slices, present, requested_slices, without_default,
+    DEFAULT_SESSION, File, MAX_REQUESTED_SLICES, Percent, Problems, SchemaMap, SliceText, Time,
+    Word, check_requested_slices, present, requested_slices, without_default,
 };
 use crate::{
     Authentication, FirstBurst, GroupStream, GroupTraffic, Mix, Name, Portion, Problem, Profile,
@@ -91,7 +91,7 @@ macro_rules! with_profile_keys {
             /// absent, nothing.
             #[serde(default, deserialize_with = "present")]
             #[schemars(
-                with = "BTreeMap<Name, StreamFile>",
+                with = "crate::file::SchemaMap<Name, StreamFile>",
                 extend("minProperties" = 1, "maxProperties" = MAX_STREAMS),
                 transform = without_default
             )]
@@ -260,7 +260,7 @@ pub(super) enum MixFile<N = ProfileName> {
     ),
     /// Each of these has its share of the phones.
     Shares(
-        #[schemars(with = "BTreeMap<N, Percent>", extend("minProperties" = 1))]
+        #[schemars(with = "SchemaMap<N, Percent>", extend("minProperties" = 1))]
         Vec<(Spanned<N>, Spanned<Percent>)>,
     ),
 }
@@ -578,7 +578,7 @@ impl ProfileFile {
     }
 
     /// What they send and get.
-    fn streams(&self) -> Option<BTreeMap<Name, GroupStream>> {
+    pub(super) fn streams(&self) -> Option<BTreeMap<Name, GroupStream>> {
         let traffic = self.traffic.as_ref();
         traffic.map(|traffic| traffic::streams(&traffic.value))
     }
