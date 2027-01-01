@@ -1759,7 +1759,7 @@ of the phones have the name of the stream.
 
 An app that sends something and gets no answer tries again, and how it does that decides whether a small failure becomes a
 large one. Try [`outage.yaml`](../scenarios/outage.yaml), in which a server is gone for ten minutes. Nothing is wrong with the
-core, but 50 broken devices register with it again every minute, and 50 stubborn ones send 12 times as much as before.
+core, but 50 broken devices register with it again every minute, and 50 stubborn ones send 24 times as much as before.
 
 Only a stream with `uplink` and `downlink` waits for answers, each burst for its own. When one has waited too long, the
 stream fails: its planned bursts stay away, and the app only sends that burst again, until anything comes from the host, also a
