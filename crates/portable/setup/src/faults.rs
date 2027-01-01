@@ -29,6 +29,8 @@ struct OnMessages {
     interface: FaultInterface,
     from: Option<NodeId>,
     to: Option<NodeId>,
+    /// The node at one end.
+    end: Option<NodeId>,
     /// Whether it strikes messages now.
     is_on: bool,
     /// In percent.
@@ -72,10 +74,10 @@ impl Faults {
             let What::Messages(fault) = &step.what else {
                 continue;
             };
-            let ends = [&fault.from, &fault.to];
-            let [from, to] = ends.map(|end| end.as_ref().map(&find).transpose());
+            let ends = [&fault.from, &fault.to, &fault.end];
+            let [from, to, end] = ends.map(|end| end.as_ref().map(&find).transpose());
             let random = random_streams(scenario.seed, name);
-            all.push(OnMessages::new(fault, number, [from?, to?], random));
+            all.push(OnMessages::new(fault, number, [from?, to?, end?], random));
         }
         Ok(Self(all))
     }
@@ -148,7 +150,7 @@ impl OnMessages {
     fn new(
         fault: &MessageFault,
         number: u32,
-        [from, to]: [Option<NodeId>; 2],
+        [from, to, end]: [Option<NodeId>; 3],
         [chances, content]: [RandomStream; 2],
     ) -> Self {
         Self {
@@ -156,6 +158,7 @@ impl OnMessages {
             interface: fault.interface,
             from,
             to,
+            end,
             is_on: false,
             chance: fault.chance,
             each_time: (fault.skip.unwrap_or(0), fault.count),
@@ -181,6 +184,7 @@ impl OnMessages {
             && self.left != Some(0)
             && is(self.from, sending.from)
             && is(self.to, sending.to)
+            && (self.end).is_none_or(|end| [sending.from, sending.to].contains(&end))
             && interface(sending.message) == Some(self.interface)
             && self.chances.below(100) < u64::from(self.chance)
             && (!matches!(self.effect, Effect::Change)

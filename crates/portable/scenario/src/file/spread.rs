@@ -273,7 +273,7 @@ impl StepFile {
         }
         let ends = matches!(
             self.word().is_for(),
-            For::Links | For::Function(_) | For::Limits
+            For::Links | For::Server | For::Function(_) | For::Limits
         );
         if let (Some(every), None) = (&self.every, &self.lasts)
             && ends
@@ -283,7 +283,7 @@ impl StepFile {
             problems.add(every.referenced, message.to_owned());
         }
         if let Some(step) = &self.each_after {
-            if matches!(self.word().is_for(), For::Function(_)) {
+            if matches!(self.word().is_for(), For::Server | For::Function(_)) {
                 let message = "`each_after` is for steps of many, each at a moment of their own, so \
                                use `after` here";
                 problems.add(step.referenced, message.to_owned());

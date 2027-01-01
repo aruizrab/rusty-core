@@ -19,7 +19,7 @@ use super::profiles::{PortionFile, part_of};
 use super::start::Windows;
 use super::timeline::{ActionWord, For, StepFile};
 use super::{File, Percent, Problems, Word, no_gnb, present, without_default};
-use crate::faults::{EIR, NSSF, PCF};
+use crate::faults::{DATA_NETWORK, EIR, NSSF, PCF};
 use crate::{
     FaultInterface, Name, Part, ProfileName, Who, events::Kind, spanned::Spanned, start::in_order,
 };
@@ -614,8 +614,12 @@ impl File {
         Arc::clone(known)
     }
 
-    /// Finds out who may do each step.
+    /// Finds out who may do each step, and for what each `fail` is.
     pub(super) fn find_members(&mut self) {
+        let servers: BTreeSet<_> = self.network.servers.keys().cloned().gather();
+        for step in self.timeline.values_mut() {
+            step.tell_servers_apart(|name| name.as_str() == DATA_NETWORK || servers.contains(name));
+        }
         let steps: Vec<_> = self.timeline.values().collect();
         let numbers: BTreeMap<_, _> = self.timeline.keys().zip(0..).gather();
         let sources = steps
@@ -777,6 +781,9 @@ impl File {
             (WhoFile::Choice(_), For::Function(_)) => {
                 "this step is for one function, so write its name here"
             }
+            (WhoFile::Choice(_) | WhoFile::Named(Names::Several(_)), For::Server) => {
+                "this step is for one server, so write its name here"
+            }
             (WhoFile::Choice(_) | WhoFile::Named(Names::Several(_)), For::Limits) => {
                 "this step is for one cell, one core function or for links, so write the name of a gNB or function \
                  here, or a link such as `{interface: n3}`"
@@ -799,7 +806,7 @@ impl File {
         let before = step
             .each_after
             .as_ref()
-            .filter(|_| !matches!(is_for, For::Links | For::Function(_)));
+            .filter(|_| !matches!(is_for, For::Links | For::Server | For::Function(_)));
         let Some(before) = before else {
             let message = "this step needs the key `who`".to_owned();
             problems.add(step.action.referenced, message);
@@ -844,13 +851,18 @@ impl File {
             (For::Gnbs | For::Nodes, _) if are_gnbs => return None,
             (For::Phones, Some(Kind::Phone))
             | (For::Gnbs | For::Limits | For::Nodes, Some(Kind::Gnb))
-            | (For::Nodes | For::Limits, Some(Kind::Upf | Kind::Other(_))) => return None,
+            | (For::Nodes | For::Limits, Some(Kind::Upf | Kind::Other(_)))
+            | (For::Server, Some(Kind::Server)) => return None,
             (For::Function(function), Some(Kind::Other(other))) if other == function => {
                 return None;
             }
             (For::Phones, None) if !are_gnbs => format!("there is no phone or group named {name}"),
             (For::Phones, _) => format!("{name} is no phone or group of phones"),
             (For::Nodes, _) => format!("{name} is no gNB or core function, so it cannot restart"),
+            (For::Server, _) => format!("the network has no server named {name}"),
+            (For::Gnbs, Some(Kind::Server)) => {
+                format!("{name} is a server. `fail` for one needs only its name in `who`")
+            }
             (For::Gnbs, _) => no_gnb(name),
             (For::Limits, _) if are_gnbs => self.no_gnb(name),
             (For::Limits, None) if [NSSF, PCF, EIR].contains(&name.as_str()) => {
@@ -999,7 +1011,7 @@ impl File {
         let is_of_phones = |step: &StepFile| match step.word().is_for() {
             For::Phones => Some(true),
             For::Nodes | For::Gnbs => Some(false),
-            For::Links | For::Function(_) | For::Limits => None,
+            For::Links | For::Server | For::Function(_) | For::Limits => None,
         };
         if is_of_phones(found) != is_of_phones(step) {
             return Some(format!(

@@ -21,6 +21,9 @@ pub struct MessageFault {
     /// The node that should get it. Any if absent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub to: Option<Name>,
+    /// The node at one end, whether it sends the message or should get it. Any if absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end: Option<Name>,
     /// The chance of each message, in percent.
     pub chance: u8,
     /// How many messages it lets pass that it would strike otherwise, before it strikes the first.

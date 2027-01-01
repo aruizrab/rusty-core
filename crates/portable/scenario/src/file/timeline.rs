@@ -39,7 +39,7 @@ use crate::{
 /// The time between two messages of a phone that misbehaves only once does not matter.
 const ONLY_ONCE: Duration = Duration::from_millis(100);
 
-const ENDING: &str = "`vanish`, `change_traffic`, `fail`, `disconnect`, `drop`, `delay`, `change`, `duplicate`, \
+const ENDING: &str = "`vanish`, `change_traffic`, `fail`, `answer_late`, `disconnect`, `drop`, `delay`, `change`, `duplicate`, \
                       `withdraw_slice`, `change_policy` and `change_limits`";
 
 /// Something that happens.
@@ -198,8 +198,8 @@ pub(super) struct StepFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "u32", range(min = 1), transform = without_default)]
     count: Option<Spanned<u32>>,
-    /// How much later the message of `delay` or the copy of `duplicate` arrives. `delay` needs
-    /// it. Without it, the copy arrives right after the original.
+    /// How much later the message of `delay`, the copy of `duplicate` or what the server of `answer_late` sends
+    /// arrives. `delay` and `answer_late` need it. Without it, the copy arrives right after the original.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Time", transform = without_default)]
     by: Option<Spanned<Time>>,
@@ -389,8 +389,15 @@ pub(super) enum ActionWord {
     /// sets it up again at once.
     Disconnect,
     /// The gNB is off from one moment to the next and tells nobody, as in a power cut. With `for`, it
-    /// starts again after that time, without its state.
+    /// starts again after that time, without its state. Or a server, such as `internet`, neither answers nor sends
+    /// anything.
     Fail,
+    /// A server, such as `internet`, sends everything later by `by`.
+    AnswerLate,
+    /// `fail` for a server. The file says `fail` too, and [`File::find_members`] tells them apart.
+    #[serde(skip)]
+    #[schemars(skip)]
+    FailServer,
     /// The NSSF says that a slice is not there.
     WithdrawSlice,
     /// The PCF lets the data sessions of a slice do more or less, or treats them in another way.
@@ -410,6 +417,7 @@ pub(super) enum For {
     Links,
     Nodes,
     Gnbs,
+    Server,
     Function(&'static str),
     /// A link, a gNB for its cell, or a core function.
     Limits,
@@ -444,6 +452,7 @@ impl ActionWord {
             Self::Drop | Self::Delay | Self::Change | Self::Duplicate => For::Links,
             Self::Restart => For::Nodes,
             Self::Disconnect | Self::Fail => For::Gnbs,
+            Self::AnswerLate | Self::FailServer => For::Server,
             Self::WithdrawSlice => For::Function(NSSF),
             Self::ChangePolicy => For::Function(PCF),
             Self::ChangeLimits => For::Limits,
@@ -463,12 +472,16 @@ impl ActionWord {
 
     /// Whether it is a fault if the step does not say it.
     const fn is_fault(self) -> bool {
-        self.misbehavior().is_some() || matches!(self.is_for(), For::Links | For::Nodes | For::Gnbs)
+        self.misbehavior().is_some()
+            || matches!(
+                self.is_for(),
+                For::Links | For::Nodes | For::Gnbs | For::Server
+            )
     }
 
     /// Whether it is about links or cells, and not about what somebody does.
     pub(super) const fn is_between_nodes(self) -> bool {
-        matches!(self.is_for(), For::Links | For::Limits)
+        matches!(self.is_for(), For::Links | For::Server | For::Limits)
     }
 
     /// Whether `for` can undo it.
@@ -476,8 +489,28 @@ impl ActionWord {
         matches!(self, Self::Vanish | Self::ChangeTraffic)
             || matches!(
                 self.is_for(),
-                For::Links | For::Gnbs | For::Function(_) | For::Limits
+                For::Links | For::Gnbs | For::Server | For::Function(_) | For::Limits
             )
+    }
+}
+
+/// What happens to the messages of a server that fails or is late.
+fn of_server(who: Who, effect: MessageEffect) -> MessageFault {
+    let server = who.of.into_iter().next();
+    let (from, end) = match effect {
+        // It gets nothing, and does not send what it has begun before.
+        MessageEffect::Drop => (None, server),
+        _ => (server, None),
+    };
+    MessageFault {
+        effect,
+        interface: FaultInterface::N6,
+        from,
+        to: None,
+        end,
+        chance: 100,
+        skip: None,
+        count: None,
     }
 }
 
@@ -513,6 +546,17 @@ impl StepFile {
         self.session_rate.is_some() || self.phone_rate.is_some() || self.flows.is_some()
     }
 
+    /// Notes if `fail` is for a server and not for gNBs.
+    pub(super) fn tell_servers_apart(&mut self, is_server: impl Fn(&Name) -> bool) {
+        let who = self.who.as_ref().map(|who| &who.value);
+        if self.word() == ActionWord::Fail
+            && let Some(WhoFile::Named(Names::One(name))) = who
+            && is_server(name)
+        {
+            self.action.value.0 = ActionWord::FailServer;
+        }
+    }
+
     pub(super) fn word(&self) -> ActionWord {
         self.action.value.0
     }
@@ -531,7 +575,7 @@ impl StepFile {
     pub(super) fn interferes(&self) -> bool {
         matches!(
             self.word().is_for(),
-            For::Links | For::Nodes | For::Gnbs | For::Limits
+            For::Links | For::Nodes | For::Gnbs | For::Server | For::Limits
         )
     }
 
@@ -611,8 +655,11 @@ impl StepFile {
             (
                 "by",
                 place(self.by.as_ref()),
-                matches!(word, ActionWord::Delay | ActionWord::Duplicate),
-                "`delay` and `duplicate`",
+                matches!(
+                    word,
+                    ActionWord::Delay | ActionWord::Duplicate | ActionWord::AnswerLate
+                ),
+                "`delay`, `duplicate` and `answer_late`",
             ),
             (
                 "slice",
@@ -691,7 +738,7 @@ impl StepFile {
         let word = self.word();
         let changes = word == ActionWord::ChangePolicy;
         let at = self.action.referenced;
-        if word == ActionWord::Delay && self.by.is_none() {
+        if matches!(word, ActionWord::Delay | ActionWord::AnswerLate) && self.by.is_none() {
             problems.add(at, "this step needs the key `by`".to_owned());
         }
         if word == ActionWord::ChangeTraffic {
@@ -800,7 +847,7 @@ impl StepFile {
         ] {
             check_more_than_zero(key, found.as_ref(), problems);
         }
-        if self.word() == ActionWord::Delay
+        if matches!(self.word(), ActionWord::Delay | ActionWord::AnswerLate)
             && let Some(by) = self.by.as_ref().filter(|by| by.value.0.is_zero())
         {
             let message = "`by` has to be more than zero, or nothing happens".to_owned();
@@ -965,8 +1012,8 @@ impl StepFile {
         let word = self.word();
         let by = time(self.by.as_ref());
         let effect = match word {
-            ActionWord::Drop => Some(MessageEffect::Drop),
-            ActionWord::Delay => Some(MessageEffect::Delay(by?)),
+            ActionWord::Drop | ActionWord::FailServer => Some(MessageEffect::Drop),
+            ActionWord::Delay | ActionWord::AnswerLate => Some(MessageEffect::Delay(by?)),
             ActionWord::Change => Some(MessageEffect::Change),
             ActionWord::Duplicate => Some(MessageEffect::Duplicate(by.unwrap_or_default())),
             _ => None,
@@ -1011,11 +1058,13 @@ impl StepFile {
                     interface: link.interface.value.0,
                     from: link.from.map(|name| name.value),
                     to: link.to.map(|name| name.value),
+                    end: None,
                     chance: self.chance.map_or(100, |chance| chance.value.0),
                     skip: self.skip.map(|skip| skip.value),
                     count: self.count.map(|count| count.value),
                 })
             }
+            For::Server => What::Messages(of_server(who?, effect?)),
             For::Nodes => What::Restart(who?),
             For::Gnbs if word == ActionWord::Fail => What::Fail(who?),
             For::Gnbs => What::Disconnect(who?),
