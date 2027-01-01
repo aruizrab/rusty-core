@@ -700,7 +700,7 @@ What differs from TS 28.552, or is easy to misread:
 - **The delay between UPF and phone** has everything on the way: links, queues, the radio and forwarding after a handover,
   but not what a packet for a phone waits in the UPF before that sends it. Each packet that arrives counts, in the interval in
   which it does, while the document takes samples. The simulator knows when each left, so no gNB has to say it. The document has a real number, and this is a
-  whole one. An interval without such packets has no row, and packets of a session that the SMF has closed do not count.
+  whole one. An interval without such packets has no row.
   In [real time](run.md) there are none, because real packets do not say when they left.
 - **Bursts** that [stand for many](scenarios.md#traffic) packets go through a limit in parts of 10 ms at most. For the
   times, each packet of them counts as if it had come and gone in its turn, but a queue holds a part until all of it is through.

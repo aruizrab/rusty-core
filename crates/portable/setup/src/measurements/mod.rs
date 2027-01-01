@@ -635,9 +635,10 @@ struct Sessions {
     /// The names of the contexts in `opening`.
     #[serde(with = "pairs")]
     contexts: BTreeMap<(Supi, PduSessionId), SmContextRef>,
-    /// Those that are open, and their slice.
+    /// The slice of each session that the SMF ever agreed to, and whether it is open. Phones send before the SMF hears
+    /// that it is, and the UPF goes on for a moment after the SMF closed it or restarted.
     #[serde(with = "pairs")]
-    open: BTreeMap<(NodeId, PduSessionId), Snssai>,
+    known: BTreeMap<(NodeId, PduSessionId), (Snssai, bool)>,
 }
 
 /// What the SMF does for one slice.
@@ -661,9 +662,9 @@ struct Session {
 }
 
 impl Sessions {
-    /// The slice of an open session.
+    /// The slice of a session, also if it is not open yet or not any more.
     fn slice(&self, phone: NodeId, session: PduSessionId) -> Option<Snssai> {
-        self.open.get(&(phone, session)).copied()
+        self.known.get(&(phone, session)).map(|(slice, _)| *slice)
     }
 
     /// The AMF sent a request.
@@ -703,6 +704,11 @@ impl Sessions {
             Ok(context) => {
                 let slice = self.slices.entry(session.slice).or_default();
                 slice.creations.add(1, now);
+                let key = (phone_node(session.key.0), session.key.1);
+                let known = self.known.entry(key).or_insert((session.slice, false));
+                if !known.1 {
+                    known.0 = session.slice;
+                }
                 self.opening.insert(context, session);
                 if let Some(old) = self.contexts.insert(session.key, context) {
                     self.opening.remove(&old);
@@ -723,11 +729,9 @@ impl Sessions {
                 if let Some(ready) = session.ready {
                     slice.times.add(ready.saturating_sub(session.asked), now);
                 }
-                if self
-                    .open
-                    .insert((phone_node(key.0), key.1), session.slice)
-                    .is_none()
-                {
+                let key = (phone_node(key.0), key.1);
+                let before = self.known.insert(key, (session.slice, true));
+                if before.is_none_or(|(_, was_open)| !was_open) {
                     slice.open.set(slice.open.value() + 1, now);
                 }
             }
@@ -737,8 +741,11 @@ impl Sessions {
             smf::Event::DataSessionReleased { supi, session } => {
                 let key = (*supi, *session);
                 self.forget(key);
-                if let Some(slice) = self.open.remove(&(phone_node(key.0), key.1)) {
-                    let open = &mut self.slices.entry(slice).or_default().open;
+                let known = self.known.get_mut(&(phone_node(key.0), key.1));
+                if let Some((slice, is_open)) = known
+                    && core::mem::take(is_open)
+                {
+                    let open = &mut self.slices.entry(*slice).or_default().open;
                     open.set(open.value().saturating_sub(1), now);
                 }
             }
@@ -758,7 +765,9 @@ impl Sessions {
         self.asked.clear();
         self.opening.clear();
         self.contexts.clear();
-        self.open.clear();
+        for (_, is_open) in self.known.values_mut() {
+            *is_open = false;
+        }
     }
 
     fn close(&mut self, start: u64, end: u64, add: Add<'_>) {

@@ -1124,7 +1124,15 @@ fn a_failed_handover_says_why() {
 #[test]
 fn delays_agree_with_the_events() {
     let slow = "limits: {links: {n3: {delay: 3ms}}}\ntimeline:\n";
-    for yaml in [&changed(TRAFFIC, "timeline:\n", slow), FAULTS] {
+    // Packets arrive before the SMF hears that the session is open, and after it restarted.
+    let slow_signaling = "limits: {links: {n2: {delay: 300ms}, n3: {delay: 90ms}, n4: {delay: 300ms}}}\n\
+                          timeline:\n  again: {at: 8s, who: smf, do: restart}\n  \
+                          quick: {at: 5850ms, who: {interface: n3}, do: change_limits, delay: 1ms}\n";
+    for yaml in [
+        &changed(TRAFFIC, "timeline:\n", slow),
+        &changed(TRAFFIC, "timeline:\n", slow_signaling),
+        FAULTS,
+    ] {
         let run = run(yaml);
         let by_id: BTreeMap<_, _> = (run.events.iter())
             .map(|row| (row["id"].as_u64(), row))
