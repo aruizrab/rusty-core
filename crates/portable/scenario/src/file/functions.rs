@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_saphyr::Location;
 
 use super::limits::{
-    Changed, ChangedSchema, LimitSchema, MIN_QUEUE, OrNone, Value, new, or_usual, share,
+    Changed, ChangedSchema, LimitSchema, MIN_QUEUE, OrNone, Place, Value, new, or_usual, share,
     short_queue, time_or_usual, useless_queue,
 };
 use super::values::{Rate, Size};
@@ -233,7 +233,13 @@ impl FunctionFile {
     }
 }
 
-/// Whether a message can have to wait.
+/// Whether messages and user packets can wait at a function.
+#[derive(Clone, Copy, Default)]
+pub(super) struct CanWait {
+    pub(super) messages: bool,
+    pub(super) packets: bool,
+}
+
 /// What makes messages or user packets wait at a function.
 #[derive(Clone, Copy, Default)]
 pub(super) struct MakesWait {
@@ -241,8 +247,8 @@ pub(super) struct MakesWait {
     time: bool,
     /// Only so many messages are handled at once.
     at_once: bool,
-    /// User packets have a maximum speed.
-    speed: bool,
+    /// User packets have a maximum per second, and their octets.
+    speed: [bool; 2],
 }
 
 impl MakesWait {
@@ -251,22 +257,39 @@ impl MakesWait {
             time: limits.time.is_some_and(|time| !time.is_zero())
                 || limits.times.iter().any(|(_, time)| !time.is_zero()),
             at_once: limits.at_once.is_some(),
-            speed: has_speed(&limits.user_plane),
+            speed: [
+                limits.user_plane.packets.is_some(),
+                limits.user_plane.rate.is_some(),
+            ],
         }
     }
 
     /// What one of both has.
-    pub(super) const fn or(self, other: Self) -> Self {
+    const fn or(self, other: Self) -> Self {
         Self {
             time: self.time || other.time,
             at_once: self.at_once || other.at_once,
-            speed: self.speed || other.speed,
+            speed: [
+                self.speed[0] || other.speed[0],
+                self.speed[1] || other.speed[1],
+            ],
+        }
+    }
+
+    const fn lets_wait(self) -> CanWait {
+        CanWait {
+            messages: self.makes_messages_wait(),
+            packets: self.makes_packets_wait(),
         }
     }
 
     /// The queue for user packets is another one.
     const fn makes_messages_wait(self) -> bool {
         self.time && self.at_once
+    }
+
+    const fn makes_packets_wait(self) -> bool {
+        self.speed[0] || self.speed[1]
     }
 }
 
@@ -333,6 +356,43 @@ impl File {
     pub(super) fn function(&self, name: &Name) -> Option<Kind> {
         (self.kind_of(name)).filter(|kind| matches!(kind, Kind::Upf | Kind::Other(_)))
     }
+
+    /// What the steps for each function set, and so make messages and packets wait for.
+    pub(super) fn steps_make_wait(&self) -> BTreeMap<&Name, MakesWait> {
+        let is_function = |name: &Name| self.function(name).is_some();
+        let mut found = BTreeMap::<_, MakesWait>::new();
+        for step in self.timeline.values() {
+            if let Some(Place::Function(name)) = step.limited(is_function) {
+                let waits = found.entry(name).or_default();
+                *waits = waits.or(step.limits().of_function.over(MakesWait::default()));
+            }
+        }
+        found
+    }
+
+    /// Whether messages and packets can wait at each function, from the start or because of a step. A step may only do
+    /// that together with others, but not with what it takes away itself.
+    pub(super) fn functions_can_wait(&self) -> BTreeMap<Name, CanWait> {
+        let is_function = |name: &Name| self.function(name).is_some();
+        let none = MakesWait::of(&FunctionFile::default().limits());
+        let usual = self.function_limits();
+        let own = usual.iter();
+        let own = own.map(|(name, limits)| (name.clone(), MakesWait::of(limits).lets_wait()));
+        let mut found: BTreeMap<_, _> = own.gather();
+        let steps = self.steps_make_wait();
+        for step in self.timeline.values() {
+            let Some(Place::Function(name)) = step.limited(is_function) else {
+                continue;
+            };
+            let usual = usual.get(name).map_or(none, MakesWait::of);
+            let others = steps.get(name).copied().unwrap_or_default();
+            let waits = step.limits().of_function.over(usual).or(others).lets_wait();
+            let can = found.entry(name.clone()).or_default();
+            can.messages |= waits.messages;
+            can.packets |= waits.packets;
+        }
+        found
+    }
 }
 
 fn no_function(file: &File, name: &Name) -> String {
@@ -341,11 +401,6 @@ fn no_function(file: &File, name: &Name) -> String {
         "the network has no function named {name}, only {}",
         functions.join(", ")
     )
-}
-
-/// Whether a step sets a limit instead of taking it away.
-fn is_there<T: PartialEq>(change: Option<NewLimit<T>>) -> bool {
-    change.is_some_and(|change| change != NewLimit::None)
 }
 
 /// The keys of a step with `change_limits`, for a function.
@@ -372,19 +427,25 @@ impl FunctionChangeFile<'_> {
         }
     }
 
-    /// What messages and user packets have to wait for because of it.
-    pub(super) fn makes_wait(&self) -> MakesWait {
-        let time = new(self.time).filter(|time| *time != NewLimit::Is(Duration::ZERO));
+    /// What there is to wait for while it holds, if there is this without it. What it takes away is gone.
+    fn over(&self, others: MakesWait) -> MakesWait {
+        fn or<T: PartialEq>(change: Option<NewLimit<T>>, other: bool) -> bool {
+            change.map_or(other, |change| change != NewLimit::None)
+        }
+        let takes_none = new(self.time) == Some(NewLimit::Is(Duration::ZERO));
         let user_plane = self.change().user_plane;
         MakesWait {
-            time: is_there(time),
-            at_once: is_there(new(self.at_once)),
-            speed: is_there(user_plane.packets) || is_there(user_plane.rate),
+            time: !takes_none && or(new(self.time), others.time),
+            at_once: or(new(self.at_once), others.at_once),
+            speed: [
+                or(user_plane.packets, others.speed[0]),
+                or(user_plane.rate, others.speed[1]),
+            ],
         }
     }
 
     /// Reports what makes no sense for this function, whose limits these are without the step. `steps` is what all
-    /// steps for it can make messages and packets wait for.
+    /// steps for it set.
     pub(super) fn check(
         &self,
         (name, kind): (&Name, Kind),
@@ -395,6 +456,8 @@ impl FunctionChangeFile<'_> {
         let none = FunctionFile::default().limits();
         let usual = usual.unwrap_or(&none);
         let packets = usual.user_plane;
+        // Another step can set again what this one takes away.
+        let waits = self.over(MakesWait::of(usual)).or(steps);
         let written = self.user_plane.map(|written| &written.value);
         let has_time = usual.time.is_some() || !usual.times.is_empty();
         let shares = [
@@ -434,17 +497,19 @@ impl FunctionChangeFile<'_> {
             if matches!(queue.value, Changed::Is(Room::Octets(_))) {
                 let message = "the queue of a function is a number of messages, such as 5000";
                 problems.add(queue.referenced, message.to_owned());
-            } else if matches!(queue.value, Changed::Is(_))
-                && !MakesWait::of(usual).or(steps).makes_messages_wait()
-            {
+            } else if matches!(queue.value, Changed::Is(_)) && !waits.makes_messages_wait() {
                 problems.add(queue.referenced, useless_queue(NEEDS_TIME));
             }
         }
         if let Some(queue) = written.and_then(|written| written.queue.as_ref())
             && let Changed::Is(size) = queue.value
         {
-            let has_speed = steps.speed || has_speed(&packets);
-            check_packets(queue.referenced, size.0, has_speed, problems);
+            check_packets(
+                queue.referenced,
+                size.0,
+                waits.makes_packets_wait(),
+                problems,
+            );
         }
     }
 }

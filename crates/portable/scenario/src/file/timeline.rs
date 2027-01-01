@@ -12,7 +12,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use super::flows::{FlowFile, FlowFiles, into_flows};
-use super::functions::{Count, FunctionChangeFile, MakesWait, Room, UserPlaneChangeFile};
+use super::functions::{Count, FunctionChangeFile, Room, UserPlaneChangeFile};
 use super::limits::{ChangeFile, Changed, ChangedSchema, Delay, Phones, Place, Usual};
 use super::moves::{Nowhere, ToFile};
 use super::radio::{AreaFile, MobilityFile, Points, PositionFile, Speed};
@@ -490,6 +490,11 @@ pub(super) fn time(found: Option<&Spanned<Time>>) -> Option<Duration> {
 }
 
 impl StepFile {
+    /// Whether it changes a rate of data sessions or phones, or gives flows.
+    pub(super) const fn sets_rate(&self) -> bool {
+        self.session_rate.is_some() || self.phone_rate.is_some() || self.flows.is_some()
+    }
+
     pub(super) fn word(&self) -> ActionWord {
         self.action.value.0
     }
@@ -782,7 +787,7 @@ impl StepFile {
         self.amount.as_ref().map(|amount| amount.value.0)
     }
 
-    fn limits(&self) -> ChangeFile<'_> {
+    pub(super) fn limits(&self) -> ChangeFile<'_> {
         ChangeFile {
             downlink: self.downlink.as_ref(),
             uplink: self.uplink.as_ref(),
@@ -800,7 +805,7 @@ impl StepFile {
     }
 
     /// The cell, links or function that it changes, if it does that.
-    fn limited(&self, is_function: impl Fn(&Name) -> bool) -> Option<Place<'_>> {
+    pub(super) fn limited(&self, is_function: impl Fn(&Name) -> bool) -> Option<Place<'_>> {
         if self.word() != ActionWord::ChangeLimits {
             return None;
         }
@@ -826,7 +831,8 @@ impl StepFile {
         self.flows.as_ref()
     }
 
-    fn limit_change(&self, is_function: impl Fn(&Name) -> bool) -> Option<LimitChange> {
+    /// What it changes, if it does that. `None` too if something is missing.
+    pub(super) fn limit_change(&self, is_function: impl Fn(&Name) -> bool) -> Option<LimitChange> {
         let limits = self.limits();
         Some(match self.limited(is_function)? {
             Place::Cell(gnb) => LimitChange::Cell {
@@ -1335,6 +1341,13 @@ impl File {
         let own: BTreeMap<_, _> = (self.gnbs.iter())
             .map(|(name, gnb)| (name, gnb.limits(&usual)))
             .gather();
+        let make_wait = self.steps_make_wait();
+        let get_rates = self
+            .timeline
+            .values()
+            .filter(|step| step.limits().has_rate());
+        let get_rates = get_rates.filter_map(|step| Some(step.limited(is_function)?.whole()));
+        let get_rates: BTreeSet<_> = get_rates.gather();
         for step in self.timeline.values() {
             let Some(place) = step.limited(is_function) else {
                 continue;
@@ -1344,11 +1357,7 @@ impl File {
                 continue;
             }
             let limits = step.limits();
-            let like = self.timeline.values().filter(|other| {
-                let other_place = other.limited(is_function);
-                other_place.is_some_and(|other| other.is_like(&place))
-            });
-            let may_get_rate = like.clone().any(|other| other.limits().has_rate());
+            let may_get_rate = get_rates.contains(&place.whole());
             let is_upf = matches!(place, Place::Function(name) if self.is_upf(name.as_str()));
             limits.check_keys(place, is_upf, step.action.referenced, problems);
             match place {
@@ -1361,8 +1370,7 @@ impl File {
                 Place::Function(name) => {
                     if let Some(kind) = self.function(name) {
                         let usual = functions.get(name);
-                        let steps = like.map(|step| step.limits().of_function.makes_wait());
-                        let steps = steps.fold(MakesWait::default(), MakesWait::or);
+                        let steps = make_wait.get(name).copied().unwrap_or_default();
                         (limits.of_function).check((name, kind), usual, steps, problems);
                     }
                 }
