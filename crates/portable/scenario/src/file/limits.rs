@@ -680,7 +680,7 @@ pub(super) struct ChangeFile<'a> {
 }
 
 /// What a step is about.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Place<'a> {
     Cell(&'a Name),
     Links {
@@ -696,18 +696,15 @@ pub(super) fn new<T: Value>(written: Option<&Spanned<Changed<T>>>) -> Option<New
 }
 
 impl Place<'_> {
-    /// Whether both are about the same cell or function, or about links of the same kind.
-    pub(super) fn is_like(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Cell(node), Self::Cell(other))
-            | (Self::Function(node), Self::Function(other)) => node == other,
-            (
-                Self::Links { interface, .. },
-                Self::Links {
-                    interface: other, ..
-                },
-            ) => interface == other,
-            _ => false,
+    /// The same cell or function, or all links of the same kind.
+    pub(super) const fn whole(self) -> Self {
+        match self {
+            Self::Links { interface, .. } => Self::Links {
+                interface,
+                from: None,
+                to: None,
+            },
+            _ => self,
         }
     }
 }

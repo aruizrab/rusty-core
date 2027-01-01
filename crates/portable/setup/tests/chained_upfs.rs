@@ -3,9 +3,9 @@
 use std::{net::Ipv4Addr, time::Duration};
 
 use rusty_core_codec::pfcp::{self, Body};
-use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
+use rusty_core_node::{EventId, EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
+use rusty_core_setup::{AnyNode, Event, Limit, LimitEvent, Message, Simulation, StepEvent, Timer};
 use rusty_core_smf::{self as smf, NoUpf, UpfReason};
 use rusty_core_types::collections::{BTreeMap, BTreeSet};
 use rusty_core_ue as ue;
@@ -711,4 +711,54 @@ stop: {at: 20s}
         time >= Time::ZERO.after(Duration::from_secs(13)),
         "{time:?}"
     );
+}
+
+/// A step can wait for a full link between UPFs.
+#[test]
+fn a_step_waits_until_n9_is_full() {
+    let step = "\ntimeline:\n  full: {when: {kind: limit, limit: n9, node: near, peer: far, name: \
+                Full}, who: udm, do: restart}\n";
+    let network = "  upfs: {near: {servers: [], upfs: [far]}, far: {gnbs: []}}\n\
+                   limits: {links: {n9: {rate: 500kbps, queue: 2kB}}}\n\ngnbs:";
+    let yaml = CALLS.replacen("\ntimeline:\n", step, 1);
+    let yaml = yaml.replacen("\ngnbs:", network, 1);
+    let scenario = Scenario::parse(&yaml).unwrap_or_else(|problems| panic!("{problems:?}"));
+    let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
+    let ids = ["near", "far"].map(|name| {
+        let mut names = simulation.names.iter();
+        *names
+            .find(|(_, known)| *known == name)
+            .expect("it exists")
+            .0
+    });
+    let mut log = FullN9 {
+        ends: ids,
+        full: Vec::new(),
+        began: Vec::new(),
+    };
+    let end = Time::ZERO.after(scenario.stop.at);
+    simulation.sim.run_until(end, &mut log);
+    assert_eq!(log.began, [log.full[0]]);
+}
+
+struct FullN9 {
+    ends: [NodeId; 2],
+    full: Vec<(Time, EventId)>,
+    began: Vec<(Time, EventId)>,
+}
+
+impl Observer<AnyNode> for FullN9 {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        match event.kind {
+            EventKind::Reported(Event::Limit(LimitEvent::Full {
+                limit: Limit::N9,
+                peer: Some(peer),
+                ..
+            })) if [event.node, *peer] == self.ends => self.full.push((event.time, event.id)),
+            EventKind::Reported(Event::Step(StepEvent::Began {
+                event: Some(cause), ..
+            })) => self.began.push((event.time, *cause)),
+            _ => {}
+        }
+    }
 }

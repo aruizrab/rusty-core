@@ -7,9 +7,10 @@
 )]
 
 use rusty_core_dataset::Rows;
+use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
-use rusty_core_scenario::{EXCHANGES, Kind, REPORTS, Scenario};
-use rusty_core_setup::{AnyNode, Event, Message, Places, Simulation, Timer};
+use rusty_core_scenario::{EXCHANGES, Kind, REPORTS, Scenario, limit_rows};
+use rusty_core_setup::{AnyNode, Event, LimitEvent, Message, Places, Simulation, Timer};
 use rusty_core_types::collections::{BTreeMap, BTreeSet};
 
 struct Compare {
@@ -22,7 +23,14 @@ struct Compare {
 
 impl Observer<AnyNode> for Compare {
     fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
-        let row = self.rows.next(event, &self.names).unwrap().unwrap();
+        let Some(row) = self.rows.next(event, &self.names).unwrap() else {
+            // The row of the arrival says it.
+            assert!(matches!(
+                event.kind,
+                EventKind::Reported(Event::Limit(LimitEvent::Waited { .. }))
+            ));
+            return;
+        };
         match &event.kind {
             EventKind::Sent { to, message } => {
                 let message = message.without_keys();
@@ -43,6 +51,26 @@ impl Observer<AnyNode> for Compare {
                 self.seen.extend(name);
             }
             EventKind::Reported(Event::Step(_) | Event::Measured(_)) => {}
+            EventKind::Reported(report) if row.kind == "limit" => {
+                let name = report.name().unwrap();
+                assert_eq!(row.content.name.as_deref(), Some(name), "{report:?}");
+                let content = row.content.data.as_deref().unwrap();
+                let content: serde_json::Value = serde_json::from_str(content).unwrap();
+                let node = self.kinds[&event.node];
+                let peer = match report {
+                    Event::Limit(limit) => limit.peer().map(|peer| self.kinds[&peer]),
+                    Event::Gnb(gnb::Event::AboveRate { .. }) => Some(Kind::Phone),
+                    _ => None,
+                };
+                let is_known = limit_rows().any(|rows| {
+                    // The recording writes `UserPlane`, and a scenario `user_plane`.
+                    content["limit"] == format!("{:?}", rows.limit)
+                        && (rows.node, rows.peer) == (node, peer)
+                        && rows.names.contains(&name)
+                });
+                assert!(is_known, "{name} {content} of {node:?} and {peer:?}");
+                self.seen.insert(name);
+            }
             EventKind::Reported(report) => {
                 let name = report.name();
                 assert_eq!(row.content.name.as_deref(), name, "{report:?}");
@@ -99,6 +127,15 @@ fn steps_wait_for_what_the_tables_show() {
     let mut seen = BTreeSet::new();
     for yaml in [
         include_str!("../../../../scenarios/chained-upfs.yaml"),
+        // N9 and the packets in a UPF behind another one get full.
+        &include_str!("../../../../scenarios/calls.yaml")
+            .replace(
+                "\ngnbs:",
+                "  upfs: {near: {servers: [], upfs: [far]}, far: {gnbs: []}}\n\
+             limits: {links: {n9: {rate: 500kbps, queue: 2kB}}, \
+             functions: {far: {user_plane: {packets: 20, queue: 2kB}}}}\n\ngnbs:",
+            )
+            .replace("\nstop:\n  at: 40s", "\nstop:\n  at: 5s"),
         include_str!("../../../../scenarios/faults.yaml"),
         include_str!("../../../../scenarios/misbehaving-phones.yaml"),
         include_str!("../../../../scenarios/moving-phones.yaml"),
@@ -108,6 +145,13 @@ fn steps_wait_for_what_the_tables_show() {
         include_str!("../../../../scenarios/slice-outages.yaml"),
         include_str!("../../../../scenarios/two-gnbs.yaml"),
         include_str!("../../../../scenarios/two-groups.yaml"),
+        include_str!("rates.yaml"),
+        // Less than the calls need.
+        &include_str!("../../../../scenarios/calls.yaml")
+            .replace("Mbps, downlink: 2Mbps", "kbps, downlink: 2kbps")
+            .replace("1Mbps, downlink: 1Mbps", "1kbps, downlink: 1kbps"),
+        include_str!("../../../../scenarios/included-data.yaml"),
+        include_str!("../../../../scenarios/crowded-cell.yaml"),
     ] {
         seen.extend(compare(yaml));
     }
@@ -123,6 +167,9 @@ fn steps_wait_for_what_the_tables_show() {
         "Moves",
         "PathMeasured",
         "SliceWithdrawn",
+        "Dropped",
+        "Full",
+        "Free",
     ] {
         assert!(seen.contains(name), "{name} is missing in {seen:?}");
     }

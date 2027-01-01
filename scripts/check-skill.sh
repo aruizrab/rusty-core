@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Check the skill for AI agents that this commit makes: its format, its links, and that its
-# examples work with the program. Then check that skills/rusty-core is as a release made it.
+# Check the skill for AI agents that this commit makes: its format, its links, that its examples
+# work with the program, and that it has every command, call, option and field of the program. Then check that skills/rusty-core is as a release made it.
 # Needs Python with duckdb.
 # Usage: scripts/check-skill.sh
 set -euo pipefail
@@ -77,19 +77,66 @@ def blocks(language):
 (work / "my.yaml").write_text(scenario)
 environment = {**os.environ, "PATH": f"{Path(core).parent}:{os.environ['PATH']}"}
 def run(command, directory):
-    result = subprocess.run(["bash", "-euo", "pipefail", "-c", command], cwd=directory, env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
+    result = subprocess.run(["timeout", "300", "bash", "-euo", "pipefail", "-c", command], cwd=directory, env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
     if result.returncode:
-        problems.append(f"this of SKILL.md failed: {command}")
+        problems.append(f"this of SKILL.md failed{' because it took too long' if result.returncode == 124 else ''}: {command}")
     return result.stdout
 
 # The commands of section 3, with their own exit codes. They record what the queries read. Then section 1, and those inside a line.
 # Not the installation, which needs a release or minutes.
-(commands,) = [block for block in blocks("sh") if "my.yaml" in block]
+(commands,) = [block for block in blocks("sh") if "rusty-core sim" in block]
 run(commands.replace('; echo "exit $?"; ', "\n"), work)
-(check,) = [block for block in blocks("sh") if "my.yaml" not in block]
+(check,) = [block for block in blocks("sh") if "--version" in block]
 version = re.search(r'^  version: "(.*)"$', front, re.M)[1]
 if not run(check, work).startswith(f"rusty-core {version}"):
     problems.append(f"the program that this commit makes is not the {version} of SKILL.md")
+# A live core, as in section 4. Whatever it leaves running ends with its shell.
+(live,) = [block for block in blocks("sh") if "serve" in block]
+answers = run("trap 'kill $(jobs -p); wait' EXIT\n" + live, work)
+for part in ("run: run-1", "run: run-2", "phone-1", "visitor", "Registered", "RECORDING_STATE_COMPLETE"):
+    if part not in answers:
+        problems.append(f"the live core of SKILL.md never answers with {part}")
+if not (work / "live/recording-1/manifest.json").exists():
+    problems.append("the live core of SKILL.md leaves no complete recording")
+
+# Each command, call, option and field that the program knows is in a table of SKILL.md, and nothing else.
+def ask(*arguments):
+    return subprocess.run([core, *arguments, "--help"], stdout=subprocess.PIPE, text=True, check=True).stdout
+def cells(heading):
+    rows = text.split(f"\n| {heading} | ", 1)[1].split("\n\n", 1)[0].splitlines()[2:]
+    ticked = [[re.findall(r"`([^`]+)`", cell) for cell in row.split("|")[1:3]] for row in rows]
+    return [(names or [row.split("|")[1].strip()], values) for row, (names, values) in zip(rows, ticked)]
+def same(what, known, taught):
+    known, taught = set(known), set(taught)
+    if not known | taught:
+        problems.append(f"this check finds no {what}, neither in the program nor in the skill")
+    problems.extend(f"skills/rusty-core.md does not teach {what} {name}, which the program has" for name in sorted(known - taught))
+    problems.extend(f"skills/rusty-core.md teaches {what} {name}, which the program does not have" for name in sorted(taught - known))
+option = r"(?<![\w-])--?[a-zA-Z][\w-]*"
+of_call = ask("call").split("\nCalls, each", 1)
+# In the usage, options of several commands have a paragraph of their own, which names these commands. `call` has its own help.
+usage = re.split(r"^(?:  rusty-core |    (?=--))", ask(), flags=re.M)[1:]
+shared = [part for part in usage if part.startswith("--max-")]
+known = {part.split()[0]: re.findall(option, part) for part in usage if not part.startswith("--") and part.split()[0] != "call"}
+alone = [name for part in usage if part.startswith("--") and part not in shared for name in re.findall(option, part)]
+known |= {"call": [], "none": [*alone, "--help"], "with each of these five": [name for part in shared for name in re.findall(option, part)]}
+rows = cells("Command")
+taught = {name: options for names, options in rows for name in names}
+same("the command", known, taught)
+for name in known.keys() & taught.keys():
+    if known[name] or taught[name]:
+        same(f"the option of `{name}`", known[name], taught[name])
+above = [name for names, _ in rows[:[names for names, _ in rows].index(["with each of these five"])] for name in names]
+same("the command with limits", re.findall(r"[a-z]+", re.search(r"With ([^:]+):", " ".join(shared))[1].replace(" and ", " ")), above)
+same("the option of `call`", set(re.findall(option, of_call[0])) | {"--help"}, re.findall(option, re.search(r"^Options of `call`:.*$", text, re.M)[0]))
+calls = {name: fields for (name,), fields in cells("Call")}
+same("the call", re.findall(r"^  (\S+)$", of_call[1], re.M), calls)
+for call in calls:
+    fields = subprocess.run([core, "call", call, "--help"], stdout=subprocess.PIPE, text=True).stdout
+    known = re.findall(r"^  (\S+)=\.\.\.$", fields, re.M)
+    if known or calls[call]:
+        same(f"the field of `call {call}`", known, calls[call])
+
 inline = re.findall(r"`((?:rusty-core|printf|grep) [^`]+)`", text)
 for command in inline:
     run(command, skill if command.startswith("grep") else work)

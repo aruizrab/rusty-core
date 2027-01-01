@@ -477,7 +477,9 @@ Rows with `SessionRate`, `PhoneRate` or `FlowRate` as `limit` say that packets w
 [rate](scenarios.md#rates-that-are-kept) of a data session, of all those of a phone together, or of a
 [flow of its own](scenarios.md#flows-of-their-own). Those with `IncludedData` say that the phone has used up the
 [data](scenarios.md#included-data) of its contract, which stops it then. They are always `Dropped`, and nothing waits. `node` is the
-phone, gNB or UPF that dropped them. At a gNB, `peer` is the phone. In `data`:
+phone, gNB or UPF that dropped them. At a gNB, `peer` is the phone. There `SessionRate` means the rates of all its data
+sessions together. The gNB counts for itself, so it can drop what the phone and the UPF let through, such as after a
+[change of flows](scenarios.md#flows-of-their-own), or copies that a fault made. A UPF also has rows `Dropped` of the kind `reported`, for packets that it dropped for another reason. In `data`:
 
 - `way` is `Uplink` if they came from the phone, and `Downlink` if they were for it.
 - `amount` is what was lost. What fits of a burst goes on, with a `sent` row of its own.
