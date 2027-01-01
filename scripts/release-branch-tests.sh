@@ -192,6 +192,16 @@ merge() { # version, title, number of the pull request, its commit
 merge 0.3.0 'chore: release 0.3.0' 44 "$proposed"
 release=$(of_branch 0.3.0)
 expect "the commit before it does nothing any more" "" "$(did update-release-branch.sh 0.3.0 "$release^")"
+before=$(of_main)
+on_top=$(git show "$before:CHANGELOG.md" | sed '0,/^## \[/s//## [0.3.0] - 2026-01-01\n\n&/' >CHANGELOG.md
+  git commit -q --all --message 'chore: release 0.3.0 (#46)'; git rev-parse HEAD)
+git push -q origin "$on_top:refs/heads/main"
+expect "nor does one that main has already" \
+  "main has 0.3.0 already, without a tag. Revert what brought it there, then run this again" "$(update_branch 0.3.0)"
+expect "so it gets no tag" "" "$(git ls-remote origin refs/tags/v0.3.0)"
+git reset -q --hard "$before"
+git push -q --force origin main
+git fetch -q origin
 mv "$CALLS.pull.44" "$CALLS.pull.45"
 echo '{}' >"$CALLS.pull.44"
 expect "a release that no pull request brought gets no tag" \

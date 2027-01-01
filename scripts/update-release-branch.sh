@@ -23,6 +23,12 @@ fi
 tag=v$version
 tagged=$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}" || true)
 if [[ -z $tagged ]]; then
+  # With the tag, the release would count as over, and the way back would never be opened.
+  landed=$(git show refs/remotes/origin/main:CHANGELOG.md)
+  if grep -qF "## [$version] - " <<<"$landed"; then
+    echo "::error::main has $version already, without a tag. Revert what brought it there, then run this again" >&2
+    exit 1
+  fi
   scripts/check-release.sh "$tag" "$commit"
   git push --quiet origin "$commit:refs/tags/$tag"
 elif [[ $tagged != "$commit" ]]; then
