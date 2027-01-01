@@ -1,0 +1,79 @@
+kind: profile
+about: Chats, reads, watches and plays now and then, and is idle most of the day
+values:
+  open_session_after: 1s
+  mobility: {model: random_waypoint, speed: 5km/h, pause: 30min}
+  behaviors:
+    sleep:
+      lasts: 1h
+      traffic:
+        apps: {every: {each_time: {average: 11min}}, first: every, uplink: {size: 1kB}, downlink: {size: 2kB}, session: 1}
+        push: {every: {each_time: {average: 11min}}, first: every, downlink: {size: 2kB}, session: 1}
+    idle:
+      lasts: 20min
+      traffic:
+        apps: {every: {each_time: {average: 6min}}, first: every, uplink: {size: 1kB}, downlink: {size: 2kB}, session: 1}
+        push: {every: {each_time: {average: 6min}}, first: every, downlink: {size: 2kB}, session: 1}
+    chat:
+      lasts: 2min
+      traffic:
+        messages:
+          every: {each_time: {average: 4s}}
+          first: every
+          uplink: {size: {each_time: {median: 400B, average: 2500B, at_most: 1MB}}}
+          downlink: {size: {each_time: {median: 300B, average: 4300B, at_most: 1MB}}}
+          session: 1
+    social:
+      lasts: 2min
+      traffic:
+        feed: {every: {each_time: {average: 4s}}, first: 1s, uplink: {size: 15kB}, downlink: {size: {each_time: {from: 340kB, to: 1200kB}}}, session: 1}
+    browse:
+      lasts: 2min
+      traffic:
+        pages: {every: {each_time: {average: 5s}}, first: 1s, uplink: {size: 2kB}, downlink: {size: 500kB}, session: 1}
+    watch:
+      lasts: 2min
+      traffic:
+        video: {every: 5s, first: 1s, uplink: {size: 10kB}, downlink: {rate: {from: 2Mbps, to: 5Mbps}}, session: 1}
+    listen:
+      lasts: 2min
+      traffic:
+        music: {every: 4s, first: 1s, uplink: {size: 6kB}, downlink: {rate: {from: 110kbps, to: 460kbps}}, session: 1}
+    play:
+      lasts: 2min
+      traffic:
+        moves: {every: {from: 17ms, to: 43ms}, first: every, uplink: {packets: 1, octets: {from: 53, to: 80}}, session: 1}
+        world: {every: {from: 19ms, to: 50ms}, first: every, downlink: {packets: 1, octets: {from: 67, to: 196}}, session: 1}
+  habits:
+    night: {from: "02:00", spend: {sleep: "98%", chat: "1%", browse: "1%"}}
+    morning: {from: "07:00", spend: {idle: "90%", chat: "2%", social: "3%", browse: "2%", watch: "1%", listen: "2%"}}
+    day: {from: "10:00", spend: {idle: "87%", chat: "3%", social: "3%", browse: "3%", watch: "2%", listen: "1%", play: "1%"}}
+    evening: {from: "18:00", spend: {idle: "82%", chat: "4%", social: "5%", browse: "3%", watch: "3%", listen: "1%", play: "2%"}}
+  early_or_late: 1h
+sources:
+  open_session_after: {kind: assumption}
+  mobility: {kind: assumption, note: "a walk now and then, whatever the phone does"}
+  behaviors.idle: {kind: assumption, note: "what goes on in the background, half of it begun by a server"}
+  behaviors.idle.traffic.apps.every: {kind: measured, from: "https://arxiv.org/abs/2212.13248 §3.2", note: "chosen so that a phone comes about as often by day as phones did there, 26 times an hour"}
+  behaviors.idle.traffic.push.every: {kind: measured, from: "https://arxiv.org/abs/2212.13248 §3.2", note: "as for apps"}
+  behaviors.sleep: {kind: assumption, note: "as idle"}
+  behaviors.sleep.traffic.apps.every: {kind: measured, from: "https://arxiv.org/abs/2212.13248 §3.2", note: "chosen so that a phone comes about as often by night as phones did there, 12 times an hour"}
+  behaviors.sleep.traffic.push.every: {kind: measured, from: "https://arxiv.org/abs/2212.13248 §3.2", note: "as for apps"}
+  behaviors.chat.lasts: {kind: measured, from: "Mining Mobile Software Use in the Wild, https://doi.org/10.5281/zenodo.24133771", note: "each activity took 122 to 133 seconds on average, with 36 people. News and shopping count as browsing, and if one of these follows another, they are one turn"}
+  behaviors.chat.traffic: {kind: measured, from: "What-App?, https://doi.org/10.5281/zenodo.17722145", note: "the averages of 9 chat apps with text. Scripts used them, not people. We count the direction with more data as down, although the data calls it up"}
+  behaviors.social.lasts: {kind: measured, from: "Mining Mobile Software Use in the Wild, https://doi.org/10.5281/zenodo.24133771", note: "as for chat"}
+  behaviors.social.traffic: {kind: measured, from: "What-App?, https://doi.org/10.5281/zenodo.17722145", note: "7 apps with feeds and short videos, used by scripts. That each size in this range is as likely is our own assumption"}
+  behaviors.browse.lasts: {kind: measured, from: "Mining Mobile Software Use in the Wild, https://doi.org/10.5281/zenodo.24133771", note: "as for chat"}
+  behaviors.browse.traffic: {kind: specification, from: "TR 36.814 §A.2.1.3.1", note: "FTP model 2, without the time that a page takes to load. What the phone sends is our own assumption"}
+  behaviors.watch.lasts: {kind: measured, from: "Mining Mobile Software Use in the Wild, https://doi.org/10.5281/zenodo.24133771", note: "as for chat"}
+  behaviors.watch.traffic.video: {kind: assumption}
+  behaviors.watch.traffic.video.every: {kind: measured, from: "What-App?, https://doi.org/10.5281/zenodo.17722145", note: "video apps there loaded about every 4 to 5 seconds. Scripts used them, not people"}
+  behaviors.watch.traffic.video.uplink: {kind: measured, from: "What-App?, https://doi.org/10.5281/zenodo.17722145", note: "5 to 11 kB went the other way each time"}
+  behaviors.watch.traffic.video.downlink: {kind: specification, from: "TR 26.925 §5.1", note: "720p. Each phone keeps one rate"}
+  behaviors.listen.lasts: {kind: measured, from: "Mining Mobile Software Use in the Wild, https://doi.org/10.5281/zenodo.24133771", note: "as for chat"}
+  behaviors.listen.traffic: {kind: measured, from: "What-App?, https://doi.org/10.5281/zenodo.17722145", note: "7 music apps, used by scripts"}
+  behaviors.play.lasts: {kind: measured, from: "Mining Mobile Software Use in the Wild, https://doi.org/10.5281/zenodo.24133771", note: "as for chat"}
+  behaviors.play.traffic.moves: {kind: measured, from: "Mobile Gaming QoE Dataset, https://doi.org/10.5281/zenodo.24051689", note: "the averages of 9 matches of three shooters. Each phone keeps one value"}
+  behaviors.play.traffic.world: {kind: measured, from: "Mobile Gaming QoE Dataset, https://doi.org/10.5281/zenodo.24051689", note: "as for moves"}
+  habits: {kind: measured, from: "Mining Mobile Software Use in the Wild, https://doi.org/10.5281/zenodo.24133771", note: "the average of 36 people over 3 days each, in whole percent. News and shopping count as browsing. All other use, such as maps and the camera, counts as idle. Real people differ by a factor of five"}
+  early_or_late: {kind: assumption}
