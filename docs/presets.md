@@ -170,7 +170,7 @@ traffic:
 #   open_session_after: our own assumption
 #   mobility: our own assumption. Note: it always moves, also while it is parked, because movement does not follow habits
 #   behaviors.parked: our own assumption
-#   behaviors.parked.traffic.state.every: measured, https://arxiv.org/abs/2212.13248 §3.2. Note: chosen so that a car comes about as often by night as cars did there, 2.4 times an hour
+#   behaviors.parked.traffic.state.every: measured, https://arxiv.org/abs/2212.13248 §3.2. Note: as often as cars came there by night, 2.4 times an hour. The few drives by night come on top, so it is 3 to 4 times here
 #   behaviors.drive.lasts: from a maker, Cisco, 2018, https://blogs.cisco.com/gcs/ciscoblogs/1/5ca718932290f.pdf, figure 4. Note: about 26 minutes for one way to work
 #   behaviors.drive.traffic.telemetry: our own assumption
 #   behaviors.drive.traffic.telemetry.uplink: from a maker, Cisco, 2018, https://blogs.cisco.com/gcs/ciscoblogs/1/5ca718932290f.pdf, figure 4. Note: 12 MB in 54 minutes
@@ -388,7 +388,7 @@ traffic:
 #   open_session_after: our own assumption
 #   mobility: our own assumption. Note: a walk now and then, whatever the phone does
 #   behaviors.idle: our own assumption. Note: what goes on in the background, half of it begun by a server
-#   behaviors.idle.traffic.apps.every: measured, https://arxiv.org/abs/2212.13248 §3.2. Note: chosen so that a phone comes about as often by day as phones did there, 26 times an hour
+#   behaviors.idle.traffic.apps.every: measured, https://arxiv.org/abs/2212.13248 §3.2. Note: as everyday_phone, which comes about as often by day as phones did there, 26 times an hour. This one only comes about 20 times, because it does less besides
 #   behaviors.idle.traffic.push.every: measured, https://arxiv.org/abs/2212.13248 §3.2. Note: as for apps
 #   behaviors.sleep: our own assumption. Note: as idle
 #   behaviors.sleep.traffic.apps.every: measured, https://arxiv.org/abs/2212.13248 §3.2. Note: chosen so that a phone comes about as often by night as phones did there, 12 times an hour
@@ -576,7 +576,7 @@ early_or_late: 1h
 #   open_session_after: our own assumption
 #   mobility: our own assumption. Note: a walk now and then, whatever the phone does
 #   behaviors.idle: our own assumption. Note: what goes on in the background, half of it begun by a server
-#   behaviors.idle.traffic.apps.every: measured, https://arxiv.org/abs/2212.13248 §3.2. Note: chosen so that a phone comes about as often by day as phones did there, 26 times an hour
+#   behaviors.idle.traffic.apps.every: measured, https://arxiv.org/abs/2212.13248 §3.2. Note: as everyday_phone, which comes about as often by day as phones did there, 26 times an hour. This one only comes about 20 times, because it does less besides
 #   behaviors.idle.traffic.push.every: measured, https://arxiv.org/abs/2212.13248 §3.2. Note: as for apps
 #   behaviors.sleep: our own assumption. Note: as idle
 #   behaviors.sleep.traffic.apps.every: measured, https://arxiv.org/abs/2212.13248 §3.2. Note: chosen so that a phone comes about as often by night as phones did there, 12 times an hour
