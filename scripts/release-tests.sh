@@ -377,6 +377,17 @@ merge=$(
 git push -q --force origin "$merge:refs/heads/release/0.3.0"
 merged "$merge" 22
 expect "a merge on the branch is refused" "$merge needs exactly one parent" "$(try_branch "$merge")"
+only_hide() { cp "$work/script" scripts/next-version.sh; }
+hidden=$(on_branch "$before" 'fix: hide it (#31)' only_hide)
+merged "$hidden" 31
+pick=$(on_branch "$hidden" 'fix: mend l (#21) (#22)' mend)
+merged "$pick" 22
+expect "a bad commit under a good pick is refused" "$needs: fix: hide it" "$(try_branch "$pick" | sed "s/$hidden/it/")"
+pick=$(on_branch "$before" 'fix: mend l (#21) (#22)' mend)
+merged "$pick" 22
+hidden=$(on_branch "$pick" 'fix: hide it (#31)' only_hide)
+merged "$hidden" 31
+expect "so is one on top of a good pick" "$needs: fix: hide it" "$(try_branch "$hidden" | sed "s/$hidden/it/")"
 expect "none of it ran" no "$([[ -e $work/ran ]] && echo yes || echo no)"
 
 # Commits that could be taken for others: two with one title, one that came with a merge, and the fix of an advisory.
@@ -455,8 +466,10 @@ skipped=$(git rev-parse HEAD)
 git push -q origin "$skipped:refs/heads/release/0.4.0"
 git checkout -q main
 merged "$skipped" 29 '.base.ref = "release/0.4.0"'
+git tag origin/main "$skipped"
 expect "also if only the way back is picked onto it" "it was made before v0.3.0 came to main" \
   "$(released v0.4.0-rc.1 "$(prepare "$skipped" 0.4.0-rc.1)" | tail -n 1 | sed 's/^[0-9a-f]* /it /')"
+git tag --delete origin/main >/dev/null
 land 'fix: mend p (#12) (#30)'
 expect "a title on main keeps both of its numbers" "fix	mend p (#12) (#30)" "$(scripts/release-commits.sh | head -n 1)"
 expect "main can be released again" pass "$(released v0.4.0-rc.1 "$(prepare main 0.4.0-rc.1)")"
