@@ -929,6 +929,7 @@ fn to_change(number: u8) -> SessionToChange {
         ambr: wanted().ambr,
         uplink: Some(wanted().uplink),
         flows: vec![common::flow(1, 8)],
+        released: vec![],
     }
 }
 
@@ -1853,4 +1854,40 @@ fn only_the_second_gnb_can_say_that_a_phone_is_quiet() {
         assert_eq!(done, [unexpected(OTHER_GNB)]);
     }
     assert!(!is_let_go(&run_until(&mut bench, after(60))));
+}
+
+/// Otherwise the second gNB would keep room for it.
+#[test]
+fn the_second_gnb_hears_which_flows_end() {
+    let mut bench = with_sessions();
+    let with = |flows, released| {
+        let mut request = modify(5);
+        let transfer = ModifyRequestTransfer {
+            ambr: None,
+            flows,
+            released,
+        };
+        request.sessions[0].transfer = transfer.encode().unwrap();
+        request
+    };
+    let new = common::flow(2, 7);
+    amf(&mut bench, with(vec![new], vec![]));
+    add(&mut bench, OTHER_GNB, &[5]);
+    xn(&mut bench, OTHER_GNB, accept(1, &[5]));
+    says(&mut bench, USES);
+    let end = with(
+        vec![common::flow(1, 8)],
+        vec![(
+            new.id,
+            ngap::Cause::RadioNetwork(ngap::CauseRadioNetwork::Unspecified),
+        )],
+    );
+    let expected = PhoneChange {
+        to_change: vec![SessionToChange {
+            released: vec![new.id],
+            ..to_change(5)
+        }],
+        ..PhoneChange::default()
+    };
+    assert_eq!(on_xn(amf(&mut bench, end)), [change(expected)]);
 }

@@ -143,6 +143,7 @@ impl DataNetwork {
             octets,
             // The answer to an example is an example for as many.
             stands_for: packet.stands_for,
+            departure: None,
         };
         ctx.send(upf, answer);
     }

@@ -836,7 +836,11 @@ fn the_rules_carry_traffic() {
     network.arrive_at_upf(GNB, upf::Message::N3(datagram));
     let on_n6 = |octets| {
         let stands_for = None;
-        upf::Message::N6(IpPacket { octets, stands_for })
+        upf::Message::N6(IpPacket {
+            octets,
+            stands_for,
+            departure: None,
+        })
     };
     let sent = std::mem::take(&mut network.user_traffic);
     assert_eq!(sent, [(INTERNET, on_n6(request))]);

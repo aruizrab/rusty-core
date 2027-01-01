@@ -8,8 +8,9 @@ use rusty_core_codec::{
     ngap, rrc,
     sbi::Challenge,
     session::{
-        Ambr, Arp, ArpPriority, BitRate, CheckedRate, CheckedRates, FiveQi, FlowRates, Protected,
-        Protection, SecurityPolicy, SessionType, SscMode, TrafficProtection,
+        Ambr, Arp, ArpPriority, BitRate, CheckedRate, CheckedRates, FiveQi, FlowRates,
+        PriorityLevel, Protected, Protection, SecurityPolicy, SessionType, SscMode,
+        TrafficProtection,
     },
     xnap,
 };
@@ -165,15 +166,19 @@ pub(crate) fn setup_request_transfer() -> ngap::SetupRequestTransfer {
         session_type: SessionType::Ipv4v6,
         flows: vec![
             ngap::QosFlow {
+                priority: None,
                 id: flow(1),
                 five_qi: five_qi(9),
                 rates: None,
+                notifies: false,
                 arp: arp(15, false, true),
             },
             ngap::QosFlow {
+                priority: PriorityLevel::new(127),
                 id: flow(63),
                 five_qi: five_qi(254),
                 rates: Some(flow_rates()),
+                notifies: true,
                 arp: arp(1, true, false),
             },
         ],
@@ -217,6 +222,13 @@ pub(crate) fn modify_response_transfer() -> ngap::ModifyResponseTransfer {
     ngap::ModifyResponseTransfer {
         flows: vec![flow(1), flow(2)],
         failed_flows: setup_response_transfer().failed_flows,
+    }
+}
+
+pub(crate) fn notify_transfer() -> ngap::NotifyTransfer {
+    ngap::NotifyTransfer {
+        kept: vec![(flow(1), false), (flow(2), true)],
+        released: setup_response_transfer().failed_flows,
     }
 }
 
@@ -829,6 +841,7 @@ pub(crate) fn ngap() -> Vec<ngap::Message> {
         ngap::PduSessionResourceNotify {
             amf_ue_id,
             ran_ue_id,
+            notified: Some(vec![item(6, notify_transfer().encode().unwrap())]),
             released: Some(vec![item(5, release_command_transfer().encode().unwrap())]),
             location: Some(location()),
         }
@@ -1579,6 +1592,7 @@ fn xnap_modification() -> Vec<xnap::Message> {
                     ambr: setup_request_transfer().ambr,
                     uplink: Some(setup_request_transfer().uplink),
                     flows: setup_request_transfer().flows,
+                    released: vec![Qfi::new(9).unwrap(), Qfi::new(63).unwrap()],
                 }],
                 to_release: vec![refused(2, NO_RESOURCES), refused(3, None)],
             }),

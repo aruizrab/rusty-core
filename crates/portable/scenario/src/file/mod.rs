@@ -565,12 +565,35 @@ pub(crate) fn parse_with_hints(yaml: &str) -> Result<(Scenario, Vec<Problem>), V
     file.contract_hints(&mut hints);
     file.flow_hints(&mut hints);
     let chosen = file.chosen_kinds();
+    let (serving, admission) = (file.serving_priority(), file.admission_priority());
+    let guaranteed: Vec<_> = file.guaranteed().collect();
     let scenario = file.into_scenario();
+    let largest = scenario.largest_cell();
+    for (at, rates) in guaranteed {
+        let rates = [rates.guaranteed_uplink, rates.guaranteed_downlink];
+        let mut rates = rates.into_iter().zip(largest);
+        if rates.any(|(rate, most)| most.is_some_and(|most| rate.get() > most)) {
+            let message = "no cell ever carries that much, so every gNB refuses this flow";
+            hints.add(at, message.to_owned());
+        }
+    }
     for step in scenario.for_nobody() {
         if let Some((at, what)) = chosen.get(step) {
             let message = format!("nobody who could do this step gets such a {what}");
             hints.add(*at, message);
         }
+    }
+    let is_limited = scenario.has_limited_cell();
+    for (at, can_matter) in serving.map(|at| (at, true)).into_iter().chain(admission) {
+        let message = if !can_matter {
+            "this changes nothing, because no flow has a guaranteed rate, and everything else always gets in"
+        } else if !is_limited {
+            "this changes nothing, because no cell ever gets full. Only a cell with `downlink` or \
+             `uplink` in `limits` does"
+        } else {
+            continue;
+        };
+        hints.add(at, message.to_owned());
     }
     let hints = hints.into_result().err().unwrap_or_default();
     Ok((scenario, hints))

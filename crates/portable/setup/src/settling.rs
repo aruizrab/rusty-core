@@ -350,6 +350,7 @@ mod tests {
         IpPacket {
             octets,
             stands_for: None,
+            departure: None,
         }
     }
 
