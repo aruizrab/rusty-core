@@ -621,7 +621,10 @@ fn records_a_run_in_a_new_directory() {
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(output.stdout, b"");
     let error = String::from_utf8(output.stderr).unwrap();
-    assert!(error.ends_with(": there is something already\n"), "{error}");
+    assert!(
+        error.ends_with(": there is something already, so choose another name\n"),
+        "{error}"
+    );
     let names = std::fs::read_dir(parent.join("runs")).unwrap();
     assert_eq!(names.count(), 1, "nothing is left next to it");
     assert_eq!(read("manifest.json"), manifest.as_bytes());
@@ -1936,7 +1939,9 @@ fn a_recording_can_start_and_end_while_a_run_goes_on() {
         "{answers}"
     );
     assert!(
-        answers.contains(&format!("cannot record in {one}: ")),
+        answers.contains(&format!(
+            "cannot record in {one}: there is something already, so choose another name"
+        )),
         "{answers}"
     );
     let told = answers
@@ -2271,7 +2276,15 @@ fn there_is_help_only_for_what_there_is() {
 #[test]
 fn no_command_takes_an_unknown_option_for_a_file() {
     for command in [
-        "sim", "batch", "play", "restore", "fork", "serve", "validate",
+        "sim",
+        "batch",
+        "play",
+        "restore",
+        "fork",
+        "serve",
+        "validate",
+        #[cfg(target_os = "linux")]
+        "run",
     ] {
         let output = run(&[command, "--fast"]);
         assert_eq!(output.status.code(), Some(2), "{command}");

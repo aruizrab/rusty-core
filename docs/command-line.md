@@ -137,10 +137,11 @@ Output:
   <directory>      events.parquet with all that happened, where each row of the
                    kind `fault` is something that a fault struck,
                    phones.parquet, a pcapng file for each interface in `capture`
-                   of the scenario, metrics.txt, scenario.yaml, host.json,
-                   manifest.json with the checksums, and validation.json, whose
-                   `valid` says whether the recording is valid. One that a limit
-                   ended is not
+                   of the scenario, metrics.txt, scenario.yaml,
+                   scenario-full.yaml with the values of presets if it uses
+                   some, host.json, manifest.json with the checksums, and
+                   validation.json, whose `valid` says whether the recording is
+                   valid. One that a limit ended is not
 
 A scenario to start from:
   format: 2
@@ -402,12 +403,14 @@ Output:
   <directory>      events.parquet with all that happened, where each row of the
                    kind `fault` is something that a fault struck,
                    phones.parquet, a pcapng file for each interface in `capture`
-                   of the scenario, metrics.txt, scenario.yaml, host.json,
-                   start.json if the recording began later than the run,
-                   snapshot.json if it has only a part of the run or somebody
-                   changed the run, manifest.json with the checksums, and
-                   validation.json, whose `valid` says whether the recording is
-                   valid. One that a limit ended is not
+                   of the scenario, metrics.txt, scenario.yaml,
+                   scenario-full.yaml with the values of presets if it uses
+                   some, host.json, start.json if the recording began later than
+                   the run, snapshot.json if it began later or was stopped
+                   earlier than the run, or somebody changed the run,
+                   manifest.json with the checksums, and validation.json, whose
+                   `valid` says whether the recording is valid. One that a limit
+                   ended is not
 
 Example:
   printf 'to 1.5\nsave saved.json\nend\n' | rusty-core play my.yaml
@@ -493,12 +496,14 @@ Output:
   <directory>      events.parquet with all that happened, where each row of the
                    kind `fault` is something that a fault struck,
                    phones.parquet, a pcapng file for each interface in `capture`
-                   of the scenario, metrics.txt, scenario.yaml, host.json,
-                   start.json if the recording began later than the run,
-                   snapshot.json if it has only a part of the run or somebody
-                   changed the run, manifest.json with the checksums, and
-                   validation.json, whose `valid` says whether the recording is
-                   valid. One that a limit ended is not
+                   of the scenario, metrics.txt, scenario.yaml,
+                   scenario-full.yaml with the values of presets if it uses
+                   some, host.json, start.json if the recording began later than
+                   the run, snapshot.json if it began later or was stopped
+                   earlier than the run, or somebody changed the run,
+                   manifest.json with the checksums, and validation.json, whose
+                   `valid` says whether the recording is valid. One that a limit
+                   ended is not
 
 Example:
   echo end | rusty-core restore saved.json runs/restored
@@ -582,12 +587,14 @@ Output:
   <directory>      events.parquet with all that happened, where each row of the
                    kind `fault` is something that a fault struck,
                    phones.parquet, a pcapng file for each interface in `capture`
-                   of the scenario, metrics.txt, scenario.yaml, host.json,
-                   start.json if the recording began later than the run,
-                   snapshot.json if it has only a part of the run or somebody
-                   changed the run, manifest.json with the checksums, and
-                   validation.json, whose `valid` says whether the recording is
-                   valid. One that a limit ended is not
+                   of the scenario, metrics.txt, scenario.yaml,
+                   scenario-full.yaml with the values of presets if it uses
+                   some, host.json, start.json if the recording began later than
+                   the run, snapshot.json if it began later or was stopped
+                   earlier than the run, or somebody changed the run,
+                   manifest.json with the checksums, and validation.json, whose
+                   `valid` says whether the recording is valid. One that a limit
+                   ended is not
 
 Example:
   echo end | rusty-core fork saved.json runs/forked

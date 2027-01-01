@@ -431,6 +431,14 @@ fn mistakes_are_explained() {
     let warned = core.directory.join("open");
     fs::write(&warned, TOKEN.replace('a', "b")).unwrap();
     fs::set_permissions(&warned, fs::Permissions::from_mode(0o644)).unwrap();
+    let nobody = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", nobody.local_addr().unwrap());
+    drop(nobody);
+    let refused = core.fail(&["--core", &address, "hello"], 1);
+    assert!(
+        refused.contains("`--core` says where it is, and `rusty-core serve` starts one"),
+        "{refused}"
+    );
     let refused = core.fail(&["--token", "open", "hello"], 1);
     assert!(refused.starts_with("warning: other users of this machine can read open"));
     assert!(refused.contains("\nUNAUTHENTICATED: "), "{refused}");
