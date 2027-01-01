@@ -1092,6 +1092,7 @@ pub const REPORTS: &[Reports] = &[
     Reports {
         node: Kind::Phone,
         names: &[
+            "AnswersAgain",
             "Behaves",
             "BurstNotSent",
             "BurstSent",
@@ -1108,6 +1109,7 @@ pub const REPORTS: &[Reports] = &[
             "Misbehaves",
             "Moves",
             "NetworkAuthenticated",
+            "NoAnswer",
             "NoCell",
             "NoRoom",
             "NotArrived",

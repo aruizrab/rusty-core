@@ -607,6 +607,7 @@ fn sends_bursts_over_both_gnbs() {
             uplink: Some(size),
             downlink: None,
         },
+        on_failure: None,
     });
     let traffic = Traffic {
         host: HOST,

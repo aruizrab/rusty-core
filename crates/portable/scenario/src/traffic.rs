@@ -4,7 +4,7 @@ use rusty_core_codec::stream::{First, Key, Size, Stream};
 use rusty_core_types::{PduSessionId, Random, Supi, collections::BTreeMap};
 use serde::{Deserialize, Serialize};
 
-use crate::{Name, Value, chance};
+use crate::{Name, Reaction, Value, chance};
 
 /// The traffic of a group.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +37,9 @@ pub struct GroupStream {
     pub downlink: Option<BurstSize>,
     /// The data session that it uses. It runs while the phone has this one.
     pub session: PduSessionId,
+    /// What the app does when the host does not answer. Absent if it waits for no answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub on_failure: Option<Reaction>,
 }
 
 impl GroupStream {

@@ -633,6 +633,17 @@
               ],
               "description": "Time from the start of the stream to its first burst. `every` is as long as from one burst to\nthe next. `random` is a time within that, which each phone draws once."
             },
+            "on_failure": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OnFailure"
+                },
+                {
+                  "const": "none"
+                }
+              ],
+              "description": "What the app does when the host does not answer. Only with `uplink` and `downlink`, because no other\nstream waits for an answer."
+            },
             "session": {
               "anyOf": [
                 {
@@ -828,6 +839,26 @@
       "maxLength": 99,
       "pattern": "^[0-9A-Za-z]([0-9A-Za-z-]{0,61}[0-9A-Za-z])?(\\.[0-9A-Za-z]([0-9A-Za-z-]{0,61}[0-9A-Za-z])?)*$",
       "type": "string"
+    },
+    "EachTry": {
+      "description": "How an app tries again.",
+      "oneOf": [
+        {
+          "const": "send_again",
+          "description": "It sends the burst again that had no answer.",
+          "type": "string"
+        },
+        {
+          "const": "reopen_session",
+          "description": "It closes its data session and opens it again first.",
+          "type": "string"
+        },
+        {
+          "const": "restart_modem",
+          "description": "The phone restarts its modem first, without a word to the network.",
+          "type": "string"
+        }
+      ]
     },
     "Eir": {
       "additionalProperties": false,
@@ -2053,6 +2084,17 @@
       "description": "The function that tells the core which slices a phone gets.",
       "type": "object"
     },
+    "OnFailure": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ReactionName"
+        },
+        {
+          "$ref": "#/$defs/Reaction"
+        }
+      ],
+      "description": "What an app does when its server does not answer: a word, or a map that changes some values of what the\nword stands for."
+    },
     "PacketCount": {
       "description": "How many packets a burst has.",
       "format": "uint16",
@@ -2880,6 +2922,76 @@
       },
       "type": "object"
     },
+    "Reaction": {
+      "additionalProperties": false,
+      "description": "What an app does when its server does not answer. Without `like`, it needs all other keys.",
+      "properties": {
+        "answer_within": {
+          "$ref": "#/$defs/Time",
+          "description": "How long the app waits for an answer, from when it wants to send. At least \"1ms\"."
+        },
+        "each_try": {
+          "$ref": "#/$defs/EachTry",
+          "description": "What it does each time."
+        },
+        "first_wait": {
+          "$ref": "#/$defs/Time",
+          "description": "Time from then until it tries again."
+        },
+        "grows_by": {
+          "description": "What each further wait is multiplied by, such as 2 or 1.5.",
+          "format": "double",
+          "maximum": 100.0,
+          "minimum": 1.0,
+          "type": "number"
+        },
+        "ignores_waits": {
+          "description": "Whether it asks again although the network told the phone to wait.",
+          "type": "boolean"
+        },
+        "like": {
+          "$ref": "#/$defs/ReactionName",
+          "description": "Where the values come from that are not here."
+        },
+        "longest_wait": {
+          "$ref": "#/$defs/Time",
+          "description": "The waits do not get longer than this. Not less than `first_wait`."
+        },
+        "random_part": {
+          "$ref": "#/$defs/Percent",
+          "description": "The share of each wait that is random. With \"50%\", it is between half of the wait and all of it."
+        },
+        "rest_for": {
+          "$ref": "#/$defs/Time",
+          "description": "How long it sends nothing after it gave up, before it goes on as usual. Not with `tries: unlimited`."
+        },
+        "tries": {
+          "$ref": "#/$defs/Tries",
+          "description": "How often it tries before it gives up, or `unlimited`."
+        }
+      },
+      "type": "object"
+    },
+    "ReactionName": {
+      "description": "A reaction by its name.",
+      "oneOf": [
+        {
+          "const": "patient",
+          "description": "Waits longer before each try, from \"1s\" up to \"128s\", and gives up after ten of them.",
+          "type": "string"
+        },
+        {
+          "const": "stubborn",
+          "description": "Asks again every five seconds, without end.",
+          "type": "string"
+        },
+        {
+          "const": "broken",
+          "description": "Restarts its modem every minute, without end, and does not care how long the network told it to wait.",
+          "type": "string"
+        }
+      ]
+    },
     "Room": {
       "anyOf": [
         {
@@ -3492,6 +3604,11 @@
           "default": "every",
           "description": "Time from the start of the stream to its first burst. `every` is as long as from one burst to\nthe next. `random` is a time within that, which each phone draws once."
         },
+        "on_failure": {
+          "$ref": "#/$defs/OnFailure",
+          "default": "patient",
+          "description": "What the app does when the host does not answer. Only with `uplink` and `downlink`, because no other\nstream waits for an answer."
+        },
         "session": {
           "default": 1,
           "description": "Number of the data session that the stream uses. It runs while the phone has this one, and\nstarts over with the next.",
@@ -3821,6 +3938,22 @@
         }
       ],
       "description": "Where a step sends phones."
+    },
+    "Tries": {
+      "anyOf": [
+        {
+          "description": "So often.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "const": "unlimited",
+          "description": "Without end.",
+          "type": "string"
+        }
+      ],
+      "description": "How often an app tries."
     },
     "Upf": {
       "additionalProperties": false,

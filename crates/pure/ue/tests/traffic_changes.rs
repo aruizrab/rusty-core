@@ -60,6 +60,7 @@ fn traffic(streams: &[(&str, u8, Stream)]) -> Traffic {
         key: name.bytes().map(u64::from).sum(),
         session: id(session),
         stream,
+        on_failure: None,
     });
     Traffic {
         host: HOST,

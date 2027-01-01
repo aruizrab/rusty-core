@@ -44,6 +44,7 @@ fn app(name: &str, session: u8, is_begun_by_phone: bool) -> App {
             uplink: is_begun_by_phone.then_some(size),
             downlink: Some(size),
         },
+        on_failure: None,
     }
 }
 

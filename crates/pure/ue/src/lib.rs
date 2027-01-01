@@ -159,9 +159,9 @@ pub use data_session::DataSession;
 pub use habits::{Behavior, DAY, Habits, Part, Plan};
 pub use identity::{ConcealmentKey, ReservedKeyId};
 pub use interface::{
-    App, Command, Departure, Downlink, EapRefusal, Event, Failure, MeasuredSecond, Message,
-    Misbehavior, NewTraffic, ResumeCause, SendFailure, SessionEnd, SessionFailure, Timer, Traffic,
-    Uplink,
+    App, Command, Departure, Downlink, EachTry, EapRefusal, Event, Failure, MeasuredSecond,
+    Message, Misbehavior, NewTraffic, Reaction, ResumeCause, SendFailure, SessionEnd,
+    SessionFailure, Timer, Traffic, Uplink,
 };
 pub use movement::{Cells, Movement};
 pub use traffic::TrafficCounts;
@@ -876,6 +876,7 @@ impl Phone {
             Timer::Turn => return self.turn_is_over(ctx),
             Timer::GoOn(stream) => return self.go_on(stream, ctx),
             Timer::OrderAgain(stream) => return self.order_again(stream, ctx),
+            Timer::Answer(stream) => return self.look_for_answer(stream, ctx),
             Timer::Release => return self.not_released(ctx),
             Timer::OpenAgain(session) => return self.open_again(session, ctx),
             Timer::CoreIsBusy => return self.try_core_again(ctx),

@@ -386,7 +386,7 @@ fn named(name: &Node) -> Result<Name, WrongAt> {
 }
 
 /// A single value as it is written.
-fn text(from: &Node) -> String {
+pub(super) fn text(from: &Node) -> String {
     from.text().unwrap_or_else(|| match &from.value {
         Yaml::Plain(Json::Null) => String::new(),
         Yaml::Plain(plain) => plain.to_string(),

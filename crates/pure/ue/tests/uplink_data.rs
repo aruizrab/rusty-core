@@ -376,6 +376,7 @@ fn traffic_goes_on_where_it_stopped() {
             uplink: Some(Size::Octets(Random::Fixed(100))),
             downlink: None,
         },
+        on_failure: None,
     };
     let mut bench = Bench::cut_off_with(Some(Traffic {
         host: HOST,

@@ -11,13 +11,14 @@ use serde_json::Value as Json;
 use serde_saphyr::Location;
 
 use super::drawn::{self, Drawn, FirstFile, PacketCount, PacketLength, Unit, drawn, problem_of};
+use super::reactions::{OnFailureFile, reaction};
 use super::{
     DEFAULT_SESSION, Problems, Time,
     values::{Rate, Size},
     without_default,
 };
 use crate::{
-    BurstSize, FirstBurst, GroupStream, Name, Value,
+    BurstSize, FirstBurst, GroupStream, Name, Reaction, Value,
     traffic::octets_until_next,
     yaml::{Node, WrongAt, Yaml},
 };
@@ -63,6 +64,10 @@ pub(super) struct StreamFile {
     /// starts over with the next.
     #[schemars(default, with = "u8", range(min = 1, max = 15), extend("default" = DEFAULT_SESSION.get()))]
     session: Option<PduSessionId>,
+    /// What the app does when the host does not answer. Only with `uplink` and `downlink`, because no other
+    /// stream waits for an answer.
+    #[schemars(default, with = "OnFailureFile", extend("default" = "patient"))]
+    on_failure: Option<OnFailureFile>,
 }
 
 /// The packets of a burst, which are sent at once: `packets` and `octets`, or `size`, or `rate`. All of
@@ -182,8 +187,15 @@ impl TrafficFile {
 
     /// Reads a [`StreamFile`]. The first thing that has no meaning ends it.
     fn read(&mut self, from: &Node) -> Result<GroupStream, WrongAt> {
-        let names = ["every", "first", "uplink", "downlink", "session"];
-        let [time, first, uplink, downlink, session] = from.keys(names)?;
+        let names = [
+            "every",
+            "first",
+            "uplink",
+            "downlink",
+            "session",
+            "on_failure",
+        ];
+        let [time, first, uplink, downlink, session, on_failure] = from.keys(names)?;
         let Some(time) = time else {
             return from.wrong("a stream needs the key `every`");
         };
@@ -219,6 +231,12 @@ impl TrafficFile {
             let message = "a stream needs `uplink` or `downlink`".to_owned();
             self.report(from, Some(message));
         }
+        let waits = uplink.is_some() && downlink.is_some();
+        if let Some(on_failure) = on_failure.filter(|_| !waits) {
+            let message = "only a stream with `uplink` and `downlink` waits for an answer, so leave out `on_failure`";
+            self.report(on_failure, Some(message.to_owned()));
+        }
+        let on_failure = on_failure.map_or(Ok(Reaction::PATIENT), reaction)?;
         let mut burst = |from: Option<&Node>| {
             let burst = from.map(|from| self.burst(from, &every));
             burst.transpose()
@@ -230,6 +248,7 @@ impl TrafficFile {
             session: session.map_or(Ok(DEFAULT_SESSION), read_session)?,
             every,
             first,
+            on_failure: waits.then_some(on_failure),
         })
     }
 

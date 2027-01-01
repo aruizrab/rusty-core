@@ -71,6 +71,7 @@ fn traffic(streams: &[(u8, Stream)]) -> Traffic {
         key,
         session: id(session),
         stream,
+        on_failure: None,
     });
     Traffic {
         host: HOST,

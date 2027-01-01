@@ -26,6 +26,10 @@ use crate::habits::{Habits, Turn};
 use crate::unsent::{MAX_WAITING, What};
 use crate::{App, Ctx, Event, Misbehavior, NewTraffic, Phone, SendFailure, State, Timer, Traffic};
 
+mod reactions;
+
+use reactions::Watch;
+
 /// How much traffic a phone had since it was created.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrafficCounts {
@@ -137,6 +141,9 @@ struct Line {
     arrivals: Arrivals,
     /// When its stream was hidden. It says nothing as long as that is shown.
     hidden_at: Time,
+    /// What an app waits for that does something if its host does not answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    watch: Option<Box<Watch>>,
 }
 
 /// A stream that a host begins.
@@ -540,6 +547,7 @@ impl Line {
             late: Vec::new(),
             arrivals: Arrivals::default(),
             hidden_at: Time::ZERO,
+            watch: None,
         }
     }
 
@@ -590,6 +598,9 @@ impl OwnTraffic {
         let mut before = Vec::with_capacity(layer.progress.len());
         for (app, progress) in layer.traffic.apps.iter().zip(layer.progress.iter_mut()) {
             before.push(progress.line);
+            if let Some(line) = self.lines.get_mut(usize::from(progress.line)) {
+                line.forget_asked(ctx);
+            }
             progress.patience = 0;
             if let Some(next) = progress.next.take() {
                 ctx.cancel_timer(next);
@@ -938,7 +949,14 @@ impl Phone {
                             started.push(stream);
                         }
                     }
-                    (true, false) => progress.stop(ctx),
+                    (true, false) => {
+                        progress.stop(ctx);
+                        if is_shown
+                            && let Some(line) = own.lines.get_mut(usize::from(progress.line))
+                        {
+                            line.forget_asked(ctx);
+                        }
+                    }
                     (true, true) | (false, false) => {}
                 }
             }
@@ -1198,6 +1216,7 @@ impl Phone {
             };
         }
         layer.plan(stream, ctx);
+        self.expect_answer(stream, burst, ctx);
         let due = Due::Burst {
             shown,
             stream,
@@ -1292,14 +1311,14 @@ impl Phone {
                     ..
                 },
             key,
-            burst,
+            burst: number,
             host,
             line,
             first,
             ..
         } = burst;
         let source = SocketAddrV4::new(from, port_of(line));
-        let Some(uplink) = sends.uplink(key, burst) else {
+        let Some(uplink) = sends.uplink(key, number) else {
             return self.order(stream, (session, source), flow, ctx);
         };
         let Some(its_line) = own.lines.get_mut(usize::from(line)) else {
@@ -1311,12 +1330,13 @@ impl Phone {
         }
         // If its stream is hidden, the answer has as long as any other.
         its_line.hidden_at = ctx.now();
-        let downlink = sends.downlink(key, burst);
+        let downlink = sends.downlink(key, number);
+        let start = its_line.wanted;
         let first = LoadPacket {
             source,
             destination: SocketAddrV4::new(host, load::PORT),
             wanted: downlink,
-            number: first_number.saturating_add(its_line.wanted),
+            number: first_number.saturating_add(start),
         };
         let packets = uplink.send(first, real);
         let mut sent = packets.map(|packet| self.send_packet(session, flow, packet, ctx));
@@ -1324,6 +1344,15 @@ impl Phone {
         let first = sent.next().unwrap_or_default();
         let amount = sent.fold(first, Amount::plus);
         let wanted = downlink.filter(|_| first.packets > 0);
+        if let Some(wanted) = wanted {
+            let line = self
+                .traffic
+                .as_mut()
+                .and_then(|own| own.lines.get_mut(usize::from(line)));
+            if let Some(watch) = line.and_then(|line| line.watch.as_mut()) {
+                watch.is_sent(number, start..start.saturating_add(wanted.amount().packets));
+            }
+        }
         if self.count_sent(line, amount, wanted.map(Burst::amount)) {
             ctx.emit(|| Event::BurstSent {
                 session,
@@ -1516,10 +1545,10 @@ impl Phone {
             return false;
         };
         let first_number = own.first_number();
-        let Some(index) = stream_of(load.destination.port()).map(usize::from) else {
+        let Some(index) = stream_of(load.destination.port()) else {
             return false;
         };
-        let Some(line) = own.lines.get_mut(index) else {
+        let Some(line) = own.lines.get_mut(usize::from(index)) else {
             return false;
         };
         let is_ours = line.session == session
@@ -1573,6 +1602,10 @@ impl Phone {
                 });
             }
             Arrival::First => return false,
+        }
+        let watch = line.watch.as_mut();
+        if watch.is_some_and(|watch| watch.is_answered(packets.start)) {
+            self.answers_again(index, ctx);
         }
         true
     }

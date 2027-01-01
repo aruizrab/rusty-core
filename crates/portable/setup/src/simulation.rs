@@ -16,8 +16,9 @@ use rusty_core_node::{EventId, NodeId, Observer, Time};
 use rusty_core_pcf::{self as pcf, FlowsOfPhones};
 use rusty_core_radio::{Area, RadioMap};
 use rusty_core_scenario::{
-    Action, Added, Gnb as GnbSection, Group, GroupHabits, GroupTraffic, Name, NamedStep,
-    Phone as PhoneSection, Radio, Scenario, Source, Subscription, What, chance, traffic_key,
+    Action, Added, EachTry, Gnb as GnbSection, Group, GroupHabits, GroupTraffic, Name, NamedStep,
+    Phone as PhoneSection, Radio, Reaction, Scenario, Source, Subscription, What, chance,
+    traffic_key,
 };
 use rusty_core_sim::{DuplicateNode, Report, Sim};
 use rusty_core_types::{
@@ -798,14 +799,34 @@ pub(crate) fn apps(
     phone: Supi,
 ) -> Arc<[ue::App]> {
     let streams = traffic.of_phone(source, seed, phone);
-    streams
-        .map(|(name, session, stream)| ue::App {
+    let reactions = traffic.streams.values().map(|stream| stream.on_failure);
+    (streams.zip(reactions))
+        .map(|((name, session, stream), on_failure)| ue::App {
             name: name.as_str().into(),
             key: source.stream_key(name),
             session,
             stream,
+            on_failure: on_failure.map(|it| Arc::new(reaction(it))),
         })
         .collect()
+}
+
+fn reaction(from: Reaction) -> ue::Reaction {
+    ue::Reaction {
+        answer_within: from.answer_within,
+        first_wait: from.first_wait,
+        grows_by_percent: from.grows_by_percent,
+        longest_wait: from.longest_wait,
+        random_percent: from.random_percent,
+        tries: from.tries,
+        rest_for: from.rest_for,
+        each_try: match from.each_try {
+            EachTry::SendAgain => ue::EachTry::SendAgain,
+            EachTry::ReopenSession => ue::EachTry::ReopenSession,
+            EachTry::RestartModem => ue::EachTry::RestartModem,
+        },
+        ignores_waits: from.ignores_waits,
+    }
 }
 
 /// What this phone does one after the other.

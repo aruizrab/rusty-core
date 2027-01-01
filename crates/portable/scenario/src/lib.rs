@@ -33,6 +33,7 @@ mod presets;
 mod profile;
 mod protection;
 mod radio;
+mod reactions;
 mod server;
 mod spanned;
 mod start;
@@ -65,6 +66,7 @@ pub use presets::Preset;
 pub use profile::{Mix, Portion, Profile};
 pub use protection::{Protection, RadioProtection, UserTraffic};
 pub use radio::{Movement, Neighbors, Radio, Site};
+pub use reactions::{EachTry, Reaction};
 pub use server::{RecordingsConfiguration, RunLimitsConfiguration, ServerConfiguration, TlsFiles};
 pub use start::{Anchor, Span, Start, When};
 pub use timeline::{

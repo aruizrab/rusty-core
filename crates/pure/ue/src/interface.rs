@@ -271,6 +271,44 @@ pub struct App {
     pub session: PduSessionId,
     /// What is sent, and when.
     pub stream: Stream,
+    /// What it does if the host does not answer. `None` if the app does not notice, or if it waits for no answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_failure: Option<Arc<Reaction>>,
+}
+
+/// What an app does if its host does not answer. Its stream then fails: what it would usually send stays away,
+/// and it sends only the burst that had no answer, again and again, until anything comes from the host.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reaction {
+    /// How long the app waits for an answer, from when it wants to send.
+    pub answer_within: Duration,
+    /// The longest time from then until it tries again.
+    pub first_wait: Duration,
+    /// How long each further wait is, in percent of the one before.
+    pub grows_by_percent: u32,
+    /// The waits do not get longer than this.
+    pub longest_wait: Duration,
+    /// The share of each wait that is random, in percent.
+    pub random_percent: u8,
+    /// How often it tries before it gives up. `None` if it never does.
+    pub tries: Option<u32>,
+    /// How long it sends nothing when it has given up. Then it goes on as before.
+    pub rest_for: Duration,
+    /// What it does each time.
+    pub each_try: EachTry,
+    /// Whether it asks the network at the time of its next try, although that told the phone to wait longer.
+    pub ignores_waits: bool,
+}
+
+/// How an app tries again after its host did not answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EachTry {
+    /// It sends the burst again.
+    SendAgain,
+    /// It closes its data session and opens it again first.
+    ReopenSession,
+    /// The phone restarts its modem first, and tells nobody that it goes.
+    RestartModem,
 }
 
 /// What a phone tells the gNB over the radio.
@@ -543,6 +581,8 @@ pub enum Timer {
     /// By now, something should have come of the stream with this number, which a host begins. If nothing did,
     /// the host may not know of it.
     OrderAgain(u8),
+    /// Time to look whether the host answered the stream with this number, or for what the app does if it did not.
+    Answer(u8),
     /// Time for the next measurement of the cells around a phone that moves.
     Measurement,
     /// T304: the gNB to which the phone was handed over did not answer.
@@ -790,6 +830,27 @@ pub enum Event {
         stream: Arc<str>,
         /// Why.
         reason: SendFailure,
+    },
+    /// A host did not answer an app in time, which now reacts.
+    NoAnswer {
+        /// The session.
+        session: PduSessionId,
+        /// The [name](App::name) of its stream.
+        stream: Arc<str>,
+        /// How often it has tried again since the host last answered.
+        tries: u32,
+        /// How long it sends nothing now.
+        after: Duration,
+        /// Whether it gives up. Then it goes on after that time with what it usually sends. Otherwise, it tries
+        /// again.
+        gives_up: bool,
+    },
+    /// The host answers again, after [`Event::NoAnswer`]. The app goes on with what it usually sends.
+    AnswersAgain {
+        /// The session.
+        session: PduSessionId,
+        /// The [name](App::name) of its stream.
+        stream: Arc<str>,
     },
     /// The phone does this from now on, in a turn of its [habits](crate::Habits) or because it was told
     /// to. It says so when it begins, and when it opens a data session after it had none.

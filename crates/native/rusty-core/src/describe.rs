@@ -2064,6 +2064,23 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
             stream,
             reason,
         } => format!("could not send traffic of {stream} in data session {session}: {reason}"),
+        ue::Event::NoAnswer {
+            session,
+            stream,
+            tries,
+            after,
+            gives_up,
+        } => {
+            let what = if *gives_up { "gives up" } else { "tries again" };
+            let when = if *gives_up { "for" } else { "after" };
+
+            format!(
+                "got no answer for {stream} in data session {session} (tries: {tries}), and {what} {when} {after:?}"
+            )
+        }
+        ue::Event::AnswersAgain { session, stream } => {
+            format!("gets answers again for {stream} in data session {session}")
+        }
         ue::Event::UsesSecondGnb { gnb } => format!("uses {} too", name(names, *gnb)),
         ue::Event::LostSecondGnb => "lost its second gNB".to_owned(),
         ue::Event::HandedOver { to } => format!("moves to {}", name(names, *to)),
