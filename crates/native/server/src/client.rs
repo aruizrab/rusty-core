@@ -56,7 +56,8 @@ pub struct Call(Route);
 pub struct Field {
     /// Its name, after those of the messages that it is in, such as `filter.kinds`.
     pub name: String,
-    /// What it takes: `text`, `number`, `true or false`, or the names that there are.
+    /// What it takes: `text`, `number`, `true or false`, `the fields below`, or the names that
+    /// there are.
     pub takes: String,
     /// Whether it can be there several times.
     pub is_list: bool,
@@ -64,6 +65,8 @@ pub struct Field {
     pub is_needed: bool,
     /// What the definition says about it.
     pub comment: String,
+    /// What it says about the names that it takes, as far as it does.
+    pub values: Vec<(String, String)>,
 }
 
 /// A part of an answer, in the order of the definition.
@@ -119,36 +122,73 @@ impl Call {
     #[must_use]
     pub fn fields(&self) -> Vec<Field> {
         let mut fields = Vec::new();
-        self.add_fields(&self.0.method.input(), "", &mut fields);
+        add_fields(&self.0.method.input(), "", &mut fields);
+        // In a request, only what is in such a message can be told.
+        fields.retain(|field| field.takes != FIELDS);
+        for field in &mut fields {
+            field.is_needed = self.0.needs(&field.name);
+        }
         fields
     }
 
-    fn add_fields(&self, message: &MessageDescriptor, before: &str, fields: &mut Vec<Field>) {
-        for field in message.fields() {
-            let name = format!("{before}{}", field.name());
-            let takes = match field.kind() {
-                Kind::Message(inner) => {
-                    self.add_fields(&inner, &format!("{name}."), fields);
-                    continue;
-                }
-                Kind::String | Kind::Bytes => "text".to_owned(),
-                Kind::Bool => "true or false".to_owned(),
-                Kind::Enum(names) => {
-                    let names = names.values().filter(|value| value.number() != 0);
-                    names
-                        .map(|value| value.name().to_owned())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                }
-                _ => "number".to_owned(),
-            };
-            fields.push(Field {
-                is_needed: self.0.needs(&name),
-                name,
-                takes,
-                is_list: field.is_list(),
-                comment: comment(message.parent_file_descriptor_proto(), field.path()),
-            });
+    /// Everything that an answer can have, or each answer of a stream. What is in an entry of a
+    /// list has `[]` in its name, such as `runs[].state`.
+    #[must_use]
+    pub fn answer(&self) -> Vec<Field> {
+        let mut fields = Vec::new();
+        add_fields(&self.0.method.output(), "", &mut fields);
+        fields
+    }
+}
+
+/// What a field has that holds others.
+const FIELDS: &str = "the fields below";
+
+fn add_fields(message: &MessageDescriptor, before: &str, fields: &mut Vec<Field>) {
+    let file = message.parent_file_descriptor_proto();
+    for field in message.fields() {
+        let name = format!("{before}{}", field.name());
+        let mut values = Vec::new();
+        let takes = match field.kind() {
+            Kind::Message(_) => FIELDS.to_owned(),
+            Kind::String | Kind::Bytes => "text".to_owned(),
+            Kind::Bool => "true or false".to_owned(),
+            Kind::Enum(names) => {
+                let file = names.parent_file_descriptor_proto();
+                let all = names.values().filter(|value| value.number() != 0);
+                values = all
+                    .map(|value| (value.name().to_owned(), comment(file, value.path())))
+                    .collect();
+                let names = values.iter().map(|(name, _)| &**name);
+                names.collect::<Vec<_>>().join(", ")
+            }
+            _ => "number".to_owned(),
+        };
+        values.retain(|(_, comment)| !comment.is_empty());
+        let mut about = vec![comment(file, field.path())];
+        let choice = field.containing_oneof().filter(|it| !it.is_synthetic());
+        if let Some(choice) = choice {
+            about.push(comment(file, choice.path()));
+            let names = choice.fields().map(|field| format!("`{}`", field.name()));
+            let names = names.collect::<Vec<_>>().join(", ");
+            about.push(format!("Only one of {names} can be there."));
+        }
+        about.retain(|it| !it.is_empty());
+        let inside = if field.is_list() {
+            format!("{name}[].")
+        } else {
+            format!("{name}.")
+        };
+        fields.push(Field {
+            is_needed: false,
+            name,
+            takes,
+            is_list: field.is_list(),
+            comment: about.join(" "),
+            values,
+        });
+        if let Kind::Message(inner) = field.kind() {
+            add_fields(&inner, &inside, fields);
         }
     }
 }
