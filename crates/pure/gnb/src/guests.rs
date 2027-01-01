@@ -53,6 +53,9 @@ const LONGEST_FORWARDING: Duration = Duration::from_secs(15);
 /// not say that it needs nothing more. Our choice: until that one has asked the core a second time (see
 /// `paths.rs`), because the answer to the first request can be lost.
 const LONGEST_FORWARDING_FOR_ALL: Duration = Duration::from_secs(40);
+/// How long the gNB waits until it asks again to give a session back whose guaranteed rate it cannot keep, if the
+/// first gNB was busy. Our choice.
+const ASK_AGAIN_AFTER: Duration = Duration::from_secs(1);
 /// How often the gNB says that it stops, before it forgets the guest. Our choice. The specification
 /// says so once.
 const RELEASE_TRIES: u8 = 3;
@@ -140,6 +143,12 @@ impl Guests {
     /// Whether this guest has gone back to its first gNB with all sessions.
     pub(crate) fn is_over(&self, id: RanUeNgapId) -> bool {
         self.all.get(&id).is_some_and(|guest| !guest.is_served())
+    }
+
+    /// Whether the first gNB serves this session of a guest again.
+    pub(crate) fn has_gone_back(&self, id: RanUeNgapId, session: PduSessionId) -> bool {
+        let guest = self.all.get(&id);
+        guest.is_some_and(|guest| !guest.is_served() || guest.gone_back.contains(&session))
     }
 
     /// How many are here.
@@ -397,7 +406,9 @@ impl Gnb {
             })
         });
         let known: Vec<_> = known.collect();
-        let (admitted, refused) = self.take_sessions(id, new);
+        // A session without some of its flows would not be what the core wants, and the first gNB can still have
+        // room for them.
+        let (admitted, refused) = self.take_sessions(id, new, true, ctx);
         let refused = refused.into_iter().map(|(session, _)| session);
         let added = admitted.into_iter().filter_map(|admitted| {
             let AdmittedSession {
@@ -542,7 +553,7 @@ impl Gnb {
         self.send_back(id, &released, ctx);
         let (changed, not_changed): (Vec<_>, Vec<_>) = to_change
             .into_iter()
-            .partition(|it| self.change_session(id, it));
+            .partition(|it| self.change_session(id, it, ctx));
         let (added, refused) = self.serve_sessions(id, to_add, ctx);
         let changed: Vec<_> = changed.iter().map(|it| it.session).collect();
         let not_changed = not_changed.iter().map(|it| it.session);
@@ -573,7 +584,12 @@ impl Gnb {
     }
 
     /// Changes a session as the core wants. Returns whether the guest has it, with these flows.
-    fn change_session(&mut self, id: RanUeNgapId, change: &SessionToChange) -> bool {
+    fn change_session(
+        &mut self,
+        id: RanUeNgapId,
+        change: &SessionToChange,
+        ctx: &mut Ctx<'_>,
+    ) -> bool {
         // An address that this gNB cannot use is as good as no session.
         let guest = self.guests.all.get(&id);
         if guest.is_some_and(|guest| guest.gone_back.contains(&change.session)) {
@@ -581,12 +597,22 @@ impl Gnb {
         }
         let is_usable = |uplink: &Tunnel| self.upf_at(uplink.address).is_some();
         let is_usable = change.uplink.iter().all(is_usable);
-        let Some(data) = self.sessions.get_mut(id, change.session) else {
+        let Some(data) = self.sessions.get(id, change.session) else {
             return false;
         };
         let has_flow = |new: &QosFlow| data.flows.iter().any(|flow| flow.id == new.id);
         if !is_usable || !change.flows.iter().all(has_flow) {
             return false;
+        }
+        let place = (id, change.session, data.slice, data.uplink);
+        let mut flows = change.flows.clone();
+        let refused = self.find_room(place, &mut flows, &change.released, true, ctx);
+        let Some(data) = (self.sessions.get_mut(id, change.session)).filter(|_| refused.is_empty())
+        else {
+            return false;
+        };
+        for flow in &change.released {
+            data.end_flow(*flow);
         }
         data.ambr = change.ambr.or(data.ambr);
         data.uplink = change.uplink.unwrap_or(data.uplink);
@@ -688,6 +714,9 @@ impl Gnb {
         };
         if matches!(guest.stage, Stage::GivingBack(_) | Stage::Crossed) {
             self.goes_on(gnb, Some(id), answer.cause, ctx);
+            if self.has_untenable(id) {
+                ctx.set_timer(ASK_AGAIN_AFTER, Timer::GiveBack(id));
+            }
         } else {
             self.leave_in_doubt(id, gnb, ctx);
         }
@@ -860,6 +889,7 @@ impl Gnb {
             return;
         };
         guest.gone_back.extend(here);
+        self.sessions.has_changed = true;
         let timer = ctx.set_timer(LONGEST_FORWARDING, Timer::GuestSessions(id));
         if let Some(before) = guest.gone_back_timer.replace(timer) {
             ctx.cancel_timer(before);
@@ -909,6 +939,7 @@ impl Gnb {
         }
         let was_served = guest.is_served();
         guest.enter(id, Stage::Left, ctx);
+        self.sessions.has_changed = true;
         let (gnb, phone) = (guest.first, guest.phone);
         self.handovers.stop_expecting(id);
         let sessions: Vec<_> = self.sessions.of(id).map(|(session, _)| session).collect();
@@ -961,6 +992,7 @@ impl Gnb {
             return false;
         };
         guest.enter(id, Stage::Leaving(1), ctx);
+        self.sessions.has_changed = true;
         let (gnb, phone) = (guest.first, guest.phone);
         self.handovers.stop_expecting(id);
         self.connections.note_quiet(id);

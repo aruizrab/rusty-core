@@ -258,7 +258,7 @@ impl Gnb {
         if !is_possible {
             return None;
         }
-        let (admitted, refused) = self.take_sessions(id, context.sessions);
+        let (admitted, refused) = self.take_sessions(id, context.sessions, false, ctx);
         if admitted.is_empty() {
             return None;
         }

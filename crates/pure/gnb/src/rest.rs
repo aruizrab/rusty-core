@@ -366,7 +366,10 @@ impl Gnb {
             | Command::MoveSessions { phone, .. }
             | Command::ReleaseSecond { phone }
             | Command::ReplaceSecond { phone, .. } => *phone,
-            Command::SwitchOff | Command::AddNeighbor { .. } | Command::TakePhones(_) => {
+            Command::SwitchOff
+            | Command::AddNeighbor { .. }
+            | Command::TakePhones(_)
+            | Command::Carry(_) => {
                 return false;
             }
         };
