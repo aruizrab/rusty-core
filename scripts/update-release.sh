@@ -17,12 +17,7 @@ under_way=$(scripts/release-under-way.sh)
 if [[ -n $under_way ]]; then
   old=$(open "$branch")
   [[ -z $old ]] || gh pr close "$old" --comment "${under_way//$'\n'/, } is made on a branch of its own instead."
-  for version in $under_way; do
-    ! grep -qF "## [$version] - " CHANGELOG.md || {
-      echo "::error::main has $version already, but it is under way on a branch of its own. Revert what brought it here" >&2
-      exit 1
-    }
-  done
+  scripts/check-main-releases.sh
   if [[ $(git rev-parse HEAD) != "$(git rev-parse refs/remotes/origin/main)" ]]; then
     echo "main has moved on, so its next run does the rest"
     exit

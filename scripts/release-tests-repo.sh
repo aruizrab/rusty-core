@@ -37,7 +37,11 @@ case "$1 $2" in
     head=$(sed -nE 's,.* --head ([^ ]+) .*,\1,p' <<<"$*")
     if [[ $head == automation/release ]]; then cat "$CALLS.number"; else cat "$CALLS.open.${head//\//-}" 2>/dev/null || true; fi ;;
   'api '*/release.yml/runs*) cat "$CALLS.building" 2>/dev/null || true ;;
-  'api '*/actions/runs*) if grep -qsF "$(sed -E 's/.*head_sha=([0-9a-f]+).*/\1/' <<<"$2")" "$CALLS.insecure"; then echo failure; fi ;;
+  'api '*/actions/runs*) # The file has lines with a commit, a workflow, an event and a result.
+    sha=$(sed -E 's/.*head_sha=([0-9a-f]+).*/\1/' <<<"$2") event=$(sed -nE 's/.*[?&]event=([a-z_]+).*/\1/p' <<<"$2")
+    { cat "$CALLS.runs" 2>/dev/null || true; } | jq -Rrn --arg sha "$sha" --arg event "$event" '{workflow_runs: [inputs | split(" ")
+      | select(.[0] == $sha and (.[2] == $event or $event == ""))
+      | {path: ".github/workflows/\(.[1]).yml", event: .[2], status: "completed", conclusion: .[3]}]}' | jq -r "$4" ;;
   'release list') cat "$CALLS.published" ;;
   workflow*) [[ ! -e $CALLS.broken ]] ;;
 esac

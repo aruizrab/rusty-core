@@ -72,9 +72,14 @@ insecure=$(of_main)
 change d 'fix: mend d (#4)'
 failed=$(of_main)
 echo "$failed" >"$CALLS.failed"
-echo "$insecure" >"$CALLS.insecure"
+echo "$insecure security push failure" >"$CALLS.runs"
 expect "a commit whose CI failed is refused" "$failed did not pass ci, Security and Cluster" "$(did start-release.sh --commit "$failed")"
 expect "so is one that only failed Security" "$insecure did not pass ci, Security and Cluster" "$(did start-release.sh --commit "$insecure")"
+for event in schedule workflow_dispatch; do
+  printf '%s\n' "$insecure security push success" "$insecure cluster $event failure" "$insecure cluster $event success" >"$CALLS.runs"
+  expect "so is one on which Cluster failed once ($event)" "$insecure did not pass ci, Security and Cluster" \
+    "$(did start-release.sh --commit "$insecure")"
+done
 for question in check-runs actions/runs; do
   echo "$question" >"$CALLS.offline"
   expect "so is one about which GitHub does not answer ($question)" \
@@ -86,7 +91,9 @@ expect "and one that is not on main" "$beside is not on main" "$(did start-relea
 expect "a version that is not under way cannot go on" "no release 0.3.0 is under way, but none" "$(did start-release.sh --version 0.3.0)"
 expect "nothing of this made a branch or a candidate" "" "$(git ls-remote origin 'refs/heads/release/*' 'refs/tags/v0.3*')"
 
-# The start of a release. Main has an open release pull request.
+# The start of a release. Main has an open release pull request. Runs for a pull request or of others do not count.
+printf '%s\n' "$cut security push success" "$cut cluster pull_request failure" "$cut nightly push failure" \
+  "$insecure security push failure" >"$CALLS.runs"
 echo 7 >"$CALLS.number"
 expect "the newest commit that passed everything becomes a candidate" "pr close 7;build v0.3.0-rc.1" "$(did start-release.sh)"
 : >"$CALLS.number"
@@ -94,7 +101,7 @@ expect "its branch is cut there" "$cut" "$(of_branch 0.3.0)"
 expect "the candidate is on top of it" "$cut" "$(git rev-parse v0.3.0-rc.1^)"
 expect "it says that the introduction is missing" 1 "$(GITHUB_STEP_SUMMARY=$work/summary did start-release.sh --version 0.3.0 >/dev/null
   grep -c 'needs an introduction' "$work/summary")"
-rm "$CALLS.failed" "$CALLS.insecure"
+rm "$CALLS.failed" "$CALLS.runs"
 expect "the release is under way" 0.3.0 "$(under_way)"
 expect "a second one cannot start" "the release 0.3.0 is under way. Give its version to go on with it" "$(did start-release.sh)"
 expect "nor go on" "no release 0.4.0 is under way, but 0.3.0" "$(did start-release.sh --version 0.4.0)"
@@ -106,10 +113,11 @@ expect "it closes an open one" "pr close 8" "$(did update-release.sh)"
 of_old_way=$(scripts/commit-release.sh 0.3.0; git rev-parse HEAD; git checkout -q main)
 expect "and pr-policy refuses it" fail "$(policy "$of_old_way" 'github-actions[bot]' automation/release)"
 
+without_tag='main has 0.3.0 without a tag, while a release is under way on a branch of its own. Revert what brought it to main'
 git push -q origin "$of_old_way:refs/heads/main"
 git merge -q --ff-only "$of_old_way"
 expect "if it is merged all the same, main makes nothing of it" \
-  "main has 0.3.0 already, but it is under way on a branch of its own. Revert what brought it here; 0.3.0 and no tag" \
+  "$without_tag; 0.3.0 and no tag" \
   "$(did update-release.sh); $(git fetch -q origin; under_way) and $(git ls-remote origin refs/tags/v0.3.0 | grep . || echo no tag)"
 git reset -q --hard HEAD^
 git push -q --force origin main
@@ -185,6 +193,15 @@ changed=$(alter "$proposed")
 expect "and with nothing else" fail "$(by_policy "$changed" "$bot" automation/release-0.3.0 release/0.3.0)"
 expect "and on top of its branch" fail "$(policy "$proposed" "$bot" automation/release-0.3.0 release/0.3.0 "$cut")"
 
+# Main has another version, from a release pull request that was merged all the same.
+another=$(sed 's/^## \[0\.2\.0\] - /## [0.4.0] - 2026-01-01\n\n&/' CHANGELOG.md >"$work/changed"; cp "$work/changed" CHANGELOG.md
+  git commit -q --all --message 'chore: release 0.4.0 (#47)'; git rev-parse HEAD)
+git push -q origin "$another:refs/heads/main"
+expect "another version that main has is noticed at once" "${without_tag/0.3.0/0.4.0}" "$(did update-release.sh)"
+git reset -q --hard HEAD^
+git push -q --force origin main
+git fetch -q origin
+
 # The release is merged, built and published.
 merge() { # version, title, number of the pull request, its commit
   on_branch "$1" "$2" "$3" git read-tree -u --reset "$4"
@@ -193,11 +210,12 @@ merge 0.3.0 'chore: release 0.3.0' 44 "$proposed"
 release=$(of_branch 0.3.0)
 expect "the commit before it does nothing any more" "" "$(did update-release-branch.sh 0.3.0 "$release^")"
 before=$(of_main)
+expect "nor one that is gone, because the branch was given up" "" "$(did update-release-branch.sh 0.3.0 "${release//[1-9a-f]/0}")"
 on_top=$(git show "$before:CHANGELOG.md" | sed '0,/^## \[/s//## [0.3.0] - 2026-01-01\n\n&/' >CHANGELOG.md
   git commit -q --all --message 'chore: release 0.3.0 (#46)'; git rev-parse HEAD)
 git push -q origin "$on_top:refs/heads/main"
 expect "nor does one that main has already" \
-  "main has 0.3.0 already, without a tag. Revert what brought it there, then run this again" "$(update_branch 0.3.0)"
+  "$without_tag" "$(update_branch 0.3.0)"
 expect "so it gets no tag" "" "$(git ls-remote origin refs/tags/v0.3.0)"
 git reset -q --hard "$before"
 git push -q --force origin main
