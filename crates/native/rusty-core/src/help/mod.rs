@@ -83,15 +83,15 @@ pub(crate) fn asked(args: &[OsString]) -> Option<Result<String, String>> {
             return Some(Ok(format!("{USAGE}\n")));
         };
         let others: Vec<_> = others.collect();
+        let about_all = |problem| format!("{problem}\nSee `rusty-core --help`.");
         return Some(match (name.to_str(), &others[..]) {
             (Some("call"), []) => call::help(None),
-            (Some("call"), [call]) => call::help(Some(&call.to_string_lossy())),
-            (_, []) => find(name).map(Command::help).ok_or_else(|| {
-                let names = COMMANDS.iter().map(|command| command.name);
-                let names = names.chain(["call"]).collect::<Vec<_>>().join(", ");
-                format!("there is no command `{}`, only {names}", name.display())
-            }),
-            _ => Err("help is about one command at a time".to_owned()),
+            (Some("call"), [call]) => call::help(Some(&call.to_string_lossy()))
+                .map_err(|problem| format!("{problem}\nSee `rusty-core call --help`.")),
+            (_, []) => find(name)
+                .map(Command::help)
+                .ok_or_else(|| about_all(unknown(name))),
+            _ => Err(about_all("help is about one command at a time".to_owned())),
         });
     }
     // Before anything looks at the others, so that somebody who asks never starts a run.
@@ -102,10 +102,17 @@ pub(crate) fn asked(args: &[OsString]) -> Option<Result<String, String>> {
 /// What to write instead of these arguments: about their command if there is one, or else about all.
 pub(crate) fn usage(args: &[OsString]) -> String {
     let Some(command) = args.first().and_then(find) else {
-        return USAGE.to_owned();
+        let problem = args.first().map(|name| unknown(name) + "\n");
+        return problem.unwrap_or_default() + USAGE;
     };
     let name = command.name;
     format!("{}\nSee `rusty-core {name} --help`.", command.usage())
+}
+
+fn unknown(name: &OsString) -> String {
+    let names = COMMANDS.iter().map(|command| command.name);
+    let names = names.chain(["call"]).collect::<Vec<_>>().join(", ");
+    format!("there is no command `{}`, only {names}", name.display())
 }
 
 fn find(name: &OsString) -> Option<&'static Command> {

@@ -150,6 +150,10 @@ pub(crate) fn call(args: &[OsString]) -> Result<(), End> {
     let words = args.iter().map(|arg| arg.to_str().map(str::to_owned));
     let words: Option<Vec<_>> = words.collect();
     let words = words.ok_or_else(|| End::Usage("the arguments are not UTF-8".to_owned()))?;
+    if asks_for_help(&words) {
+        let help = help(named(&words)).map_err(End::Usage)?;
+        return Ok(print(format_args!("{help}"))?);
+    }
     let mut entered = Entered::parse(words, Some(&mut options)).map_err(End::Usage)?;
     // As at the prompt.
     if entered.words.first().is_some_and(|word| word == "help") {
@@ -227,7 +231,6 @@ impl Entered {
                 }
                 ("--json", Some(options)) => options.is_json = true,
                 ("--to", _) => once(&word, &mut entered.to, value()?)?,
-                ("--help" | "-h", _) => entered.is_help = true,
                 (option, _) if option.starts_with("--") => {
                     return Err(format!("there is no option `{option}` here"));
                 }
@@ -272,6 +275,44 @@ impl Entered {
         }
         Ok((call, fields))
     }
+}
+
+/// Whether somebody wants help. Then nothing else counts, or a word such as `--to` before it could
+/// make the call all the same.
+fn asks_for_help(words: &[String]) -> bool {
+    words.iter().any(|word| is_help(word))
+}
+
+fn is_help(word: &str) -> bool {
+    word == "--help" || word == "-h"
+}
+
+/// The call in these words, as far as they make sense.
+fn named(words: &[String]) -> Option<&str> {
+    let mut words = words.iter().map(|word| &**word).peekable();
+    while let Some(word) = words.next() {
+        match word {
+            "--core" | "--token" | "--certificates" | "--to" => {
+                words.next_if(|value| !is_help(value));
+            }
+            "help" => {}
+            _ if word.starts_with('-') => {}
+            _ => return Some(word),
+        }
+    }
+    None
+}
+
+/// Where the help is for what these arguments try.
+pub(crate) fn place_of_help(args: &[OsString]) -> String {
+    let words = args.iter().map(|arg| arg.to_string_lossy().into_owned());
+    let words: Vec<_> = words.collect();
+    let calls = calls();
+    let call = named(&words).and_then(|name| find(&calls, name).ok());
+    call.map_or_else(
+        || "rusty-core call --help".to_owned(),
+        |call| format!("rusty-core call {} --help", shown(call)),
+    )
 }
 
 /// What to do about a failure that somebody can only solve with the options.
@@ -517,7 +558,17 @@ impl Session {
                 line => Ok(line.map_err(|error| format!("cannot read standard input: {error}"))?),
             };
             let words = line.and_then(|line| split(&line));
-            let entered = words.and_then(|words| Entered::parse(words, None));
+            let entered = words.and_then(|words| {
+                if asks_for_help(&words) {
+                    let words = named(&words).map(str::to_owned).into_iter().collect();
+                    return Ok(Entered {
+                        words,
+                        is_help: true,
+                        to: None,
+                    });
+                }
+                Entered::parse(words, None)
+            });
             let done = match entered {
                 Ok(entered) => match entered.words.first().map(|word| &**word) {
                     None if !entered.is_help => Ok(()),

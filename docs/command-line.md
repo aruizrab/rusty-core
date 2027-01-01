@@ -138,6 +138,8 @@ Output:
                    kind `fault` is something that a fault struck,
                    phones.parquet, a pcapng file for each interface in `capture`
                    of the scenario, metrics.txt, scenario.yaml, host.json,
+                   start.json if it began later than the run, snapshot.json if
+                   it ended before the run or somebody changed that,
                    manifest.json with the checksums, and validation.json, whose
                    `valid` says whether the recording is valid. One that a limit
                    ended is not
@@ -293,7 +295,7 @@ Output:
   standard error   What is wrong, and notes
   <directory>      events.parquet with all that happened, a pcapng file for each
                    interface in `capture`, metrics.txt, configuration.yaml,
-                   manifest.json and validation.json
+                   host.json, manifest.json and validation.json
 
 A configuration:
   format: 1
@@ -327,8 +329,9 @@ Example:
 
 Exit codes:
   0  It ran until it was interrupted
-  1  Something was in the way, such as an address that is taken. Trying again
-     can help
+  1  Something was in the way, such as an address that is taken, and trying
+     again can help. Or a second signal ended it at once, and the recording is
+     not complete
   2  The command or a file is wrong, or the new directory exists already
 
 More:
@@ -394,6 +397,8 @@ Output:
                    kind `fault` is something that a fault struck,
                    phones.parquet, a pcapng file for each interface in `capture`
                    of the scenario, metrics.txt, scenario.yaml, host.json,
+                   start.json if it began later than the run, snapshot.json if
+                   it ended before the run or somebody changed that,
                    manifest.json with the checksums, and validation.json, whose
                    `valid` says whether the recording is valid. One that a limit
                    ended is not
@@ -477,6 +482,8 @@ Output:
                    kind `fault` is something that a fault struck,
                    phones.parquet, a pcapng file for each interface in `capture`
                    of the scenario, metrics.txt, scenario.yaml, host.json,
+                   start.json if it began later than the run, snapshot.json if
+                   it ended before the run or somebody changed that,
                    manifest.json with the checksums, and validation.json, whose
                    `valid` says whether the recording is valid. One that a limit
                    ended is not
@@ -558,6 +565,8 @@ Output:
                    kind `fault` is something that a fault struck,
                    phones.parquet, a pcapng file for each interface in `capture`
                    of the scenario, metrics.txt, scenario.yaml, host.json,
+                   start.json if it began later than the run, snapshot.json if
+                   it ended before the run or somebody changed that,
                    manifest.json with the checksums, and validation.json, whose
                    `valid` says whether the recording is valid. One that a limit
                    ended is not
@@ -601,8 +610,7 @@ Output:
                    in <file>`, and where recordings go
   standard error   What is wrong, and notes
   recordings       A directory for each recording, `recording-1` and so on, with
-                   the same files as with `sim`, and snapshot.json if somebody
-                   changed the run
+                   the same files as with `sim`
 
 A configuration:
   format: 1

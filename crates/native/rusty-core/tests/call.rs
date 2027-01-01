@@ -393,10 +393,12 @@ fn mistakes_are_explained() {
     ] {
         let error = core.fail(args, 2);
         assert!(error.starts_with(expected), "{error}");
-        assert!(
-            error.ends_with("See `rusty-core call --help`.\n"),
-            "{error}"
-        );
+        let known = args
+            .iter()
+            .find(|it| ["hello", "step", "get-run", "create-run", "play"].contains(it));
+        let place = known.map_or_default(|call| format!("{call} "));
+        let end = format!("See `rusty-core call {place}--help`.\n");
+        assert!(error.ends_with(&end), "{error}");
     }
     for (args, expected) in [
         (
@@ -436,6 +438,28 @@ fn mistakes_are_explained() {
         refused.contains("`--token` has to name the file"),
         "{refused}"
     );
+}
+
+/// Wherever it is, also where a value belongs or next to a mistake. The prompt does the same.
+#[test]
+fn who_asks_for_help_makes_no_call() {
+    let core = Core::with_ping("call-asks");
+    let place = core.directory.join("--help");
+    let expected = "delete-run\n  Ends a run";
+    for args in [
+        &["delete-run", "run=run-1", "--to", "--help"][..],
+        &["delete-run", "run=run-1", "--bogus", "-h"],
+        &["--token", "-h", "delete-run", "run=run-1"],
+        &["--to", "x", "delete-run", "--help", "--to"],
+    ] {
+        let (status, printed, _) = core.enter(args, "");
+        assert_eq!(status, 0, "{args:?}");
+        assert!(printed.starts_with(expected), "{args:?}: {printed}");
+    }
+    let (_, _, told) = core.enter(&[], "delete-run run=run-1 --to --help\n");
+    assert!(told.starts_with(expected), "{told}");
+    assert!(!place.exists());
+    core.call(&["get-run", "run=run-1"]);
 }
 
 /// Everything in it comes from the definition, so it is the same for a call to come.

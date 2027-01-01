@@ -197,7 +197,9 @@ const RECORDING: Entry = (
     "<directory>",
     "events.parquet with all that happened, where each row of the kind `fault` is something that a fault struck, \
      phones.parquet, a pcapng file for each interface in `capture` of the scenario, metrics.txt, scenario.yaml, \
-     host.json, manifest.json with the checksums, and validation.json, whose `valid` says whether the recording is \
+     host.json, start.json if it began later than the run, snapshot.json if it ended before the run or somebody \
+     changed that, manifest.json with the checksums, and validation.json, whose `valid` says whether the \
+     recording is \
      valid. One that a limit ended is not",
 );
 
@@ -362,7 +364,7 @@ pub(super) const COMMANDS: &[Command] = &[
             (
                 "<directory>",
                 "events.parquet with all that happened, a pcapng file for each interface in `capture`, \
-                 metrics.txt, configuration.yaml, manifest.json and validation.json",
+                 metrics.txt, configuration.yaml, host.json, manifest.json and validation.json",
             ),
         ],
         files: &[("A configuration", CONFIGURATION), ("Keys", KEYS)],
@@ -370,7 +372,8 @@ pub(super) const COMMANDS: &[Command] = &[
             ("0", "It ran until it was interrupted"),
             (
                 "1",
-                "Something was in the way, such as an address that is taken. Trying again can help",
+                "Something was in the way, such as an address that is taken, and trying again can help. Or a \
+                 second signal ended it at once, and the recording is not complete",
             ),
             (
                 "2",
@@ -434,6 +437,7 @@ pub(super) const COMMANDS: &[Command] = &[
         takes: "[<option>...] <snapshot> [<directory>]",
         about: "Goes on from where a run was saved, like `restore`, but as a new run. `parent` in the manifest.json of \
                 \
+                \
                 its \
                 recording has the SHA-256 of the snapshot.",
         arguments: &[
@@ -476,8 +480,7 @@ pub(super) const COMMANDS: &[Command] = &[
             PROBLEMS,
             (
                 "recordings",
-                "A directory for each recording, `recording-1` and so on, with the same files as with `sim`, and \
-                 snapshot.json if somebody changed the run",
+                "A directory for each recording, `recording-1` and so on, with the same files as with `sim`",
             ),
         ],
         files: &[("A configuration", SERVER)],

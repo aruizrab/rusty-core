@@ -73,7 +73,7 @@ fn main() -> ExitCode {
     let words: Vec<_> = args.iter().map(|arg| arg.to_str()).collect();
     // Or a run would go on without the limit that somebody meant, in a directory with its name.
     let is_option = |word: &&str| word.starts_with("--");
-    if has_limits
+    if (has_limits || matches!(words.first(), Some(Some("run" | "serve" | "validate"))))
         && !matches!(words[0], Some("sim" | "batch"))
         && let Some(option) = words.iter().flatten().copied().find(is_option)
     {
@@ -121,7 +121,8 @@ fn main() -> ExitCode {
             Ok(()) => Ok(()),
             Err(End::Failed(message)) => Err(message.into()),
             Err(End::Usage(message)) => {
-                say(format_args!("{message}\nSee `rusty-core call --help`."));
+                let place = call::place_of_help(&args[1..]);
+                say(format_args!("{message}\nSee `{place}`."));
                 return ExitCode::from(2);
             }
         },
@@ -147,8 +148,7 @@ fn main() -> ExitCode {
 
 /// Prints the help that somebody asked for, or why there is none.
 fn tell(help: Result<String, String>) -> ExitCode {
-    let help =
-        help.map_err(|problem| Failure::wrong(format!("{problem}\nSee `rusty-core --help`.")));
+    let help = help.map_err(Failure::wrong);
     let printed = help.and_then(|help| Ok(print(format_args!("{help}"))?));
     let Err(failure) = printed else {
         return ExitCode::SUCCESS;

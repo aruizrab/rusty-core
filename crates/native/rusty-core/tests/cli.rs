@@ -103,6 +103,13 @@ fn explains_itself_when_misused() {
             assert!(usage.ends_with(&end), "{usage}");
             continue;
         }
+        let usage = if args.is_empty() {
+            &*usage
+        } else {
+            let (problem, usage) = usage.split_once('\n').unwrap();
+            assert!(problem.starts_with("there is no command `fly`, only sim, "));
+            usage
+        };
         assert!(usage.starts_with("Usage:\n"), "{usage}");
         let mut commands = usage.lines().skip(1);
         assert!(commands.all(|line| line.starts_with("  ")), "{usage}");
@@ -2212,20 +2219,44 @@ fn who_asks_for_help_starts_nothing() {
 
 #[test]
 fn there_is_help_only_for_what_there_is() {
-    for (args, expected) in [
+    for (args, expected, place) in [
         (
             &["help", "fly"][..],
             "there is no command `fly`, only sim, ",
+            "rusty-core",
         ),
-        (&["help", "sim", "play"], "help is about one command"),
-        (&["help", "call", "fly"], "there is no call `fly`, only "),
+        (
+            &["help", "sim", "play"],
+            "help is about one command",
+            "rusty-core",
+        ),
+        (
+            &["help", "call", "fly"],
+            "there is no call `fly`, only ",
+            "rusty-core call",
+        ),
     ] {
         let output = run(args);
         assert_eq!(output.status.code(), Some(2), "{args:?}");
         assert!(output.stdout.is_empty(), "{args:?}");
         let error = String::from_utf8(output.stderr).unwrap();
         assert!(error.starts_with(expected), "{error}");
-        assert!(error.ends_with("See `rusty-core --help`.\n"), "{error}");
+        let end = format!("See `{place} --help`.\n");
+        assert!(error.ends_with(&end), "{error}");
+    }
+}
+
+/// Trying again cannot help, as it could with a file that is missing.
+#[test]
+fn no_command_takes_an_unknown_option_for_a_file() {
+    for command in [
+        "sim", "batch", "play", "restore", "fork", "serve", "validate",
+    ] {
+        let output = run(&[command, "--fast"]);
+        assert_eq!(output.status.code(), Some(2), "{command}");
+        let error = String::from_utf8(output.stderr).unwrap();
+        let expected = format!("{command} has no option --fast\n");
+        assert!(error.starts_with(&expected), "{error}");
     }
 }
 
