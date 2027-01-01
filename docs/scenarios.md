@@ -487,6 +487,8 @@ Without such a step, they may do the same as without a PCF.
 - The core changes an open one with its phone, its gNB and the UPF. In the events of a run, this is `PolicyChanged` or
   `PolicyReverted` of the PCF, `SessionChanged` of the phone and `DataSessionChanged` of the SMF.
 - The core does not call a phone without a connection for this. The data session changes when the phone uses it again.
+- During a handover through the AMF, the data session changes once that is over, or after 16 seconds if the AMF refused
+  it at once. A new `phone_rate` stops the handover instead, and the gNB begins another one.
 - If a fault loses what the PCF tells the SMF, the PCF repeats it after 2 seconds, and then after pauses twice as long.
   After more than eight minutes without an answer it gives up and reports `ChangeUnanswered`. Then the data session
   keeps what it has until the next change.
@@ -1510,7 +1512,7 @@ The key `handover` says what "clearly better" means, for example
 If the phone cannot go there, for example because the other gNB does not answer, it stays. Its gNB asks the
 same gNB again after 1 second at the earliest, and after each further failure waits twice as long, up to a
 minute. So a phone can stay for up to a minute after the other gNB works again. The wait ends early if a data
-session of the phone is opened or closed, or its rate limit changes.
+session of the phone is opened or closed, or its `phone_rate` changes.
 
 The new gNB takes the phone only if it proves that it has the right key. Both make that key on their own (TS 33.501
 §6.9.2), so a wrong one from the core makes the handover fail, and the phone connects again.

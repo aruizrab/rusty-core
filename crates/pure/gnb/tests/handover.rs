@@ -409,9 +409,15 @@ fn a_phone_that_cannot_go_is_asked_for_less_and_less_often() {
     }
     now += 60;
     bench.run_until(after(now));
-    // With another session, it may work.
+    // With another session, it may work, but not with a changed one.
     assert_eq!(bench.phone(PHONE, BETTER).len(), 2);
     bench.amf(refusal.clone());
+    let changed = Event::SessionModified {
+        phone: PHONE,
+        session: session(5),
+    };
+    assert_eq!(bench.amf(faster(5))[0], Did::Reported(changed));
+    assert_eq!(bench.phone(PHONE, BETTER), []);
     bench.amf(set_up(vec![good(6)]));
     assert_eq!(bench.phone(PHONE, BETTER).len(), 2);
     bench.amf(refusal);
@@ -502,16 +508,6 @@ fn a_change_of_the_sessions_stops_the_preparation() {
     bench.phone(PHONE, BETTER);
     assert_eq!(bench.amf(release(&[5]))[..2], [cancel(cause), stays(cause)]);
     assert_eq!(bench.run_until(after(60)), []);
-
-    // A change of a session does the same.
-    let mut bench = with_session();
-    bench.phone(PHONE, BETTER);
-    let did = bench.amf(faster(5));
-    assert_eq!(did[..2], [cancel(cause), stays(cause)]);
-    assert!(matches!(
-        did[2..],
-        [Did::Reported(Event::SessionModified { .. }), Did::ToAmf(_)]
-    ));
 }
 
 /// The UPF lost the session. A phone that has not left yet stays, and one that has left has the
@@ -553,11 +549,25 @@ fn faster(number: u8) -> PduSessionResourceModifyRequest {
     }
 }
 
-/// The core has to change it at the other gNB (TS 38.413 §8.2.3.2, on interactions).
+/// The core has to change it at the other gNB (TS 38.413 §8.2.3.2, on interactions), also if the
+/// phone only gets ready to go (§8.4.1.2, option 2).
 #[test]
 fn a_session_does_not_change_while_its_phone_moves() {
-    let mut bench = sent_away();
-    let did = bench.amf(faster(5));
+    assert_not_changed(&sent_away().amf(faster(5)));
+
+    let mut bench = with_session();
+    bench.phone(PHONE, BETTER);
+    assert_not_changed(&bench.amf(faster(5)));
+    // The handover goes on.
+    let did = bench.amf(command(target_container(9)));
+    let away = Event::PhoneSentAway {
+        phone: PHONE,
+        to: OTHER_GNB,
+    };
+    assert!(did.contains(&Did::Reported(away)), "{did:?}");
+}
+
+fn assert_not_changed(did: &[Did]) {
     let cause = failed(CauseRadioNetwork::NgIntraSystemHandoverTriggered);
     let [
         Did::Reported(Event::SessionNotModified {
@@ -566,7 +576,7 @@ fn a_session_does_not_change_while_its_phone_moves() {
             cause: reported,
         }),
         Did::ToAmf(Ngap::PduSessionResourceModifyResponse(response)),
-    ] = &did[..]
+    ] = did
     else {
         panic!("unexpected {did:?}");
     };
