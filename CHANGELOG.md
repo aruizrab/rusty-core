@@ -8,6 +8,31 @@ says how a new section is made.
 
 ## [Unreleased]
 
+A full cell sends [what is more important first](docs/scenarios.md#who-goes-first-in-a-full-cell), such as calls before downloads, and
+guarantees [no more than it carries](docs/scenarios.md#who-gets-in-when-a-cell-is-full). A single UPF can have
+[limits of its own](docs/scenarios.md#limits-of-the-network), for example a short delay for one near the gNBs. New
+[measurements](docs/datasets.md#measurements) say how long packets were under way between the UPF and the phones.
+
+**If you used 0.8.0:**
+
+- **Scenario files** stay in `format: 2`. The same file can give another result than before, without a message, if it has one of these:
+  - **Flows with a guaranteed rate** in a cell with a limit for `downlink` or `uplink`. They go first, up to that rate, and nothing switches
+    that off. If a cell has no room for the guaranteed rates of all flows, it refuses some of these flows or ends them, also if they send little.
+    Their streams then share the ordinary flow. Before, it let in all of them, but did not prefer them. Look for `FlowRefused`, `FlowEnded` and `RateNotKept` of
+    the gNB in the events.
+  - **Another `five_qi`** in a flow or a step `change_policy`, if packets have to wait in a cell. It says now what goes first. Before, it changed nothing
+    there. To keep the old order for a flow without a guaranteed rate, or for such a step, write `serving_priority: 90` next to it, which is what the usual 5QI 9 has.
+  - **Steps that wait for `kind: limit` without a `name`** in a cell with a limit of `phones`. They also count the new rows `Refused`, one
+    for each phone that the cell turns away, so with `nth` they can begin too early. Say which row you mean: with `limit: phones` and one
+    cell as `node`, `Full` and `Free` take turns, so `nth: 2` becomes `name: Free`, and `nth: 3` becomes `name: Full, nth: 2`.
+- **`validate` refuses** a step now that waits for the limit of a link between a UPF and a gNB or server that it does not reach. It never began.
+- **Events:** the columns stay the same, but runs with traffic have more rows of the kind `measured`, and runs with a limit of phones
+  the rows `Refused`, also with the same seed. Messages of the core about flows with a guaranteed rate say more in `data`.
+  All other rows are the same in the examples of 0.8.0.
+- **Snapshots** that 0.8.0 saved cannot be restored.
+
+Everything that is new or different:
+
 ## [0.8.0] - 2027-01-01
 
 Some streams of a phone can have [flows of their own](docs/scenarios.md#flows-of-their-own) in its data session, also with a guaranteed
@@ -41,7 +66,7 @@ Everything that is new or different:
 - A step that waits for `Full` or `Free` of the number of phones in a cell needs `kind: limit` now, because that is what the
   event tables call these rows. `validate` refuses `kind: reported` for them, and says so. Add `limit: phones`, or the
   step also counts the traffic of the cell.
-- So does a step that waits for `Dropped` because packets were above a rate or the data of a contract was used up. Add
+- A step that waits for `Dropped` because packets were above a rate or the data of a contract was used up needs `kind: limit` too. Add
   `limit: session_rate`, `phone_rate` or `included_data`, or the step also counts packets that found no room in a queue. `validate`
   says so if the step names a gNB or phones as `node`. At a UPF, or without a `node`, it cannot, because a UPF drops packets for other
   reasons too: such a step with `kind: reported` does not begin any more for these. Neither does one without a `name`, for any row of a limit.
