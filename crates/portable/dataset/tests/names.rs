@@ -135,7 +135,7 @@ fn steps_wait_for_what_the_tables_show() {
              limits: {links: {n9: {rate: 500kbps, queue: 2kB}}, \
              functions: {far: {user_plane: {packets: 20, queue: 2kB}}}}\n\ngnbs:",
             )
-            .replace("\nstop:\n  at: 40s", "\nstop:\n  at: 5s"),
+            .replace("\nstop:\n  at: 40s", "\nstop:\n  at: 21s"),
         include_str!("../../../../scenarios/faults.yaml"),
         include_str!("../../../../scenarios/misbehaving-phones.yaml"),
         include_str!("../../../../scenarios/moving-phones.yaml"),
