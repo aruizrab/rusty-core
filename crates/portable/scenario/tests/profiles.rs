@@ -394,7 +394,7 @@ fn a_key_in_the_wrong_place_has_one_problem() {
         "count: 9, profile: [plain], real_packets: \"50%\"",
         &[(
             "\"50%\"",
-            "`real_packets` needs a profile with the key `traffic` in this group",
+            "`real_packets` needs a profile in this group that has `traffic`, also in one of its `behaviors`",
         )],
     );
 }

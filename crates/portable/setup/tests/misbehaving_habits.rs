@@ -22,6 +22,7 @@ enum Seen {
     Registered,
     Opened,
     Sent,
+    WillOpenAgain,
 }
 
 /// What each phone did from when on.
@@ -41,6 +42,7 @@ impl Observer<AnyNode> for Log {
             ue::Event::Registered { .. } => Seen::Registered,
             ue::Event::SessionOpened { .. } => Seen::Opened,
             ue::Event::BurstSent { .. } => Seen::Sent,
+            ue::Event::WillOpenAgain { .. } => Seen::WillOpenAgain,
             _ => return,
         };
         let all = self.seen.entry(event.node).or_default();
@@ -110,7 +112,10 @@ stop: {{at: 21min}}
                         let begins = (event.0, Seen::Behaves("attack".to_owned()));
                         assert_eq!(before, Some(&begins), "{way}");
                     }
-                    Seen::Sent => assert!(!is_attacking, "{way} {event:?}"),
+                    // It asks for its session as soon as the attack is over, so it has no other plan.
+                    Seen::Sent | Seen::WillOpenAgain => {
+                        assert!(!is_attacking, "{way} {event:?}");
+                    }
                     Seen::Registered | Seen::Opened => {}
                 }
                 before = Some(event);
