@@ -5,10 +5,12 @@
 //! `stands_for` is an example: nobody sends the other packets, but whoever gets the
 //! message treats it as if it were all of them.
 
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use core::net::Ipv4Addr;
+use core::time::Duration;
 
-use rusty_core_node::HideKeys;
+use rusty_core_node::{HideKeys, NodeId, Time};
+use rusty_core_types::PduSessionId;
 use serde::{Deserialize, Serialize};
 
 use crate::pfcp::Dscp;
@@ -23,6 +25,9 @@ pub struct TunnelDatagram {
     pub marking: Option<Dscp>,
     /// If it is an example, the user packets that it stands for.
     pub stands_for: Option<Example>,
+    /// Where and when its user packet began its way, if a simulation notes that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub departure: Option<Box<Departure>>,
 }
 
 impl TunnelDatagram {
@@ -33,6 +38,7 @@ impl TunnelDatagram {
             octets,
             marking: None,
             stands_for: None,
+            departure: None,
         }
     }
 }
@@ -45,6 +51,9 @@ pub struct IpPacket {
     pub octets: Vec<u8>,
     /// If it is an example, the packets that it stands for.
     pub stands_for: Option<Example>,
+    /// Where and when it began its way, if a simulation notes that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub departure: Option<Box<Departure>>,
 }
 
 impl IpPacket {
@@ -80,11 +89,11 @@ pub struct Example {
     /// How many packets of the same burst went before in messages of their own, because something on the
     /// way sends large bursts in parts. So who answers the first packet of a burst answers once.
     #[serde(default, skip_serializing_if = "is_zero")]
-    pub before: u64,
+    pub before: u32,
     /// Over how many nanoseconds until it arrives its packets came, because something on the way sends them
     /// one after the other. Zero if all came together.
     #[serde(default, skip_serializing_if = "is_zero")]
-    pub over_ns: u64,
+    pub over_ns: u32,
 }
 
 impl Example {
@@ -112,11 +121,70 @@ impl From<Amount> for Example {
     }
 }
 
+/// Where and when user packets began their way between a UPF and a phone. No real packet says that. A real UPF asks
+/// gNBs instead (TS 23.501 §5.33.3.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Departure {
+    /// The phone or UPF that sent them.
+    pub from: NodeId,
+    /// The data session, if a phone did.
+    pub session: Option<PduSessionId>,
+    /// When the last of them left.
+    time: Time,
+    /// How much earlier the one before it left, in nanoseconds, and so on.
+    gap_ns: u64,
+    /// How many packets of the burst had left then, with the last one.
+    end: u64,
+}
+
+impl Departure {
+    /// Something that stands for these packets, or for one, leaves now.
+    #[must_use]
+    pub fn new(
+        from: NodeId,
+        session: Option<PduSessionId>,
+        now: Time,
+        stands_for: Option<Example>,
+    ) -> Self {
+        let all = stands_for.unwrap_or_else(one_packet);
+        Self {
+            from,
+            session,
+            time: now,
+            gap_ns: u64::from(all.over_ns) / all.amount.packets.max(1),
+            end: u64::from(all.before).saturating_add(all.amount.packets),
+        }
+    }
+
+    /// How many packets arrive now if a message stands for these, or for one, and how long they were under way on
+    /// average. It can be a part of what left.
+    #[must_use]
+    pub fn on_the_way(&self, now: Time, stands_for: Option<Example>) -> (u64, Duration) {
+        let part = stands_for.unwrap_or_else(one_packet);
+        let packets = part.amount.packets.max(1);
+        let after = (self.end).saturating_sub(u64::from(part.before).saturating_add(packets));
+        // They came and went evenly, so the one in the middle is the mean. Times of two are exact.
+        let left_before =
+            u128::from(self.gap_ns) * (2 * u128::from(after) + u128::from(packets - 1));
+        let came_before = u128::from(part.over_ns) * u128::from(packets - 1) / u128::from(packets);
+        let twice = (2 * now.since(self.time).as_nanos() + left_before).saturating_sub(came_before);
+        let mean = u64::try_from(twice / 2).unwrap_or(u64::MAX);
+        (part.amount.packets, Duration::from_nanos(mean))
+    }
+}
+
+fn one_packet() -> Example {
+    Example::from(Amount {
+        packets: 1,
+        octets: 0,
+    })
+}
+
 #[expect(
     clippy::trivially_copy_pass_by_ref,
     reason = "serde passes a reference"
 )]
-const fn is_zero(number: &u64) -> bool {
+const fn is_zero(number: &u32) -> bool {
     *number == 0
 }
 
@@ -329,5 +397,38 @@ mod tests {
             octets: 10,
         };
         assert_eq!(most.plus(most), sum);
+    }
+
+    #[test]
+    fn a_departure_knows_how_long_each_part_was_under_way() {
+        const MILLISECOND: u32 = 1_000_000;
+        let at = |millis: u64| Time::from_nanos(millis * u64::from(MILLISECOND));
+        let some = |packets, before, over| {
+            let octets = packets * 100;
+            Some(Example {
+                amount: Amount { packets, octets },
+                before,
+                over_ns: over * MILLISECOND,
+            })
+        };
+        let left = |stands_for| Departure::new(NodeId::new(7, 0), None, at(10), stands_for);
+        let way = |departure: Departure, now, stands_for| {
+            let (packets, mean) = departure.on_the_way(at(now), stands_for);
+            (packets, mean.as_secs_f64() * 1e3)
+        };
+        assert_eq!(way(left(None), 12, None), (1, 2.0));
+        // Ten at once, of which one arrives every millisecond.
+        let burst = left(some(10, 0, 0));
+        assert_eq!(way(burst, 15, some(5, 0, 5)), (5, 3.0));
+        assert_eq!(way(burst, 20, some(5, 5, 5)), (5, 8.0));
+        // Ten that left over 10 ms, and arrive like that.
+        let slow = left(some(10, 0, 10));
+        assert_eq!(way(slow, 12, some(10, 0, 10)), (10, 2.0));
+        // The first five had left at 5 ms.
+        assert_eq!(way(slow, 12, some(5, 0, 5)), (5, 7.0));
+        // They wait for each other somewhere, and arrive together.
+        assert_eq!(way(slow, 12, some(10, 0, 0)), (10, 6.5));
+        // A part of what was a part before.
+        assert_eq!(way(left(some(10, 40, 0)), 12, some(5, 45, 0)), (5, 2.0));
     }
 }

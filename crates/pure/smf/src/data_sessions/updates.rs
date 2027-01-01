@@ -90,6 +90,9 @@ impl Smf {
             (None, Some(FromGnb::NotModified(transfer))) => {
                 self.gnb_not_modified(context, update, &transfer, ctx);
             }
+            (None, Some(FromGnb::Notified(transfer))) => {
+                self.flows_let_go(context, update, &transfer, ctx);
+            }
             // What this says more than its kind changes nothing.
             (None, Some(FromGnb::Released(_))) => self.gnb_let_go(context, update, ctx),
             (None, Some(FromGnb::PathSwitch(transfer))) => {
@@ -219,6 +222,13 @@ impl Smf {
                 }
                 // TS 24.501 §7.3.1 a.
                 SmCause::PtiMismatch
+            }
+            // It answers a command that the SMF has given up since. All of them have the same transaction, none, so
+            // the phone answers them in order, and there is no mismatch (TS 24.501 §7.3.1 a).
+            sm::Body::ModificationComplete(_) | sm::Body::ModificationCommandReject(_)
+                if transaction.is_none() && self.awaits_outdated(id) =>
+            {
+                return self.phone_answered_outdated(id, update, ctx);
             }
             // TS 24.501 §7.3.1 a, also for one that comes too late.
             sm::Body::ModificationComplete(_) | sm::Body::ModificationCommandReject(_)

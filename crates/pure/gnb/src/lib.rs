@@ -106,6 +106,7 @@ mod admission;
 mod connections;
 mod context;
 mod forwarding;
+mod guarantees;
 mod guests;
 mod handover;
 mod message;
@@ -133,12 +134,13 @@ pub use message::{
 pub use sessions::{DataSession, MoreFlows};
 
 use alloc::vec::Vec;
-use core::{net::Ipv4Addr, time::Duration};
+use core::{net::Ipv4Addr, num::NonZeroU64, time::Duration};
 
 use rusty_core_codec::{
     ngap::{
         self, CellIdentity, EncodeError, GlobalGnbId, HandoverTarget, InitialUeMessage, NasPdu,
-        NgSetupRequest, NodeName, PagingDrx, TunnelAddress, UplinkNasTransport, UserLocation,
+        NgSetupRequest, NodeName, PagingDrx, QosFlow, RanUeNgapId, TunnelAddress,
+        UplinkNasTransport, UserLocation,
     },
     session::{Ambr, Protected},
     traffic::Amount,
@@ -146,7 +148,7 @@ use rusty_core_codec::{
 };
 use rusty_core_node::{Input, Node, NodeId, TimerId};
 use rusty_core_types::{
-    GnbId, PduSessionId, Plmn, Snssai, Tac, Tai, Teid,
+    GnbId, PduSessionId, Plmn, Qfi, Snssai, Tac, Tai, Teid,
     collections::{BTreeMap, BTreeSet},
 };
 use serde::{Deserialize, Serialize};
@@ -219,6 +221,9 @@ pub struct Config {
     /// The most phones that can be connected. Emergency calls, priority users and phones that the network
     /// calls get in anyway. If absent, there is no limit.
     pub most_phones: Option<u32>,
+    /// What its cell carries, for flows with a guaranteed rate.
+    #[serde(default)]
+    pub capacity: Capacity,
     /// How it can protect the packets of phones on the radio.
     pub protects: Protected,
     /// Whether it drops what is more than the data sessions of a phone may use together. A real one
@@ -226,6 +231,18 @@ pub struct Config {
     pub enforces_rates: bool,
     /// The gNBs to which it can send phones.
     pub neighbors: BTreeMap<NodeId, Neighbor>,
+}
+
+/// How many bits a cell carries each second to and from phones that hear it as well as possible. What is
+/// absent has no limit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Capacity {
+    /// To the phones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downlink: Option<NonZeroU64>,
+    /// From them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uplink: Option<NonZeroU64>,
 }
 
 /// A cell, as far as the keys of its phones depend on it.
@@ -363,6 +380,8 @@ pub struct Gnb {
     connections: Connections,
     /// Whether it turned a phone away because it had too many, and still has.
     is_full: bool,
+    /// The flows whose guaranteed rate the gNB cannot keep now, and whether that is said. They are sorted.
+    not_kept: Vec<(guarantees::Place, bool)>,
     sessions: DataSessions,
     listeners: Listeners,
     handovers: Handovers,
@@ -411,6 +430,7 @@ impl Gnb {
             setup_timer: None,
             connections: Connections::default(),
             is_full: false,
+            not_kept: Vec::new(),
             sessions: DataSessions::default(),
             listeners: Listeners::default(),
             handovers: Handovers::default(),
@@ -466,6 +486,20 @@ impl Gnb {
         let connection = self.connections.of_phone(phone);
         let sessions = connection.map(|connection| self.sessions.of(connection.ran_id));
         sessions.into_iter().flatten()
+    }
+
+    /// How the gNB has to treat a flow of a phone, also as its second gNB.
+    #[must_use]
+    pub fn flow(&self, phone: NodeId, session: PduSessionId, flow: Qfi) -> Option<&QosFlow> {
+        let session = self.sessions.get(self.id_of(phone)?, session)?;
+        session.flows.iter().find(|known| known.id == flow)
+    }
+
+    /// The number of a phone, also as its second gNB.
+    fn id_of(&self, phone: NodeId) -> Option<RanUeNgapId> {
+        let connection = self.connections.of_phone(phone);
+        let id = connection.map(|connection| connection.ran_id);
+        id.or_else(|| self.guests.id_of(phone))
     }
 
     /// How many phones the gNB keeps a number for. Phones that are gone count until the AMF
@@ -679,6 +713,7 @@ impl Node for Gnb {
         self.rests.visitors.clone_from(&before.rests.visitors);
         // A limit can be set after the state for a restart was made.
         self.config.most_phones = before.config.most_phones;
+        self.config.capacity = before.config.capacity;
         self.config.enforces_rates |= before.config.enforces_rates;
         // It says so when it starts.
         self.is_full = before.is_full;
@@ -716,6 +751,7 @@ impl Node for Gnb {
             Input::Timer(Timer::Forwarding(tunnel)) => self.forwarding_expired(tunnel, ctx),
             Input::Timer(Timer::SecondGnb(number)) => self.second_expired(number, ctx),
             Input::Timer(Timer::Guest(id)) => self.guest_expired(id, ctx),
+            Input::Timer(Timer::GiveBack(id)) => self.ask_again(id),
             Input::Timer(Timer::GuestSessions(id)) => self.guest_sessions_expired(id, ctx),
             Input::Timer(Timer::Paths(id)) => self.core_expired(id, ctx),
             Input::Timer(Timer::XnSetup(gnb)) => self.xn_setup_expired(gnb, ctx),
@@ -750,6 +786,7 @@ impl Node for Gnb {
                 }
             },
         }
+        self.check_guarantees(ctx);
         self.check_room(ctx);
     }
 }

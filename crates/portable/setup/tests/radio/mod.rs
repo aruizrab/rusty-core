@@ -50,6 +50,7 @@ pub(crate) fn radio(
         upfs: BTreeMap::from([(configuration.n3_address, UPF)]),
         inactivity_timer: None,
         most_phones: None,
+        capacity: gnb::Capacity::default(),
         neighbors: rusty_core_types::collections::BTreeMap::new(),
     });
     radio

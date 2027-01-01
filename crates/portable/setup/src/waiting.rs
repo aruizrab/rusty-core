@@ -575,7 +575,7 @@ impl<'a> Seen<'a> {
                     Event::Limit(event) => {
                         (SeenKind::Limit, event.peer(), event.limit().in_words())
                     }
-                    Event::Gnb(gnb::Event::Full | gnb::Event::Free) => {
+                    Event::Gnb(gnb::Event::Full | gnb::Event::Refused | gnb::Event::Free) => {
                         (SeenKind::Limit, None, Some(EventLimit::Phones))
                     }
                     // Only a gNB says whose packets they are.

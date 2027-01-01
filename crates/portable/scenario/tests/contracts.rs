@@ -7,6 +7,7 @@
 
 use std::time::Duration;
 
+use rusty_core_codec::session::{ArpPriority, PriorityLevel};
 use rusty_core_scenario::{
     Action, FirstRenewal, Growth, Name, OpenScenario, Problem, Scenario, Then, What,
 };
@@ -756,10 +757,10 @@ fn a_step_with_flows_leaves_the_rest_alone() {
         with_flows(STREAMS, CALL, &step)
     };
     let message = "`flows` leaves the ordinary flow of data sessions as it is, so it needs a step without \
-                   `session_rate` and `five_qi`";
+                   `session_rate`, `five_qi` and `serving_priority`";
     rejects(&step("slice: \"1\", five_qi: 7"), &[("{game", message)]);
     let message = "`phone_rate` is about all data sessions of a phone, so it needs a step without \
-                   `slice`, `session_rate`, `five_qi` and `flows`";
+                   `slice`, `session_rate`, `five_qi`, `serving_priority` and `flows`";
     rejects(
         &step("phone_rate: {uplink: 1Mbps}"),
         &[("{uplink", message)],
@@ -876,6 +877,138 @@ fn says_which_flow_nobody_gets() {
     points(&yaml, &hints, &[("{streams: [b]", message)]);
 }
 
+/// The lowest number goes first in a full cell, and there are 127 (TS 23.501 §5.7.3.3).
+#[test]
+fn contracts_flows_and_steps_say_what_goes_first() {
+    let priority = |level: Option<PriorityLevel>| level.map(PriorityLevel::get);
+    let game = GAME.replace("five_qi: 80", "five_qi: 80, serving_priority: 127");
+    assert_ne!(game, GAME);
+    let step = "t: {at: 1s, who: pcf, do: change_policy, slice: \"1\", serving_priority: 1}";
+    let yaml = with_flows(STREAMS, &game, step)
+        .replace("  basic: {", "  basic: {five_qi: 6, serving_priority: 30, ");
+    let (scenario, hints) = Scenario::parse_with_hints(&yaml).unwrap();
+    let contract = &scenario.contracts["basic"];
+    assert_eq!(contract.five_qi.unwrap().get(), 6);
+    assert_eq!(priority(contract.serving_priority), Some(30));
+    let caller = &scenario.contracts["caller"];
+    assert_eq!((caller.five_qi, caller.serving_priority), (None, None));
+    assert_eq!(priority(caller.flows["game"].serving_priority), Some(127));
+    let What::ChangePolicy(change) = &scenario.timeline["t"].what else {
+        panic!("another step");
+    };
+    assert_eq!((change.uplink, change.five_qi), (None, None));
+    assert_eq!(priority(change.serving_priority), Some(1));
+
+    // It says once that no cell can get full.
+    let is_useless = |hints: &[Problem]| {
+        let hints = hints
+            .iter()
+            .filter(|hint| hint.message.contains("no cell ever gets full"));
+        hints.count()
+    };
+    assert_eq!(is_useless(&hints), 1);
+    let limited = [
+        yaml.replacen("gnbs: {", "limits: {cell: {uplink: 1Mbps}}\ngnbs: {", 1),
+        yaml.replace(
+            step,
+            &format!("{step}, l: {{at: 1s, who: a, do: change_limits, downlink: 1Mbps}}"),
+        ),
+    ];
+    for yaml in limited {
+        let (_, hints) = Scenario::parse_with_hints(&yaml).unwrap_or_else(|it| panic!("{it:?}"));
+        assert_eq!(is_useless(&hints), 0, "{hints:?}");
+    }
+
+    for (key, message) in [
+        ("serving_priority: 0", "no priority 0, expected 1 to 127"),
+        (
+            "serving_priority: 128",
+            "no priority 128, expected 1 to 127",
+        ),
+        ("five_qi: 1", "no 5QI 1 without a guaranteed rate"),
+    ] {
+        let yaml =
+            with_flows(STREAMS, CALL, "").replace("  basic: {", &format!("  basic: {{{key}, "));
+        let problems = Scenario::parse(&yaml).unwrap_err();
+        assert!(problems[0].message.contains(message), "{problems:?}");
+    }
+}
+
+/// Nobody would get such a flow.
+#[test]
+fn a_hint_says_that_no_cell_carries_a_guaranteed_rate() {
+    let is_too_much = |limits: &str, step: &str| {
+        let yaml = with_flows(STREAMS, CALL, step);
+        let yaml = yaml.replacen("gnbs: {", &format!("{limits}gnbs: {{"), 1);
+        let (_, hints) = Scenario::parse_with_hints(&yaml).unwrap_or_else(|it| panic!("{it:?}"));
+        let mut hints = hints.iter();
+        hints.any(|hint| hint.message.contains("no cell ever carries that much"))
+    };
+    let (small, large) = (
+        "limits: {cell: {uplink: 10kbps}}\n",
+        "limits: {cell: {uplink: 1Gbps, downlink: 1Gbps}}\n",
+    );
+    assert!(!is_too_much("", ""));
+    assert!(is_too_much(small, ""));
+    assert!(!is_too_much(large, ""));
+    // For a while, it can.
+    let step = |what: &str| format!("t: {{at: 1s, who: a, do: change_limits, {what}}}");
+    assert!(!is_too_much(small, &step("uplink: 1Gbps")));
+    assert!(!is_too_much(small, &step("uplink: none")));
+    assert!(is_too_much(small, &step("uplink: 50%")));
+    assert!(is_too_much(small, &step("downlink: 1Gbps")));
+}
+
+/// The lowest number gets in first, and there are 15 (TS 23.501 §5.7.2.2).
+#[test]
+fn contracts_and_flows_say_who_gets_in_first() {
+    let priority = |level: Option<ArpPriority>| level.map(ArpPriority::get);
+    let call = CALL.replace("five_qi: 1", "five_qi: 1, admission_priority: 15");
+    assert_ne!(call, CALL);
+    let yaml =
+        with_flows(STREAMS, &call, "").replace("  basic: {", "  basic: {admission_priority: 1, ");
+    let (scenario, hints) = Scenario::parse_with_hints(&yaml).unwrap();
+    assert_eq!(
+        priority(scenario.contracts["basic"].admission_priority),
+        Some(1)
+    );
+    let caller = &scenario.contracts["caller"];
+    assert_eq!(caller.admission_priority, None);
+    assert_eq!(priority(caller.flows["call"].admission_priority), Some(15));
+
+    let useless = |hints: Vec<Problem>, why: &str| {
+        let hints = hints.into_iter().filter(|hint| hint.message.contains(why));
+        hints.count()
+    };
+    assert_eq!(useless(hints, "no cell ever gets full"), 1);
+    let limited = yaml.replacen("gnbs: {", "limits: {cell: {uplink: 1Mbps}}\ngnbs: {", 1);
+    let (_, hints) = Scenario::parse_with_hints(&limited).unwrap();
+    assert_eq!(useless(hints, "this changes nothing"), 0);
+    let game =
+        with_flows(STREAMS, GAME, "").replace("  basic: {", "  basic: {admission_priority: 1, ");
+    let (_, hints) = Scenario::parse_with_hints(&game).unwrap();
+    assert_eq!(useless(hints, "no flow has a guaranteed rate"), 1);
+
+    let game = GAME.replace("five_qi: 80", "five_qi: 80, admission_priority: 3");
+    let call = |priority: &str| {
+        CALL.replace(
+            "five_qi: 1",
+            &format!("five_qi: 1, admission_priority: {priority}"),
+        )
+    };
+    for (flows, message) in [
+        (call("0"), "no priority 0, expected 1 to 15"),
+        (call("16"), "no priority 16, expected 1 to 15"),
+        (
+            game,
+            "5QI 80 has no guaranteed rate, so it always gets in. Leave out `admission_priority`",
+        ),
+    ] {
+        let problems = Scenario::parse(&with_flows(STREAMS, &flows, "")).unwrap_err();
+        assert!(problems[0].message.contains(message), "{problems:?}");
+    }
+}
+
 /// A scenario in which the contract `basic` includes data.
 fn with_data(data: &str, groups: &str, timeline: &str) -> String {
     let basic = "basic: {session_rate: {uplink: 2Mbps, downlink: 10Mbps}";
@@ -904,6 +1037,8 @@ fn a_contract_includes_data() {
     let Then::SlowDown {
         session_rate,
         phone_rate,
+        five_qi: None,
+        serving_priority: None,
     } = slow.then
     else {
         panic!("{:?}", slow.then);
@@ -998,7 +1133,7 @@ fn wrong_data_is_reported() {
         (
             "included: 1MB, then: {slow_down: {}}",
             "{slow_down",
-            "`slow_down` needs `session_rate`, `phone_rate` or both",
+            "`slow_down` needs at least one of `session_rate`, `phone_rate`, `five_qi` and `serving_priority`",
         ),
         (
             "included: 1MB, then: {slow_down: {session_rate: {}}}",
@@ -1022,8 +1157,14 @@ fn unreadable_data_says_what_is_expected() {
     for (data, expected) in [
         ("included: 1MB", "missing field `then`"),
         ("then: stop", "missing field `included`"),
-        ("included: 1MB, then: halt", "`stop`, or rates such as"),
-        ("included: 1MB, then: 5", "`stop`, or rates such as"),
+        (
+            "included: 1MB, then: halt",
+            "`stop`, or what is different then, such as",
+        ),
+        (
+            "included: 1MB, then: 5",
+            "`stop`, or what is different then, such as",
+        ),
         ("included: 1MB, then: {pay: {}}", "unknown field `pay`"),
         ("included: 1MB, then: {stop: }", "unknown field `stop`"),
         ("included: 0B, then: stop", "invalid size \"0B\""),
@@ -1206,4 +1347,52 @@ fn what_does_not_slow_down_gets_a_hint() {
         hints("phone_rate: {uplink: 1Gbps}"),
         [hint("uplink", "phone_rate")]
     );
+}
+
+#[test]
+fn after_the_data_a_phone_can_be_less_important() {
+    let hints = |contract: &str, then: &str| {
+        let data = format!("included: 1MB, then: {{slow_down: {{{then}}}}}");
+        let yaml = with_data(&data, "", "").replace("  mixed: {contract", "  used: {contract");
+        let yaml = yaml.replace(
+            "data: {included: 1MB",
+            &format!("{contract}data: {{included: 1MB"),
+        );
+        let (_, hints) = Scenario::parse_with_hints(&yaml).unwrap();
+        let hints = hints.into_iter().map(|hint| hint.message);
+        let hints: Vec<_> = hints.collect();
+        let about_cells = hints
+            .iter()
+            .any(|hint| hint.contains("no cell ever gets full"));
+        assert_eq!(
+            about_cells,
+            format!("{contract}{then}").contains("serving_priority")
+        );
+        hints
+            .into_iter()
+            .find(|hint| hint.contains("no later than before"))
+    };
+    let hint = |before: u8, after: u8| {
+        Some(format!(
+            "with this in `slow_down`, its traffic goes no later than before in a full cell, because its \
+             `serving_priority` was {before} and is {after} then"
+        ))
+    };
+    for (contract, then, expected) in [
+        ("", "serving_priority: 100", None),
+        ("", "serving_priority: 90", hint(90, 90)),
+        ("", "serving_priority: 80", hint(90, 80)),
+        ("", "five_qi: 8", hint(90, 80)),
+        ("five_qi: 8, ", "five_qi: 9", None),
+        ("five_qi: 8, ", "serving_priority: 85", None),
+        // A priority of its own also counts for another 5QI.
+        ("serving_priority: 50, ", "five_qi: 9", hint(50, 50)),
+        (
+            "serving_priority: 50, ",
+            "five_qi: 9, serving_priority: 60",
+            None,
+        ),
+    ] {
+        assert_eq!(hints(contract, then), expected, "{contract}{then}");
+    }
 }

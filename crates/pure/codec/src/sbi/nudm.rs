@@ -19,7 +19,7 @@ use super::{
     Challenge, Operation, RecoveryTime, Request, Response, ResponseTo, Resynchronization,
     SupiOrSuci,
 };
-use crate::session::{Ambr, Arp, FiveQi, SessionType, SscMode};
+use crate::session::{Ambr, Arp, FiveQi, PriorityLevel, SessionType, SscMode};
 
 pub use super::slices::{InvalidSlices, SubscribedSlices};
 
@@ -474,6 +474,9 @@ pub struct DefaultQos {
     pub five_qi: FiveQi,
     /// Whether it goes first when there are not enough resources.
     pub arp: Arp,
+    /// `priorityLevel`: which flow is sent first, if it is not [what the 5QI says](FiveQi::priority_level).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<PriorityLevel>,
 }
 
 /// Why the UDM refuses, from TS 29.503 §6.1.7.3, §6.2.7.3 and §6.3.7.3, and TS 29.500

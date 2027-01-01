@@ -202,6 +202,11 @@ fn rejects_changes_that_make_no_sense() {
             "a function only has `at_once`, `time`, `queue` and, if it is a UPF, `user_plane`",
         ),
         (
+            "who: upf, delay: 1ms",
+            "1ms",
+            "a UPF itself has no `delay`, but its links have, such as `who: {interface: n3, from: upf}`",
+        ),
+        (
             "who: town, time: 1ms",
             "1ms",
             "a cell only has `downlink`, `uplink`, `delay`, `queue` and `phones`",

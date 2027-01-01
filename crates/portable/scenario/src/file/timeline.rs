@@ -1,5 +1,6 @@
 //! The section `timeline` as written.
 
+use std::fmt;
 use std::ptr;
 use std::time::Duration;
 
@@ -21,16 +22,16 @@ use super::spread::{StageFile, check_more_than_zero};
 use super::start::{SpanFile, WhenFile, Window, Windows};
 use super::traffic::{self, NewTrafficFile, TrafficFile};
 use super::user_plane::{Gnbs, chosen_server};
-use super::values::{FiveQiNumber, Rate, Size, TacText};
+use super::values::{FiveQiNumber, Rate, ServingPriority, Size, TacText};
 use super::who::{Filter, Known, Link, Members, Names, WhoFile};
 use super::{
     DEFAULT_SESSION, DnnText, File, NO_XN, Percent, Problems, SliceText, TIMELINE, Time, Word,
     place, present, without_default,
 };
 use crate::{
-    Action, FaultInterface, FlowChange, GroupTraffic, LimitChange, LinkLimits, MessageEffect,
-    MessageFault, Misbehavior, MisbehaviorKind, Name, OpenSession, PhoneRate, Ping, PolicyChange,
-    ProfileName, SessionType, Spread, Step, What, Who, Withdrawal,
+    Action, FaultInterface, FlowChange, GroupTraffic, LimitChange, Limited, LinkLimits,
+    MessageEffect, MessageFault, Misbehavior, MisbehaviorKind, Name, OpenSession, PhoneRate, Ping,
+    PolicyChange, ProfileName, SessionType, Spread, Step, What, Who, Withdrawal,
     events::Kind,
     faults::{DATA_NETWORK, EIR, FUNCTIONS, NSSF, PCF, UPF},
     spanned::Spanned,
@@ -262,6 +263,11 @@ pub(super) struct StepFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "FiveQiNumber", transform = without_default)]
     five_qi: Option<Spanned<FiveQiNumber>>,
+    /// When it is the turn of that traffic in a full cell after `change_policy`. The lowest number goes first. As
+    /// before if absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "ServingPriority", transform = without_default)]
+    serving_priority: Option<Spanned<ServingPriority>>,
     /// The most that each data session of the slice may use after `change_policy`.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "RatesFile", transform = without_default)]
@@ -394,7 +400,7 @@ pub(super) enum ActionWord {
     /// The NSSF says that a slice is not there.
     WithdrawSlice,
     /// The PCF lets the data sessions of a slice do more or less, or treats them in another way.
-    /// Needs `session_rate`, `five_qi` or both. Or it lets whole phones do more
+    /// Needs at least one of `session_rate`, `five_qi` and `serving_priority`. Or it lets whole phones do more
     /// or less, with `phone_rate`, or gives some streams flows of their own, with `flows`.
     ChangePolicy,
     /// A cell or link carries more or less, or a core function is slower or faster. Needs at least one of `downlink`,
@@ -563,7 +569,7 @@ impl StepFile {
         let of_links = "`drop`, `delay`, `change` and `duplicate`";
         let of_sessions = "`open_session`, `close_session`, `network_close_session` and `ping`";
         let slices = "`withdraw_slice` and `change_policy`";
-        for (key, found, allowed, only) in [
+        let keys = [
             ("for", place(self.lasts.as_ref()), word.can_end(), ENDING),
             ("gap", place(self.gap.as_ref()), many, of_many),
             ("over", place(self.over.as_ref()), many, of_many),
@@ -632,38 +638,36 @@ impl StepFile {
                 matches!(word, ActionWord::AddData | ActionWord::UseUpData),
                 "`add_data` and `use_up_data`",
             ),
-        ] {
+        ];
+        let of_policy = self.policy_keys();
+        let of_policy = of_policy.map(|(key, found, only)| (key, found, changes, only));
+        for (key, found, allowed, only) in keys.into_iter().chain(of_policy) {
             if let Some(at) = found
                 && !allowed
             {
                 problems.add(at, format!("`{key}` only belongs to {only}"));
             }
         }
-        self.check_policy_keys(problems);
         self.check_combinations(problems);
         self.check_amount(problems);
     }
 
-    /// Reports keys that only a changed policy has.
-    fn check_policy_keys(&self, problems: &mut Problems) {
-        if self.word() == ActionWord::ChangePolicy {
-            return;
-        }
+    /// The keys that only `change_policy` has, where they are, and what they belong to.
+    fn policy_keys(&self) -> [(&'static str, Option<Location>, &'static str); 5] {
         let policy = "`change_policy`";
-        for (key, found, only) in [
+        let of_priorities = "`change_policy`, to contracts and to `flows`";
+        let of_flows = "`change_policy` and to contracts";
+        [
             ("session_rate", place(self.session_rate.as_ref()), policy),
             ("five_qi", place(self.five_qi.as_ref()), policy),
-            ("phone_rate", place(self.phone_rate.as_ref()), policy),
             (
-                "flows",
-                place(self.flows.as_ref()),
-                "`change_policy` and to contracts",
+                "serving_priority",
+                place(self.serving_priority.as_ref()),
+                of_priorities,
             ),
-        ] {
-            if let Some(at) = found {
-                problems.add(at, format!("`{key}` only belongs to {only}"));
-            }
-        }
+            ("phone_rate", place(self.phone_rate.as_ref()), policy),
+            ("flows", place(self.flows.as_ref()), of_flows),
+        ]
     }
 
     /// Reports keys that only a changed limit has.
@@ -705,11 +709,13 @@ impl StepFile {
         }
         // Whoever wrote these has been told where they belong.
         let is_moved = self.uplink.is_some() || self.downlink.is_some();
-        let for_sessions = self.session_rate.is_some() || self.five_qi.is_some();
+        let for_sessions = self.session_rate.is_some()
+            || self.five_qi.is_some()
+            || self.serving_priority.is_some();
         if let Some(rate) = self.phone_rate.as_ref().filter(|_| changes) {
             if self.slice.is_some() || for_sessions || self.flows.is_some() {
                 let message = "`phone_rate` is about all data sessions of a phone, so it needs a \
-                               step without `slice`, `session_rate`, `five_qi` and `flows`";
+                               step without `slice`, `session_rate`, `five_qi`, `serving_priority` and `flows`";
                 problems.add(rate.referenced, message.to_owned());
             }
             return;
@@ -717,7 +723,7 @@ impl StepFile {
         if let Some(flows) = self.flows.as_ref().filter(|_| changes) {
             if for_sessions {
                 let message = "`flows` leaves the ordinary flow of data sessions as it is, so it needs a \
-                               step without `session_rate` and `five_qi`";
+                               step without `session_rate`, `five_qi` and `serving_priority`";
                 problems.add(flows.referenced, message.to_owned());
             }
             return;
@@ -731,7 +737,8 @@ impl StepFile {
             problems.add(at, message.to_owned());
         }
         if changes && !for_sessions && !is_moved {
-            let message = "this changes nothing, so add `session_rate`, `five_qi` or `flows`";
+            let message = "this changes nothing, so add `session_rate`, `five_qi`, `serving_priority` or \
+                           `flows`";
             problems.add(at, message.to_owned());
         }
     }
@@ -919,6 +926,11 @@ impl StepFile {
         })
     }
 
+    /// What it says about who goes first in a full cell.
+    pub(super) const fn serving_priority(&self) -> Option<&Spanned<ServingPriority>> {
+        self.serving_priority.as_ref()
+    }
+
     /// The slice that it is about.
     pub(super) fn slice(&self) -> Option<Snssai> {
         self.slice.as_ref().map(|slice| slice.value)
@@ -1043,6 +1055,7 @@ impl StepFile {
                         uplink,
                         downlink,
                         five_qi: self.five_qi.map(|number| number.value.0),
+                        serving_priority: self.serving_priority.map(|it| it.value.0),
                     })
                 }
             }
@@ -1516,6 +1529,8 @@ impl File {
         } = self.usual_limits();
         let is_function = |name: &Name| self.function(name).is_some();
         let none = LinkLimits::default();
+        // Many steps can be about the same links.
+        let mut user_plane = BTreeMap::new();
         let own: BTreeMap<_, _> = (self.gnbs.iter())
             .map(|(name, gnb)| (name, gnb.limits(&usual)))
             .gather();
@@ -1557,42 +1572,96 @@ impl File {
                     from,
                     to,
                 } => {
-                    let of_gnbs = match interface {
-                        FaultInterface::N2 | FaultInterface::N3 => [from, to],
-                        FaultInterface::Xn => [from, None],
-                        _ => {
-                            let usual = usual.links.get(&interface).unwrap_or(&none);
-                            limits.check_values(
-                                "this link",
-                                Usual::Link(usual),
-                                may_get_rate,
-                                problems,
-                            );
-                            [None; 2]
-                        }
-                    };
-                    let is_named = |name: &&Name| of_gnbs.contains(&Some(*name));
-                    let has_name = own.keys().any(&is_named);
-                    let has_gnb = matches!(
-                        interface,
-                        FaultInterface::N2 | FaultInterface::N3 | FaultInterface::Xn
-                    );
-                    for (name, own) in own.iter().filter(|_| has_gnb) {
-                        if has_name && !is_named(name) {
-                            continue;
-                        }
-                        let own = own.links.get(&interface).unwrap_or(&none);
+                    let ends = [from, to];
+                    let mut found = Problems::default();
+                    let mut check = |of: &dyn fmt::Display, usual: &LinkLimits| {
+                        limits.check_values(of, Usual::Link(usual), may_get_rate, &mut found);
                         // What is wrong for one is wrong for the step.
-                        let mut found = Problems::default();
-                        let of = format!("this link of {name}");
-                        limits.check_values(&of, Usual::Link(own), may_get_rate, &mut found);
-                        if !found.is_empty() {
-                            problems.append(found);
-                            break;
+                        found.is_empty()
+                    };
+                    match interface {
+                        FaultInterface::N2 | FaultInterface::Xn => {
+                            let senders = if interface == FaultInterface::Xn {
+                                &ends[..1]
+                            } else {
+                                &ends
+                            };
+                            for name in at_ends(own.keys().copied(), senders) {
+                                let own = own.get(name).and_then(|own| own.links.get(&interface));
+                                if !check(&format!("this link of {name}"), own.unwrap_or(&none)) {
+                                    break;
+                                }
+                            }
                         }
+                        FaultInterface::N3 | FaultInterface::N4 | FaultInterface::N6 => {
+                            // One that is wrong is enough.
+                            let links = (user_plane.entry((interface, ends)))
+                                .or_insert_with(|| self.user_plane_links(&usual, interface, &ends));
+                            let _ = links.iter().all(|(ends, usual)| check(ends, usual));
+                        }
+                        _ => {
+                            check(&"this link", usual.links.get(&interface).unwrap_or(&none));
+                        }
+                    }
+                    problems.append(found);
+                }
+            }
+        }
+    }
+
+    /// The links on this interface of UPFs that a step changes, with what they usually have, and between whom they are
+    /// if the file says which UPFs there are. There can be very many, so of those of which a step can say the same,
+    /// only one. If there is none between such nodes, as if each were connected to each.
+    fn user_plane_links<'a>(
+        &'a self,
+        usual: &Limited,
+        interface: FaultInterface,
+        ends: &[Option<&Name>],
+    ) -> Vec<(LinkEnds<'a>, LinkLimits)> {
+        let all: Vec<_> = self.upfs().into_iter().flatten().collect();
+        let changed = at_ends(all.iter().map(|(name, _)| *name), ends);
+        let changed: BTreeSet<_> = changed.into_iter().collect();
+        let of_upfs = all.into_iter().filter(|(name, _)| changed.contains(name));
+        let of_upfs = of_upfs.map(|(name, upf)| (Some(name), Some(&upf.value)));
+        let of_upfs = of_upfs.map(|(name, upf)| (name, Self::usual_link(usual, interface, upf)));
+        let mut upfs: Vec<_> = of_upfs.collect();
+        if upfs.is_empty() {
+            upfs.push((None, Self::usual_link(usual, interface, None)));
+        }
+        let gnbs = match interface {
+            FaultInterface::N3 => at_ends(self.gnbs.keys(), ends),
+            _ => Vec::new(),
+        };
+        let mut named = ends.iter().copied().flatten();
+        let server = named.find(|name| self.is_server(name.as_str()));
+        let links = |only_connected: bool| {
+            let is_connected = |upf: Option<&Name>, other: &Name| {
+                !only_connected || upf.is_none_or(|upf| self.is_connected(upf, other))
+            };
+            let mut links = Vec::new();
+            for &(upf, of_upf) in &upfs {
+                if interface != FaultInterface::N3 {
+                    if server.is_none_or(|server| is_connected(upf, server)) {
+                        add_unlike(&mut links, LinkEnds { gnb: None, upf }, of_upf);
+                    }
+                    continue;
+                }
+                for &name in &gnbs {
+                    if is_connected(upf, name) {
+                        let gnb = self.gnbs.get(name);
+                        let link = gnb.map_or(of_upf, |gnb| gnb.n3_limits(of_upf));
+                        let gnb = Some(name);
+                        add_unlike(&mut links, LinkEnds { gnb, upf }, link);
                     }
                 }
             }
+            links
+        };
+        let connected = links(true);
+        if connected.is_empty() {
+            links(false)
+        } else {
+            connected
         }
     }
 
@@ -1626,4 +1695,50 @@ impl File {
             |area, place| format!("tracking area {area} is already {place}"),
         );
     }
+}
+
+/// Between whom a link of the user plane is, as far as the file says so.
+struct LinkEnds<'a> {
+    gnb: Option<&'a Name>,
+    upf: Option<&'a Name>,
+}
+
+impl fmt::Display for LinkEnds<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match (self.gnb, self.upf) {
+            (Some(gnb), Some(upf)) => write!(f, "the link between {gnb} and {upf}"),
+            (Some(name), None) | (None, Some(name)) => write!(f, "this link of {name}"),
+            (None, None) => f.write_str("this link"),
+        }
+    }
+}
+
+/// Adds a link unless a step is right for it if it is right for one that is there. That only depends on which numbers
+/// there are, and on the shortest queue. So there are never more than eight.
+fn add_unlike<'a>(
+    links: &mut Vec<(LinkEnds<'a>, LinkLimits)>,
+    ends: LinkEnds<'a>,
+    limits: LinkLimits,
+) {
+    let has = |limits: &LinkLimits| {
+        let LinkLimits { rate, delay, queue } = limits;
+        (rate.is_some(), delay.is_some(), queue.is_some())
+    };
+    match links
+        .iter_mut()
+        .find(|(_, known)| has(known) == has(&limits))
+    {
+        Some(known) if limits.queue < known.1.queue => *known = (ends, limits),
+        Some(_) => {}
+        None => links.push((ends, limits)),
+    }
+}
+
+/// Those of these names that are at one of the ends, or all of them if none is.
+fn at_ends<'a>(names: impl Iterator<Item = &'a Name>, ends: &[Option<&Name>]) -> Vec<&'a Name> {
+    let all: Vec<_> = names.collect();
+    let found = all.iter().copied();
+    let found = found.filter(|name| ends.contains(&Some(name)));
+    let found: Vec<_> = found.collect();
+    if found.is_empty() { all } else { found }
 }
