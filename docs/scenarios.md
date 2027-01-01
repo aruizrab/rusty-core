@@ -1952,7 +1952,8 @@ rescuers get the places of others.
 - **Everything without a guaranteed rate always gets in.** So `admission_priority` does not count for it, and not for
   the number of `phones` either, because a gNB does not know it yet when a phone connects.
 - **Flows that a phone brings from another cell** are treated as new ones. If it has several data sessions, the one with
-  the most important flow looks for room first, with all its flows.
+  the most important flow looks for room first, with all its flows. The same goes for a phone that rested and comes back
+  in another cell, and for one that gets a second gNB.
 - **With [two gNBs at once](#two-gnbs-at-once)**, a flow counts in the cell of the gNB that has its data session. The
   second gNB takes a data session only with all its flows. If it has no room for one of them, the session stays at the
   first gNB, with the flow, and the same goes for a step that asks for more. A second gNB never ends such a flow for

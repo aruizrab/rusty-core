@@ -237,6 +237,24 @@ fn a_phone_without_a_rate_for_the_slice_has_no_such_limit() {
 }
 
 #[test]
+fn a_gnb_forgets_the_rates_of_a_phone_that_left() {
+    let mut phone = Phone::new(rates(&[(first(), 8, 8)]));
+    let kept = |phone: &Phone| {
+        let state = serde_json::to_value(phone.0.gnb()).unwrap();
+        state["connections"]["in_slices"].clone()
+    };
+    assert_ne!(kept(&phone), serde_json::json!({}));
+    phone.0.amf(ngap::UeContextReleaseCommand {
+        ue_ids: ngap::UeNgapIds::Pair {
+            amf: amf_id(7),
+            ran: RanUeNgapId(0),
+        },
+        cause: Some(Cause::Nas(ngap::CauseNas::NormalRelease)),
+    });
+    assert_eq!(kept(&phone), serde_json::json!({}));
+}
+
+#[test]
 fn a_flow_always_gets_its_guaranteed_rate_and_counts() {
     let mut phone = Phone::new(rates(&[(first(), 1000, 1000)]));
     phone.session(1, first(), &[call(1, 5, 400)]);
