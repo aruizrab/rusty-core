@@ -869,6 +869,16 @@ fn a_change_does_not_wait_for_a_handover_for_ever() {
     assert_eq!(core.gnb_answers(context, gnb_did_not(moving)), []);
     core.network.run(SECONDS * 300);
     assert_eq!(core.sent(), []);
+    let cause = Cause::RadioNetwork(moving);
+    let refused = ChangeFailure::Gnb(Some(cause));
+    assert_eq!(core.reported(), [not_changed(refused)]);
+
+    // What counts in the end is whether it answered the last request.
+    let (mut core, context) = Core::opened_by_policy();
+    core.want(context, rule(20, 9));
+    core.gnb_answers(context, gnb_did_not(moving));
+    core.network.run(SECONDS * 300);
+    core.sent();
     assert_eq!(core.reported(), [not_changed(ChangeFailure::Silence)]);
 
     let (mut core, context) = Core::opened_by_policy();

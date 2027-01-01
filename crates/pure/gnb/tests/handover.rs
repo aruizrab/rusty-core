@@ -409,9 +409,15 @@ fn a_phone_that_cannot_go_is_asked_for_less_and_less_often() {
     }
     now += 60;
     bench.run_until(after(now));
-    // With another session, it may work.
+    // With another session, it may work, but not with a changed one.
     assert_eq!(bench.phone(PHONE, BETTER).len(), 2);
     bench.amf(refusal.clone());
+    let changed = Event::SessionModified {
+        phone: PHONE,
+        session: session(5),
+    };
+    assert_eq!(bench.amf(faster(5))[0], Did::Reported(changed));
+    assert_eq!(bench.phone(PHONE, BETTER), []);
     bench.amf(set_up(vec![good(6)]));
     assert_eq!(bench.phone(PHONE, BETTER).len(), 2);
     bench.amf(refusal);

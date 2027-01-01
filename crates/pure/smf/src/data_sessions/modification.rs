@@ -91,6 +91,9 @@ struct Modification {
     /// The same for the gNB.
     gnb: bool,
     expiries: u8,
+    /// Why the gNB refused the last request, if it said that the phone goes to another one.
+    #[serde(default)]
+    refused: Option<Cause>,
 }
 
 impl Policy {
@@ -360,6 +363,7 @@ impl Smf {
             phone: true,
             gnb: true,
             expiries: 0,
+            refused: None,
         };
         let flows = AtUpf::between(&policy.terms.flows, &policy.wanted.flows);
         // The command of a change that a handover ended can still arrive.
@@ -539,6 +543,11 @@ impl Smf {
             // The change starts again at the new gNB, or once the phone stays. If the SMF does not hear
             // of either, for example because the AMF refused the handover at once, the timer has it try
             // again a limited number of times (TS 23.502 §4.9.1.2.1, §4.9.1.3.1).
+            let session = self.data_sessions.contexts.get_mut(&id);
+            let policy = session.and_then(|session| session.policy.as_deref_mut());
+            if let Some(modification) = policy.and_then(|policy| policy.modification.as_mut()) {
+                modification.refused = cause;
+            }
             return;
         }
         self.keep_terms(id, ChangeFailure::Gnb(cause), is_repeated, ctx);
@@ -688,6 +697,7 @@ impl Smf {
             return;
         };
         modification.expiries += 1;
+        let refused = modification.refused.take();
         if modification.expiries < LAST_EXPIRY {
             return self.send_change(id, modification, ctx);
         }
@@ -698,7 +708,9 @@ impl Smf {
             ctx.emit(|| Event::DataSessionNotChanged {
                 supi,
                 session,
-                reason: ChangeFailure::Silence,
+                reason: refused.map_or(ChangeFailure::Silence, |cause| {
+                    ChangeFailure::Gnb(Some(cause))
+                }),
             });
         }
     }
