@@ -6,7 +6,7 @@ use rusty_core_gnb::Uplink;
 use rusty_core_node::{EventKind, NodeId, RunEvent, Time};
 use rusty_core_scenario::{Phone, Scenario, What};
 use rusty_core_types::{
-    Gather as _, PduSessionId, Snssai,
+    Gather as _, PduSessionId, Snssai, Supi,
     collections::{BTreeMap, BTreeSet},
 };
 use rusty_core_ue::{self as ue, Command};
@@ -78,6 +78,9 @@ pub struct Expected {
     /// Whether packets of phones were dropped because of a rate, so that nobody can say how much of what they send and
     /// ask for arrives.
     pub(crate) has_dropped: bool,
+    /// The phones that found a slice full, or that got no data session there. Nobody can say here who
+    /// comes too late, nor when there is room again.
+    turned_away: BTreeSet<NodeId>,
     now: Now,
     pub(crate) settling: Settling,
     /// The phones of which nobody can say what they are able to do, because orders to them met on the way, or they
@@ -560,6 +563,7 @@ impl Expected {
         let told = self.told_lately.get(&phone);
         told.is_some_and(|told| self.settling.may_go_on(told.time, now))
             || self.settling.is_changing(phone, now)
+            || self.was_turned_away(phone)
     }
 
     pub(crate) fn sessions_of(
@@ -582,6 +586,17 @@ impl Expected {
     #[must_use]
     pub fn slice_that_goes_away(&self, phone: NodeId) -> Option<Snssai> {
         self.without_slices.get(&phone).copied()
+    }
+
+    /// Whether a slice was full for the phone at some time, so that nobody can say what it could do.
+    #[must_use]
+    pub fn was_turned_away(&self, phone: NodeId) -> bool {
+        self.turned_away.contains(&phone)
+    }
+
+    /// A slice has no room for this phone or its data session.
+    pub(crate) fn turned_away(&mut self, phone: Supi) {
+        self.turned_away.insert(phone_node(phone));
     }
 
     /// Whether this data session ends at this moment, of a phone that does not start anew at the same time.

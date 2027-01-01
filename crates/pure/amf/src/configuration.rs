@@ -6,7 +6,7 @@
 use alloc::{boxed::Box, vec, vec::Vec};
 
 use rusty_core_codec::{
-    nas::{ConfigurationUpdateCommand, RefusedSlice},
+    nas::{ConfigurationUpdateCommand, RefusedSlice, SliceRefusal},
     ngap::{AmfUeNgapId, Cause, CauseNas},
     sbi::{SubscribedSlices, nsmf},
 };
@@ -15,7 +15,7 @@ use rusty_core_types::{Gather as _, PduSessionId, Snssai, Supi, Tai, collections
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Amf, Event, Timer,
+    Amf, Event, Timer, admission,
     phones::Reach,
     slices,
     waiting::{LAST_EXPIRY, PHONE_TIMEOUT},
@@ -78,6 +78,8 @@ struct NewSlices {
     /// Empty if the AMF has none for the phone, which has to register again then.
     allowed: Vec<Snssai>,
     refused: Vec<RefusedSlice>,
+    /// Whether the phone reads [`ConfigurationUpdateCommand::extended_refusals`].
+    is_extended: bool,
 }
 
 /// A change that the phone has not confirmed yet.
@@ -90,6 +92,22 @@ pub(crate) struct SliceChange {
 }
 
 impl NewSlices {
+    /// Says how long the phone has to wait for the slices that are full.
+    fn wait_for_room(&mut self, ctx: &mut Ctx<'_, Amf>) {
+        let mut time = None;
+        for refused in &mut self.refused {
+            if let SliceRefusal::TooManyPhones { back_off } = &mut refused.reason {
+                *back_off = Some(*time.get_or_insert_with(|| admission::back_off(ctx)));
+            }
+        }
+    }
+
+    fn full(&self) -> Vec<Snssai> {
+        let refused = self.refused.iter();
+        let full = refused.filter(|it| matches!(it.reason, SliceRefusal::TooManyPhones { .. }));
+        full.map(|it| it.slice).collect()
+    }
+
     fn command(&self) -> ConfigurationUpdateCommand {
         if self.allowed.is_empty() {
             // Without any other content (§5.4.4.2).
@@ -107,6 +125,7 @@ impl NewSlices {
             tracking_areas: self.names_area.then(|| vec![self.area]),
             allowed_slices: Some(self.allowed.clone()),
             refused_slices: self.refused.clone(),
+            extended_refusals: self.is_extended && !self.refused.is_empty(),
         }
     }
 }
@@ -127,14 +146,25 @@ impl Amf {
         if is_changing || !self.can_be_told(id) {
             return;
         }
-        let Some(slices) = self.new_slices(id) else {
+        let Some(mut slices) = self.new_slices(id) else {
+            // The NSACF can count it in a slice that went away again while it was asked.
+            if let Some(registration) = self.phones.registration_at(id) {
+                let has = registration.allowed_slices.clone();
+                self.leave_other_slices(id, &has, ctx);
+            }
             return;
         };
+        if self.ask_for_seats(id, &slices.allowed, ctx) {
+            // This happens again after the answer.
+            return;
+        }
+        slices.wait_for_room(ctx);
         self.send_with_slices(id, slices.command(), &slices.allowed, ctx);
         // Without a count for that, the connection ends.
         if self.phones.is_released(id) {
             return;
         }
+        self.tell_of_full(id, &slices.full(), true);
         if let Some(change) = self.phones.slice_change(id) {
             *change = Some(Box::new(SliceChange {
                 slices,
@@ -150,17 +180,23 @@ impl Amf {
         supi.is_some_and(|supi| self.phones.reach(supi) == Reach::Registered(id))
             // What is left is for new keys.
             && !self.phones.saves_counts(id)
+            // The answer to its update says which slices it gets.
+            && !self.phones.is_being_admitted(id)
     }
 
     /// The slices that a registered phone would get now (TS 23.501 §5.15.5.2.1), if they are not
-    /// the ones that it has.
+    /// the ones that it has, or if it does not know yet that others are full.
     fn new_slices(&mut self, id: AmfUeNgapId) -> Option<NewSlices> {
         let area = self.phones.connection(id)?.tracking_area;
         if !self.availability.is_known(area.tac) {
             // The NSSF can have chosen others for the phone than those that the AMF would.
             return None;
         }
-        let available = self.slices_at(id);
+        let mut available = self.slices_at(id);
+        let full = self.full_for(id);
+        let untold = self.full_without_notice(id);
+        available.retain(|slice| !full.contains(slice));
+        let is_extended = (self.phones.profile(id)).is_some_and(|it| it.reads_extended_refusals);
         let in_network = &self.config.slices;
         let entitlement = self.phones.entitlement(id)?;
         let Entitlement {
@@ -171,22 +207,33 @@ impl Amf {
         } = entitlement;
         let is_in_doubt = *is_in_doubt;
         let names_area = is_in_doubt || *known_area != area;
-        let allowed = subscribed.select(wanted, &available);
+        let counted = self.config.nsacf.as_ref();
+        let allowed = slices::choose(subscribed, wanted, &available, counted);
         let refused = slices::refused(
             wanted,
             &slices::in_network(subscribed, in_network),
             &available,
         );
+        let refused = refused.into_iter().map(|mut refused| {
+            if is_extended && full.contains(&refused.slice) {
+                refused.reason = SliceRefusal::TooManyPhones { back_off: None };
+            }
+            refused
+        });
+        let refused: Vec<_> = refused.collect();
+        // Otherwise it would never ask for them again.
+        let has_to_wait = is_extended && refused.iter().any(|it| untold.contains(&it.slice));
         let has: BTreeSet<_> = (self.phones.registration_at(id)?.allowed_slices)
             .iter()
             .copied()
             .gather();
         let is_same = allowed.iter().copied().gather::<BTreeSet<_>>() == has;
-        (!is_same || is_in_doubt).then_some(NewSlices {
+        (!is_same || is_in_doubt || has_to_wait).then_some(NewSlices {
             area,
             names_area,
             allowed,
             refused,
+            is_extended,
         })
     }
 
@@ -206,6 +253,7 @@ impl Amf {
             if let Some(entitlement) = self.phones.entitlement(id) {
                 entitlement.is_in_doubt = true;
             }
+            self.tell_of_full(id, &change.slices.full(), false);
             ctx.emit(|| Event::SlicesNotConfirmed(id));
             return self.take_lost_slices(id, &change.slices.allowed, ctx);
         }
@@ -251,6 +299,7 @@ impl Amf {
     pub(crate) fn stop_slice_change(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
         if let Some(change) = self.phones.slice_change(id).and_then(Option::take) {
             ctx.cancel_timer(change.timer);
+            self.tell_of_full(id, &change.slices.full(), false);
             if let Some(entitlement) = self.phones.entitlement(id) {
                 entitlement.is_in_doubt = true;
             }
@@ -306,6 +355,7 @@ impl Amf {
         allowed: Vec<Snssai>,
         ctx: &mut Ctx<'_, Self>,
     ) {
+        self.leave_slices(supi, &allowed, ctx);
         let entitlement = self.phones.entitlement(id);
         let default = entitlement.and_then(|it| slices::for_sessions(&allowed, &it.subscribed));
         let Some(default_slice) = default else {

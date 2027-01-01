@@ -20,7 +20,7 @@ use rusty_core_codec::{
         self, Challenge, Request, RequestId, Response,
         namf::{self, N1N2MessageTransfer},
         nausf::{self, AuthCtxId, Authentication, Confirmation, Method},
-        neir, nnssf, npcf,
+        neir, nnsacf, nnssf, npcf,
         nsmf::{self, SmContextRef},
         nudm::{self, AccessData, SubscribedSlices},
     },
@@ -44,6 +44,7 @@ pub(crate) const EIR: NodeId = NodeId::new(9, 0);
 pub(crate) const SMF: NodeId = NodeId::new(5, 0);
 /// Serves slice 3. Nobody serves slice 2.
 pub(crate) const OTHER_SMF: NodeId = NodeId::new(5, 1);
+pub(crate) const NSACF: NodeId = NodeId::new(11, 0);
 pub(crate) const NSSF: NodeId = NodeId::new(6, 0);
 pub(crate) const PCF: NodeId = NodeId::new(7, 0);
 
@@ -94,6 +95,7 @@ pub(crate) fn request() -> RegistrationRequest {
         identity: suci(),
         security_capability: Some(capability()),
         requested_slices: None,
+        reads_extended_refusals: false,
         sessions: None,
         container: None,
     }
@@ -172,6 +174,7 @@ pub(crate) struct Log {
     pub transfers: Vec<RequestId>,
     pub nssf: Vec<nnssf::Message>,
     pub eir: Vec<neir::Message>,
+    pub nsacf: Vec<nnsacf::Message>,
     pub pcf: Vec<npcf::Message>,
     pub reported: Vec<Event>,
     /// The reports that are only there to be counted.
@@ -187,6 +190,7 @@ impl Observer<Amf> for Log {
                 Sent::Nudm(message) => self.udm.push(message.clone()),
                 Sent::Nnssf(message) => self.nssf.push(message.clone()),
                 Sent::Neir(message) => self.eir.push(message.clone()),
+                Sent::Nnsacf(message) => self.nsacf.push(message.clone()),
                 Sent::Npcf(message) => self.pcf.push(message.clone()),
                 message @ (Sent::Command(_) | Sent::N2Lost) => {
                     panic!("the AMF sent {message:?}")
@@ -257,6 +261,7 @@ impl Log {
         assert_eq!(self.other_smf, []);
         assert_eq!(self.nssf, []);
         assert_eq!(self.eir, []);
+        assert_eq!(self.nsacf, []);
         assert_eq!(self.pcf, []);
     }
 }
@@ -326,6 +331,7 @@ pub(crate) fn config() -> Config {
         udm: UDM,
         nssf: None,
         eir: None,
+        nsacf: None,
         pcf: None,
         smfs: [("1", SMF, "internet"), ("3", OTHER_SMF, "company")]
             .map(|(slice, smf, dnn)| {

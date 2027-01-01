@@ -3,6 +3,7 @@
 use rusty_core_codec::traffic::Departure;
 use rusty_core_gnb::{self as gnb, Uplink};
 use rusty_core_node::{EventKind, Input, NodeId, RunEvent, Time};
+use rusty_core_nsacf as nsacf;
 use rusty_core_sim::{
     Action, Carried, Hook, Interference, Nodes, Released, Report, Reports, Sending, Tampering,
 };
@@ -164,6 +165,9 @@ impl Hook<AnyNode> for Between {
             })) => self.limits.lost(event.time, event.node, *phone),
             EventKind::Reported(report) if report.is_above_rate() => {
                 self.expected.has_dropped = true;
+            }
+            EventKind::Reported(Event::Nsacf(nsacf::Event::Full { member, .. })) => {
+                self.expected.turned_away(member.supi);
             }
             EventKind::Input(Input::Message { from, message }) => {
                 let message = message.with_keys();

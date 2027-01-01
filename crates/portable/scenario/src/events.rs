@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Name,
-    faults::{EIR, NSSF, PCF},
+    faults::{EIR, NSACF, NSSF, PCF},
 };
 
 /// An event, in the words of the event tables. What is absent can be anything.
@@ -109,6 +109,8 @@ pub enum EventInterface {
     Nausf,
     /// With the service of the equipment identity register.
     Neir,
+    /// With the service of the NSACF.
+    Nnsacf,
     /// With the service of the NSSF.
     Nnssf,
     /// With the service of the PCF.
@@ -136,6 +138,7 @@ impl EventInterface {
             Self::Namf => "namf",
             Self::Nausf => "nausf",
             Self::Neir => "neir",
+            Self::Nnsacf => "nnsacf",
             Self::Nnssf => "nnssf",
             Self::Npcf => "npcf",
             Self::Nsmf => "nsmf",
@@ -310,6 +313,7 @@ pub(crate) const SMF: Kind = Kind::Other("smf");
 const THE_NSSF: Kind = Kind::Other(NSSF);
 const THE_PCF: Kind = Kind::Other(PCF);
 const THE_EIR: Kind = Kind::Other(EIR);
+const THE_NSACF: Kind = Kind::Other(NSACF);
 
 /// What the recording calls the one who tells the others what to do.
 pub(crate) const TIMELINE: &str = "timeline";
@@ -658,6 +662,20 @@ pub const EXCHANGES: &[Exchange] = &[
         &["CheckEquipmentIdentityResponse"],
     ),
     exchange(EventInterface::Nnssf, AMF, THE_NSSF, &["NotifyResponse"]),
+    exchange(EventInterface::Nnsacf, AMF, THE_NSACF, &["UpdatePhones"]),
+    exchange(
+        EventInterface::Nnsacf,
+        THE_NSACF,
+        AMF,
+        &["UpdatePhonesResponse"],
+    ),
+    exchange(EventInterface::Nnsacf, SMF, THE_NSACF, &["UpdateSessions"]),
+    exchange(
+        EventInterface::Nnsacf,
+        THE_NSACF,
+        SMF,
+        &["UpdateSessionsResponse"],
+    ),
     exchange(
         EventInterface::Npcf,
         SMF,
@@ -886,7 +904,9 @@ pub const REPORTS: &[Reports] = &[
             "SessionReleased",
             "SlicesAvailable",
             "SlicesChanged",
+            "SlicesFull",
             "SlicesNotConfirmed",
+            "SlicesNotCounted",
             "SmfSilent",
             "StillRegistered",
             "TransferRefused",
@@ -934,6 +954,7 @@ pub const REPORTS: &[Reports] = &[
             "CannotProtect",
             "DataSessionChanged",
             "DataSessionNotChanged",
+            "DataSessionNotCounted",
             "DataSessionOpened",
             "DataSessionQuiet",
             "DataSessionRefused",
@@ -996,6 +1017,10 @@ pub const REPORTS: &[Reports] = &[
     Reports {
         node: THE_EIR,
         names: &["Checked", "Ignored"],
+    },
+    Reports {
+        node: THE_NSACF,
+        names: &["Admitted", "Full", "Ignored", "Left", "PeerRestarted"],
     },
     Reports {
         node: THE_PCF,

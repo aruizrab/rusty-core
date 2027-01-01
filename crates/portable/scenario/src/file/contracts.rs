@@ -1,17 +1,15 @@
 //! The section `contracts` as written, and who has which contract.
 
-use std::fmt;
-
 use rusty_core_codec::session::{BitRate, FlowRates, SliceRates};
 use rusty_core_types::{
     Gather as _, Snssai,
     collections::{BTreeMap, BTreeSet},
 };
 use schemars::JsonSchema;
-use serde::de::{MapAccess, Visitor};
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
 use serde_saphyr::Location;
 
+use super::by_slice::BySlice;
 use super::data::DataFile;
 use super::flows::{FlowFile, FlowFiles, into_flows};
 use super::profiles::{MixFile, PortionFile};
@@ -42,7 +40,7 @@ pub(super) struct ContractFile {
     /// includes flows with a guaranteed rate. At most eight slices. If absent, there is no such limit.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "crate::file::SchemaMap<SliceText, RatesFile>", extend("minProperties" = 1, "maxProperties" = 8), transform = without_default)]
-    slice_rate: Option<Spanned<SliceRateFiles>>,
+    slice_rate: Option<Spanned<BySlice<RatesFile>>>,
     /// The number that says how the ordinary flow of each data session is treated (5QI, TS 23.501 table
     /// 5.7.4-1). If absent, 9, for traffic without special needs.
     #[serde(default, deserialize_with = "present")]
@@ -67,34 +65,6 @@ pub(super) struct ContractFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "crate::file::SchemaMap<Name, FlowFile>", extend("minProperties" = 1), transform = without_default)]
     pub(super) flows: Option<Spanned<FlowFiles>>,
-}
-
-/// Rates by slice, as often as they are written.
-#[derive(Clone)]
-struct SliceRateFiles(Vec<(Spanned<Snssai>, Spanned<RatesFile>)>);
-
-impl<'de> Deserialize<'de> for SliceRateFiles {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct BySlice;
-
-        impl<'de> Visitor<'de> for BySlice {
-            type Value = SliceRateFiles;
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("rates by slice, such as {\"1\": {downlink: 5Mbps}}")
-            }
-
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let mut all = Vec::new();
-                while let Some(entry) = map.next_entry()? {
-                    all.push(entry);
-                }
-                Ok(SliceRateFiles(all))
-            }
-        }
-
-        deserializer.deserialize_map(BySlice)
-    }
 }
 
 impl ContractFile {
@@ -209,11 +179,8 @@ impl File {
         let Some(rates) = &contract.slice_rate else {
             return;
         };
-        let SliceRateFiles(all) = &rates.value;
-        if all.is_empty() {
-            let message = "`slice_rate` needs at least one slice".to_owned();
-            problems.add(rates.referenced, message);
-        }
+        self.check_by_slice(rates, ("slice_rate", "rate"), problems);
+        let BySlice(all) = &rates.value;
         if all.len() > SliceRates::MOST {
             let message = format!(
                 "`slice_rate` has {} slices, but a gNB takes the rates of at most {} (TS 38.413 §9.3.1.231)",
@@ -223,16 +190,6 @@ impl File {
             problems.add(rates.referenced, message);
         }
         for (slice, rate) in all {
-            if !self
-                .network
-                .slices
-                .value
-                .iter()
-                .any(|it| it.value == slice.value)
-            {
-                let message = format!("the network has no slice {}", slice.value);
-                problems.add(slice.referenced, message);
-            }
             if rate.value.is_empty() {
                 let message = format!(
                     "the rate of slice {} needs `uplink`, `downlink` or both",
@@ -241,10 +198,6 @@ impl File {
                 problems.add(rate.referenced, message);
             }
         }
-        let slices = all.iter().map(|(slice, _)| (slice.referenced, slice.value));
-        problems.repeats(slices.collect(), |slice, place| {
-            format!("the rate of slice {slice} is already {place}")
-        });
         // A flow that is let in in no slice.
         let slices = self.slices_of_network();
         for (name, flow) in contract.flows.iter().flat_map(|flows| &flows.value) {
@@ -258,7 +211,7 @@ impl File {
         }
     }
 
-    fn slices_of_network(&self) -> BTreeSet<Snssai> {
+    pub(super) fn slices_of_network(&self) -> BTreeSet<Snssai> {
         let slices = self.network.slices.value.iter();
         slices.map(|slice| slice.value).gather()
     }
@@ -508,7 +461,7 @@ fn both_say_slices() -> String {
 /// Whether all of these together are guaranteed more than the `slice_rate` of a contract allows, in each of these
 /// slices.
 fn has_no_room(contract: &ContractFile, slices: &BTreeSet<Snssai>, flows: &[FlowRates]) -> bool {
-    let Some(SliceRateFiles(all)) = contract.slice_rate.as_ref().map(|rates| &rates.value) else {
+    let Some(BySlice(all)) = contract.slice_rate.as_ref().map(|rates| &rates.value) else {
         return false;
     };
     let sum = |rate: fn(&FlowRates) -> BitRate| {

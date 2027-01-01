@@ -87,6 +87,7 @@ pub(crate) fn add_phone(
         opc: keys.subscribers[&supi].opc.clone(),
         concealment_key,
         slices: vec![],
+        knows_full_slices: false,
         movement: None,
         enforces_rates: false,
         traffic: None,
