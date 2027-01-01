@@ -151,7 +151,10 @@ fn a_phone_without_another_gnb_waits() {
         "ice: {at: 10s, for: 20s, who: west, do: weaken, by: 80}",
         "ping: {at: 20s, who: one, do: ping}",
     ];
-    let (_, log) = run("[west]", &steps);
+    let (simulation, log) = run("[west]", &steps);
+    // The phone answers for its ping, although it was away.
+    let expected = simulation.expected();
+    assert!(expected.unpredictable.is_empty() && expected.uncounted_pings.is_empty());
     let expected = [
         (1000, "registered"),
         (11_000, "link failed"),
@@ -705,4 +708,27 @@ fn a_gnb_at_exactly_the_lowest_level_is_too_weak() {
     let reached = (log.levels.iter()).find(|(_, (_, level))| *level == lowest * 100);
     let (at, _) = reached.unwrap();
     assert_eq!(log.said[1], (at + 1000, "link failed"));
+}
+
+/// Each message needs 90 ms. The phone registers and opens its data session only once it hears the gNB, so an order then
+/// meets that, however long ago it was told to register.
+#[test]
+fn nobody_judges_what_meets_a_phone_that_is_just_back() {
+    let delay = "{delay: 90ms}";
+    let links = format!("{{n2: {delay}, n3: {delay}, n4: {delay}, n6: {delay}, sbi: {delay}}}");
+    let limits = format!("\nlimits: {{cell: {delay}, links: {links}}}\ngnbs:");
+    let yaml = TWO.replacen("GNBS", "[west]", 1);
+    let yaml = yaml.replacen("\ngnbs:", &limits, 1);
+    let yaml = yaml.replacen("100, y: 0}, to: {x: 100,", "3000, y: 0}, to: {x: 3000,", 1);
+    let home = "home: {at: 20s, who: one, do: move, to: {x: 100, y: 0}, speed: 500km/h}";
+    let (_, log) = run_all(&format!("{yaml}  {home}\n"));
+    let found = (log.said.iter()).find(|(_, said)| *said == "cell found");
+    let found = found.unwrap().0;
+    for order in ["do: close_session", "do: ping", "do: network_deregister"] {
+        for after in (100..3000).step_by(100) {
+            let at = found + after;
+            let order = format!("order: {{at: {at}ms, who: one, {order}}}");
+            run_all(&format!("{yaml}  {home}\n  {order}\n"));
+        }
+    }
 }

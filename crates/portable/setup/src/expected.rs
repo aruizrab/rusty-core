@@ -277,7 +277,7 @@ impl Expected {
             self.interrupt(node);
             return;
         }
-        if self.is_lost((node, contact), order) {
+        if self.is_lost(time, (node, contact), order) {
             return;
         }
         let is_registering = self.now.registering.contains(&node);
@@ -332,7 +332,7 @@ impl Expected {
     }
 
     /// Whether this order changes nothing that is expected for certain, because the phone hears no gNB or did not for a while.
-    fn is_lost(&mut self, (node, contact): (NodeId, Contact), order: &Order) -> bool {
+    fn is_lost(&mut self, now: Time, (node, contact): (NodeId, Contact), order: &Order) -> bool {
         let is_by_core = matches!(
             order,
             Order::NetworkDeregister | Order::NetworkCloseSession(_)
@@ -340,10 +340,19 @@ impl Expected {
         let had_network = self.had_network.contains(&node);
         // After it was away, the core may still try to reach it where it was, or believe that it is connected.
         let is_called = contact.has_to_be_called && is_by_core;
-        let may_miss = is_called && had_network && self.absences.had_one(node);
-        // It sends a ping when it hears a gNB again.
+        let may_miss = is_called && self.absences.had_one(node);
         let is_ping = matches!(order, Order::Phone(Command::Ping { .. }));
-        if contact.hears_gnb && !may_miss || is_ping {
+        if is_ping {
+            // It sends the ping when it hears a gNB again. If that is too late or too early, the absence excuses it.
+            return false;
+        }
+        let back = self.absences.last_end(node);
+        if back.is_some_and(|back| self.settling.may_go_on(back, now)) {
+            // With delays, it is still busy with what it wanted to do while it was away.
+            self.interrupt(node);
+            return true;
+        }
+        if contact.hears_gnb && !may_miss {
             return false;
         }
         if had_network {
@@ -671,7 +680,11 @@ mod tests {
         expected.settling.set(Duration::from_secs(within));
         for (millis, order) in orders {
             let time = Time::from_nanos(millis * 1_000_000);
-            expected.told((time, false), (PHONE, CONTACT), &Order::Phone(order.clone()));
+            expected.told(
+                (time, false),
+                (PHONE, CONTACT),
+                &Order::Phone(order.clone()),
+            );
         }
         expected
     }

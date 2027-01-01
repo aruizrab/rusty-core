@@ -28,6 +28,11 @@ impl Absences {
         self.until.contains_key(&phone)
     }
 
+    /// When the last one ended. `None` if it goes on, or if there was none.
+    pub(crate) fn last_end(&self, phone: NodeId) -> Option<Time> {
+        self.until.get(&phone).copied().flatten()
+    }
+
     /// A ping of the phone had no answer, or could not be sent.
     pub(crate) fn ping_failed(&mut self, phone: NodeId, now: Time) {
         if self.touches_ping(phone, now) {
