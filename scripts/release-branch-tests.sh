@@ -100,6 +100,13 @@ expect "it closes an open one" "pr close 8" "$(did update-release.sh)"
 of_old_way=$(scripts/commit-release.sh 0.3.0; git rev-parse HEAD; git checkout -q main)
 expect "and pr-policy refuses it" fail "$(policy "$of_old_way" 'github-actions[bot]' automation/release)"
 
+git push -q origin "$of_old_way:refs/heads/main"
+git merge -q --ff-only "$of_old_way"
+expect "if it is merged all the same, main makes nothing of it" "0.3.0 and no tag" \
+  "$(did update-release.sh)$(git fetch -q origin; under_way) and $(git ls-remote origin refs/tags/v0.3.0 | grep . || echo no tag)"
+git reset -q --hard HEAD^
+git push -q --force origin main
+
 # Going on after a try that stopped halfway.
 echo 'Release v0.3.0-rc.1' >"$CALLS.building"
 expect "a candidate that is being built is not started again" "" "$(did start-release.sh --version 0.3.0)"
@@ -156,6 +163,7 @@ bot='github-actions[bot]'
 base=$(of_branch 0.3.0)
 by_policy() { policy "$1" "$2" "$3" "$4" "$base"; }
 expect "it needs no issue" pass "$(by_policy "$proposed" "$bot" automation/release-0.3.0 release/0.3.0)"
+expect "but not with an older version" fail "$(by_policy "$proposed" "$bot" automation/release-0.2.0 release/0.2.0)"
 expect "but only for its own branch" fail "$(by_policy "$proposed" "$bot" automation/release-0.3.0 main)"
 expect "and with its own version" fail "$(by_policy "$proposed" "$bot" automation/release-0.4.0 release/0.4.0)"
 expect "and from our workflows" fail "$(by_policy "$proposed" somebody automation/release-0.3.0 release/0.3.0)"
@@ -217,6 +225,12 @@ expect "and on top of main" fail "$(policy "$back" "$bot" automation/back-0.3.0 
 git read-tree -u --reset "$back"
 land 'chore: bring 0.3.0 back to main (#8)'
 close_all
+of_main >"$CALLS.failed"
+expect "until CI passed on that, no other release can start" \
+  "it, the newest commit that fits, lacks the changelog of 0.3.0. Wait until the checks have passed on a later one" \
+  "$(did start-release.sh | sed 's/^[0-9a-f]*, /it, /')"
+expect "the try leaves no branch" "" "$(git ls-remote origin refs/heads/release/0.4.0)"
+rm "$CALLS.failed"
 expect "it is no longer under way once it has landed" "" "$(under_way)"
 expect "main makes its own release pull request again" "pr create --head automation/release --base main" "$(did update-release.sh)"
 expect "its branches are gone" "" "$(git ls-remote origin 'refs/heads/*0.3.0')"

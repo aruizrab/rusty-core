@@ -15,7 +15,8 @@ title='^(feat|fix|docs|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9-]+\))
 # that check this come from main: see the workflow.
 scripts=$(dirname "$0")
 on_base() { git merge-base --is-ancestor "$HEAD_SHA^" "$BASE_SHA"; }
-makes() { [[ $(git show "$HEAD_SHA:CHANGELOG.md" | grep -cF "## [$1] - ") == 1 ]]; }
+has() { git show "$1:CHANGELOG.md" | grep -F "## [$2] - " >/dev/null; }
+makes() { has "$HEAD_SHA" "$1" && ! has "$HEAD_SHA^" "$1"; }
 ours=false
 [[ $PR_AUTHOR != 'github-actions[bot]' || $PR_IS_FORK != false ]] || ours=true
 if [[ $ours == true && ${PR_BRANCH:-} == automation/release && ${PR_BASE:-main} == main ]]; then

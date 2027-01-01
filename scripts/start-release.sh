@@ -64,18 +64,15 @@ else
     done
     [[ -n $tip ]] || fail "none of the newest 20 commits of main passed ci, Security and Cluster"
   fi
+  [[ -z $last ]] || git show "$tip:CHANGELOG.md" | grep -F "## [$last] - " >/dev/null ||
+    fail "$tip, the newest commit that fits, lacks the changelog of $last. Wait until the checks have passed on a later one"
   checkout "$tip" cut
   version=$("$trees/cut/scripts/next-version.sh")
   [[ -n $version ]] || fail "nothing changed for users since the last release"
-  old=$(gh pr list --head automation/release --base main --state open --json number,isCrossRepository \
-    --jq '[.[] | select(.isCrossRepository | not)][0].number // empty')
-  [[ -z $old ]] || gh pr close "$old" --comment "$version is made on the branch \`release/$version\` instead."
-  git push --quiet origin "$tip:refs/heads/release/$version"
-  git fetch --quiet origin
 fi
 
 # Before anything of the branch runs.
-scripts/check-release-branch.sh "$version" "$tip"
+[[ -z $under_way ]] || scripts/check-release-branch.sh "$version" "$tip"
 made=''
 for candidate in $(git tag --list "v$version-rc.*"); do
   [[ $(git rev-parse "refs/tags/$candidate^") != "$tip" ]] || made=$candidate
@@ -86,9 +83,23 @@ if [[ -z $made ]]; then
   [[ ${next%-rc.*} == "$version" ]] ||
     fail "release/$version would be ${next:-no release} now. Give the branch up, as docs/releasing.md says"
   "$trees/candidate/scripts/commit-release.sh" "$next"
-  made=v$next
   candidate=$(git -C "$trees/candidate" rev-parse HEAD)
-  scripts/check-release.sh "$made" "$candidate"
+else
+  next=${made#v}
+  candidate=$(git rev-parse "refs/tags/$made^{commit}")
+fi
+scripts/check-release.sh "v$next" "$candidate"
+
+# Only now, because a branch from which nothing can be released would stop main and every other try.
+if [[ -z $under_way ]]; then
+  git push --quiet origin "$tip:refs/heads/release/$version"
+  git fetch --quiet origin
+  old=$(gh pr list --head automation/release --base main --state open --json number,isCrossRepository \
+    --jq '[.[] | select(.isCrossRepository | not)][0].number // empty')
+  [[ -z $old ]] || gh pr close "$old" --comment "$version is made on the branch \`release/$version\` instead."
+fi
+if [[ -z $made ]]; then
+  made=v$next
   git push --quiet origin "$candidate:refs/tags/$made"
 fi
 scripts/start-build.sh "$made"
