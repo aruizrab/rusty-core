@@ -63,15 +63,20 @@ agent has to do.
 1. Open it and tap **Approve workflows to run**. GitHub asks for this because a workflow
    wrote the pull request.
 2. When the checks have passed, after about 10 minutes, tap **Squash and merge**. Other
-   pull requests wait from step 1 until the tag exists: a merge to `main` before yours makes this
+   pull requests wait from step 1 until the release is published: a merge to `main` before yours makes this
    pull request again, and you would start over. During the
    [trial](../GOVERNANCE.md#trial-landing-without-being-up-to-date) GitHub does not refuse a pull request that is behind `main`,
    so look first that nothing landed after it was made. Otherwise it usually publishes nothing and has to be
    [taken back](#if-something-goes-wrong). After yours, the checks of a later merge could finish before those of the release
-   and fail, because its tag is not there yet.
+   and fail, because its tag is not there yet. Once it is, the builds of the release still need the machines.
 
-An agent first writes on [issue #938](https://github.com/aruizrab/rusty-core/issues/938) that it makes a release, so that
-others stop merging, and there again when the tag exists. On the newest `main`, it fetches the pull request, looks
+An agent prepares the introduction of the release, under `Unreleased` in the [changelog](../CHANGELOG.md), and has it
+reviewed and merged before it asks anybody to stop merging. It says what is new and what users of the last release have to
+change. After that review, a pull request with a breaking change lands only after the release, or the introduction is
+corrected and reviewed again before the stop.
+
+Then it writes on [issue #938](https://github.com/aruizrab/rusty-core/issues/938) that it makes a release, so that
+others stop merging, and there again when the release is published. On the newest `main`, it fetches the pull request, looks
 whether its parent is that commit, and runs `scripts/check-prepared.sh <head commit>`. The script fails if anything in it is not from our scripts, for example in the workflows
 that the approval would start. Then it does the same as above with the API: `POST .../actions/runs/<id>/approve` for each
 waiting run, and a squash merge with that head commit pinned.

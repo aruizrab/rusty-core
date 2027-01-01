@@ -86,6 +86,9 @@ where a vulnerability is fixed before anyone may know of it. Then:
   are fixed or answered, and commits after the one it names do nothing that would need
   another tester. If it is missing without a reason that `docs/trying.md` gives, or does not
   cover the change, that is blocking.
+- **Breaking changes:** the entry in `changelog/` says what users have to change, and a `Tried:` comment says that
+  somebody did exactly that with files that worked in the last release. Check the entry against the code: every case
+  that changes is in it, and what it calls enough is enough. If not, that is blocking.
 - **Claims:** what the description says was done and tested is true.
 - **Rules and fit:** the change follows the documents above, adds no needless
   dependency, and is no more complex than needed.
