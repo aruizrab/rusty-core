@@ -184,6 +184,12 @@ impl File {
         contracts.chain(steps)
     }
 
+    /// Whether a flow has a rate of its own.
+    pub(super) fn has_flows_with_rates(&self) -> bool {
+        let mut flows = self.flows().flat_map(|flows| flows.value.values());
+        flows.any(|flow| flow.value.highest.is_some())
+    }
+
     pub(super) fn check_flows(&self, problems: &mut Problems) {
         let mut all = self.flows().peekable();
         if all.peek().is_none() {
