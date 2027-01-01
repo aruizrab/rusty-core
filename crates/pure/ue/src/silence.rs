@@ -69,6 +69,7 @@ impl Phone {
         if self.hears_gnb(ctx) {
             self.hears_its_gnb(ctx);
         } else if self.has_weak_gnb() && self.reach != Reach::None && self.uses_radio() {
+            // One that has no cell has just looked for another.
             self.loses_signal(ctx);
         }
     }

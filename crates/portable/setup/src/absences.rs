@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 pub(crate) struct Absences {
     /// Until when that was, the last time. `None` if it goes on.
     until: BTreeMap<NodeId, Option<Time>>,
+    /// When those last registered without being told to shortly before.
+    caught_up: BTreeMap<NodeId, Time>,
     /// How many of their pings had no answer because of it.
     pings: BTreeMap<NodeId, u64>,
 }
@@ -26,6 +28,21 @@ impl Absences {
 
     pub(crate) fn had_one(&self, phone: NodeId) -> bool {
         self.until.contains_key(&phone)
+    }
+
+    /// The phone could register, perhaps long after the last one, because it waits after it tried in vain.
+    pub(crate) fn registered(&mut self, phone: NodeId, now: Time) {
+        if self.had_one(phone) {
+            self.caught_up.insert(phone, now);
+        }
+    }
+
+    /// When the phone last began to do what it could not do during the last one. `None` if that goes on, or if there
+    /// was none.
+    pub(crate) fn catches_up_since(&self, phone: NodeId) -> Option<Time> {
+        let end = self.until.get(&phone).copied().flatten()?;
+        let registered = self.caught_up.get(&phone).copied();
+        Some(registered.map_or(end, |registered| registered.max(end)))
     }
 
     /// A ping of the phone had no answer, or could not be sent.
