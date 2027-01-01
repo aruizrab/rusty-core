@@ -11,9 +11,15 @@ to three times. Most bugs that reviews found late were of this kind: an order th
 CI runs the first 500. It reports a run that
 
 - panics, does not end, or ends with an error;
-- fails although no fault is in it, and does not fail without the delays. Short delays change no outcome. What fails
-  without them too is only counted, because known bugs do that. With --before, such as a build of `main`, it is
-  reported if it does not fail there, and what fails there too is not.
+- fails although no fault is in it, and does not fail without the delays. With --before, such as a build of `main`, it is
+  reported if it does not fail there.
+
+Of other failures it only names the numbers:
+
+- Those that also happen without the delays come from known bugs. More than one in twenty of them is wrong too.
+- Those that do not happen if the run ends 7 s later come from #1154.
+- A phone that sleeps does not hear that the network removes it, so it is right that it registers again
+  (docs/scenarios.md). Whether it sleeps at that moment can depend on a delay.
 
 For each kind of failure it prints the smallest scenario that it found. The same numbers give the same scenarios.
 
@@ -88,6 +94,24 @@ def moments(printed):
     return sorted({float(time) * 1000 for time in times if 2.5 < float(time) < 35})
 
 
+def slept(why, printed):
+    """Whether the run only failed because the network removed a phone without a connection, which came back later.
+
+    The phone had none until 50 ms after that, and none began in the 50 ms before. If one did, the removal met something
+    that the phone did, which `sim` has to cope with.
+    """
+    if "did not end as it should: g-1 is registered" not in why:
+        return False
+    happened = [(float(time), what) for time, what in re.findall(r"^([\d.]+) +\S+ +(.*)", printed, re.MULTILINE)]
+    for removed in [time for time, what in happened if what.startswith("removed a phone from the network")]:
+        changes = [(time, what) for time, what in happened if time <= removed + 0.05
+                   and re.match(r"(connected|took over|released) g-1\b(?!: it is at another gNB)", what)]
+        began = [time for time, what in changes if not what.startswith("released")]
+        if changes and changes[-1][1].startswith("released") and began[-1] < removed - 0.05:
+            return True
+    return False
+
+
 # Steps that the program refused, with what it said, and those that it accepted in some scenario.
 refused, accepted = {}, set()
 
@@ -114,7 +138,12 @@ def look(options, number):
     if ended == 0:
         return None
     known = None
-    if ended == 3 and options.before:
+    if ended == 3 and slept(why, printed):
+        known = "because the phone slept when the network removed it"
+    # A packet that is still on its way when the run ends counts as missing (#1154).
+    elif ended == 3 and run(options.program, write(lines, limits, steps).replace("at: 60s", "at: 67s"))[0] == 0:
+        known = "only if they end at that moment"
+    elif ended == 3 and options.before:
         known = "also before" if run(options.before, write(lines, limits, steps))[0] == 3 else None
     elif ended == 3:
         known = "also without delays" if run(options.program, write(lines, None, steps))[0] == 3 else None
@@ -135,8 +164,15 @@ def main():
     numbers = range(options.first, options.first + options.count)
     with concurrent.futures.ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool:
         found = [result for result in pool.map(lambda number: look(options, number), numbers) if result]
-    for known, count in collections.Counter(result[0] for result in found if result[0]).items():
-        print(f"{count} of {options.count} fail {known}, which is not reported")
+    known = collections.defaultdict(list)
+    for why, _, number, *_ in found:
+        if why:
+            known[why].append(number)
+    for why, same in known.items():
+        print(f"{len(same)} of {options.count} fail {why}, which is not reported: {', '.join(map(str, same))}")
+    many = len(known["also without delays"]) > max(5, options.count / 20)
+    if many:
+        print("so many that fail without delays cannot be the known bugs: run one of them")
     new = [result for result in found if not result[0]]
     kinds = collections.defaultdict(list)
     for _, kind, number, why, scenario in new:
@@ -148,7 +184,7 @@ def main():
     never = [step for step in options.step if step not in accepted]
     for step in never:
         print(f"never tried: {step}: {refused.get(step, 'no scenario chose it, so raise --count')}")
-    return 1 if new or never else 0
+    return 1 if new or never or many else 0
 
 
 if __name__ == "__main__":
