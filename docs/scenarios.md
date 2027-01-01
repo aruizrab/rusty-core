@@ -514,6 +514,8 @@ A slice needs one of the two. This is what happens when it is full:
 If the function does not answer, phones get in after 10 seconds and data sessions after 3. If it restarts, it has forgotten
 who is there, and counts only those that come or register again after that. So for a while, there can be more than the limit.
 
+These numbers are not in the section `limits`, so [`scale`](#limits-of-the-network) leaves them as they are.
+
 Once a slice was full for a phone, nobody can say in advance what it gets. So a run does not fail because that phone
 is not registered, has no data session, or gets no answer to a ping. [`full-slice.yaml`](../scenarios/full-slice.yaml)
 shows phones that wait for others to leave.
