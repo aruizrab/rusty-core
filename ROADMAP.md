@@ -34,7 +34,8 @@ it. The [milestones on GitHub](https://github.com/aruizrab/rusty-core/milestones
 
 **They are not a queue.** The list is in the order in which we prefer to work, so when two issues are equally ready,
 take the one of the earlier milestone, after [urgent work](docs/tracking.md#priority). But several can be worked on at once, and an issue never waits for a milestone.
-It waits only for the issues that it names as blocking, and for [other work on the same code](docs/working.md#before-you-start-a-feature).
+It waits for the issues that it names as blocking, and for [its turn](docs/working.md#before-you-start-a-feature): work on the
+same code goes one after another, and only a few features are built at once.
 
 Every requirement of a milestone has at least one issue. Those of later milestones are outlines, which are refined or
 split when somebody starts them, because a detailed plan made now would be a guess.
