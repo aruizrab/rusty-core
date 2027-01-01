@@ -132,7 +132,17 @@ pub(crate) struct Contact {
     pub(crate) asks_at_once: bool,
     /// Whether the network has to call it first, because it has no connection or rests.
     pub(crate) has_to_be_called: bool,
-    pub(crate) hears_gnb: bool,
+    pub(crate) reach: Reach,
+}
+
+/// Whether a phone reaches the network.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reach {
+    /// It hears no gNB that it may use.
+    Away,
+    /// It hears one, but is not registered.
+    Near,
+    Registered,
 }
 
 impl Told {
@@ -284,6 +294,9 @@ impl Expected {
         match order {
             Order::Phone(Command::Register) => {
                 self.unpredictable.remove(&node);
+                if contact.reach != Reach::Away {
+                    self.absences.starts_anew(node, time);
+                }
                 if self.interrupted.remove(&node) {
                     self.now.recovering.insert(node);
                 }
@@ -347,12 +360,17 @@ impl Expected {
             return false;
         }
         let back = self.absences.catches_up_since(node);
-        if back.is_some_and(|back| self.settling.may_go_on(back, now)) {
+        // If it lost the gNB while it registered, it tries again only after ten seconds.
+        let is_late = self.absences.is_behind(node, now)
+            && self.registered.contains(&node)
+            && contact.reach == Reach::Near
+            && !matches!(order, Order::Phone(Command::Register));
+        if is_late || back.is_some_and(|back| self.settling.may_go_on(back, now)) {
             // With delays, it is still busy with what it wanted to do while it was away.
-            self.interrupt(node);
+            self.expect_anything(node);
             return true;
         }
-        if contact.hears_gnb && !may_miss {
+        if contact.reach != Reach::Away && !may_miss {
             return false;
         }
         if had_network {
@@ -397,13 +415,30 @@ impl Expected {
     }
 
     /// Something happens in the run. The answer is whether it is a report of a phone that could not do what it was told
-    /// because orders met on their way, or because it came too early.
+    /// because orders met on their way, because it came too early, or because it heard no gNB before.
     pub(crate) fn observe(&mut self, event: &RunEvent<'_, Message, Timer, Event>) -> bool {
         if let Some(phone) = self.settling.observe(event) {
             self.uncount(phone);
         }
-        if self.settling.within().is_zero() {
+        let EventKind::Reported(Event::Phone(report)) = &event.kind else {
+            self.observe_others(event);
             return false;
+        };
+        let phone = event.node;
+        let is_undone = settling::is_undone(report);
+        if self.settling.within().is_zero() {
+            return is_undone && self.absences.is_behind(phone, event.time);
+        }
+        if settling::is_too_early(report) && self.settling.may_go_on(Time::ZERO, event.time) {
+            self.interrupt(phone);
+        }
+        is_undone && self.has_met(phone, report, event.time)
+    }
+
+    /// Something happens that is no report of a phone.
+    fn observe_others(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if self.settling.within().is_zero() {
+            return;
         }
         if let Some(phone) = self.settling.loses_signaling(event) {
             self.interrupt(phone);
@@ -416,14 +451,6 @@ impl Expected {
             // It does not know yet what the core has done.
             self.interrupt(event.node);
         }
-        let EventKind::Reported(Event::Phone(report)) = &event.kind else {
-            return false;
-        };
-        let phone = event.node;
-        if settling::is_too_early(report) && self.settling.may_go_on(Time::ZERO, event.time) {
-            self.interrupt(phone);
-        }
-        settling::is_undone(report) && self.has_met(phone, report, event.time)
     }
 
     /// Whether the phone could not do this because of another order that was still on its way, or of what followed.
@@ -435,6 +462,7 @@ impl Expected {
         };
         is_recovering
             || self.interrupted.contains(&phone)
+            || self.absences.is_behind(phone, now)
             || opened.is_some_and(|&since| self.settling.may_go_on(since, now))
     }
 
@@ -656,7 +684,7 @@ mod tests {
     const CONTACT: Contact = Contact {
         asks_at_once: true,
         has_to_be_called: false,
-        hears_gnb: true,
+        reach: Reach::Registered,
     };
 
     fn session() -> PduSessionId {
@@ -692,6 +720,34 @@ mod tests {
             );
         }
         expected
+    }
+
+    /// Only a phone that lost its gNB may still be registering, long after it was told to.
+    #[test]
+    fn a_phone_that_registers_late_is_open() {
+        let late = Contact {
+            reach: Reach::Near,
+            ..CONTACT
+        };
+        let close = || Command::CloseSession(session());
+        let (register, leave) = (Command::Register, Command::Deregister);
+        for (first, loses_link, contact, order, is_late) in [
+            (&register, true, late, close(), true),
+            (&register, false, late, close(), false),
+            (&register, true, CONTACT, close(), false),
+            (&register, true, late, Command::Register, false),
+            (&leave, true, late, close(), false),
+        ] {
+            let mut expected = after(0, &[(0, first.clone())]);
+            if loses_link {
+                expected.loses_link(PHONE, Time::ZERO);
+            }
+            let what = format!("{first:?}, {loses_link}, {order:?}");
+            let now = Time::from_nanos(8_000_000_000);
+            expected.told((now, false), (PHONE, contact), &Order::Phone(order));
+            let is_open = expected.unpredictable.contains(&PHONE);
+            assert_eq!(is_open, is_late, "{what}");
+        }
     }
 
     /// Whether nobody can say how the phone is in the end, and how many answers it gets.

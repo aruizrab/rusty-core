@@ -34,7 +34,7 @@ use crate::{
     AnyNode, Between, Event, Expected, Faults, Message, SetupError, Timer,
     changes::{Changes, Setting},
     core::AMF,
-    expected::Contact,
+    expected::{Contact, Reach},
     flows::PhoneKinds,
     limits::Limits,
     simulation::gnb_node,
@@ -1762,10 +1762,15 @@ impl Timeline {
             Some(AnyNode::Phone(state)) => Some(state),
             _ => None,
         };
+        let reach = match state {
+            Some(state) if !state.is_in_reach() => Reach::Away,
+            Some(state) if !state.is_registered() => Reach::Near,
+            _ => Reach::Registered,
+        };
         let contact = Contact {
             asks_at_once: state.is_some_and(|state| state.asks_at_once()),
             has_to_be_called: state.is_none_or(|state| state.is_resting() || !state.asks_at_once()),
-            hears_gnb: state.is_none_or(|state| state.is_in_reach()),
+            reach,
         };
         expected.told((self.now, is_reaction), (phone, contact), order);
         if let Some(command) = order.for_phone() {

@@ -216,6 +216,8 @@ What a phone could not do is only a `note` if something that had happened by the
 - With a short delay, two orders to the phone had met on the way, the core had removed it or ended its data session while it
   signaled, it had opened or closed a data session while it went to another gNB, or it had come
   before the network was ready, since it was last told to register.
+- The phone had heard [no gNB](scenarios.md#phones-that-go-out-of-range) that it may use, or had lost its connection because it
+  did not hear its gNB any more, since it was last told to register while it heard one.
 - The phone had [misbehaved](scenarios.md#misbehaving-phones) since it was last told to register, or at that moment. That it had nothing
   to replay still counts.
 - Its slice had [gone away](scenarios.md#slices-that-go-away), in any tracking area.

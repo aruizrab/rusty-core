@@ -143,9 +143,11 @@ impl Hook<AnyNode> for Between {
                 self.expected.absences.end(event.node, event.time);
             }
             EventKind::Reported(Event::Phone(
-                ue::Event::PingNotAnswered { .. } | ue::Event::PingNotSent { .. },
+                report @ (ue::Event::PingNotAnswered { .. } | ue::Event::PingNotSent { .. }),
             )) => {
-                self.expected.absences.ping_failed(event.node, event.time);
+                let is_sent = matches!(report, ue::Event::PingNotAnswered { .. });
+                let absences = &mut self.expected.absences;
+                absences.ping_failed(event.node, is_sent, event.time);
             }
             EventKind::Reported(report) if report.is_above_rate() => {
                 self.expected.has_dropped = true;

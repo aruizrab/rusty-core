@@ -52,6 +52,8 @@ run:
   until a step makes it `register` again. Until then, whatever later steps do to its sessions does not fail the run either;
 - that it did not hear what the network ended, if it was out of range some time before and had no active connection then;
 - pings without an answer that were under way at that time, so up to 10 seconds before and after it;
+- pings that it could not send because its data session was not open yet, also later, until a step makes it `register` again.
+  If it has to register anew, it may do so only 10 seconds after it is back (T3511, TS 24.501 §10.2);
 - traffic that it did not get, at any time of the run. The last line does not count that.
 
 [`play`](playing.md) runs a scenario step by step or in real time instead.
@@ -1940,8 +1942,8 @@ as in a real network. So these are not checked:
 - **A phone that opens or closes a data session while it goes to another gNB**, also if a `ping` makes it ask for the
   session again. The message can get lost between the two gNBs, and the phone asks again only after 16 s (T3580 and T3582, TS 24.501
   §10.3). Nothing is checked either, until it is told to register again.
-- **What a phone does shortly after it heard no gNB**, because it still has to do what it was told meanwhile. If it is told
-  something else then, nothing is checked until it is told to register again.
+- **What a phone does shortly after it heard no gNB**, or before it has registered again, because it still has to do what it
+  was told meanwhile. If it is told something else then, nothing is checked until it is told to register again.
 - **Whether the gNBs are connected**, shortly after the start, or after you added the first phones that move.
 - **A phone that comes before the network is ready**, shortly after the start. Its gNB turns it away until it
   has reached the core, and the phone tries again after 10 s. Then too, nothing is checked until it is told to register again.

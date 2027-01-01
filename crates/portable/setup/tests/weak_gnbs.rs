@@ -42,6 +42,8 @@ struct Log {
     ends: usize,
     /// How each gNB was told to change.
     changes: Vec<(u128, u16, Duration)>,
+    /// What the phone could not do without an excuse, which makes a dataset invalid.
+    unable: Vec<(u128, String)>,
 }
 
 impl Observer<AnyNode> for Log {
@@ -57,6 +59,17 @@ impl Observer<AnyNode> for Log {
                 effect: FaultEffect::Weakened { by, over },
                 ..
             } => return self.changes.push((at, *by, *over)),
+            EventKind::Reported(Event::Phone(
+                undone @ (ue::Event::PingNotSent { .. }
+                | ue::Event::SessionNotOpened { .. }
+                | ue::Event::SessionNotClosed { .. }
+                | ue::Event::NothingToLeave),
+            )) => {
+                if !event.is_excused {
+                    self.unable.push((at, format!("{undone:?}")));
+                }
+                return;
+            }
             EventKind::Reported(Event::Phone(event)) => match event {
                 ue::Event::Measured { gnb, rsrp, .. } => {
                     let level = (self.names[gnb].clone(), rsrp.hundredths());
@@ -125,6 +138,7 @@ fn run_all(yaml: &str) -> (Simulation, Log) {
     simulation.sim.run_until(end, &mut log);
     assert_eq!(simulation.outcome().1, [""; 0], "{yaml}");
     assert_eq!(simulation.wrong_steps(), [""; 0], "{yaml}");
+    assert_eq!(log.unable, [], "{yaml}");
     (simulation, log)
 }
 
@@ -743,17 +757,51 @@ fn nobody_judges_what_meets_a_phone_that_is_just_back() {
 fn nobody_judges_what_meets_a_phone_that_registers_late() {
     let yaml = TWO.replacen("GNBS", "[west]", 1);
     let yaml = yaml.replacen("\ngnbs:", SLOW, 1);
-    let ice = "ice: {at: 1500ms, for: 3s, who: west, do: weaken, by: 80}";
+    for lasts in ["1200ms", "3s"] {
+        let ice = format!("ice: {{at: 1500ms, for: {lasts}, who: west, do: weaken, by: 80}}");
+        let (_, log) = run_all(&format!("{yaml}  {ice}\n"));
+        let registered = (log.said.iter()).find(|(_, said)| *said == "registered");
+        let registered = registered.unwrap().0;
+        assert!(registered > 12_000);
+        for order in ORDERS {
+            for at in (registered - 800..registered + 1500).step_by(100) {
+                let order = format!("order: {{at: {at}ms, who: one, do: {order}}}");
+                run_all(&format!("{yaml}  {ice}\n  {order}\n"));
+            }
+        }
+    }
+}
+
+/// It never hears no gNB, but has to register again with the other one, after ten seconds.
+#[test]
+fn nobody_judges_a_phone_that_loses_one_gnb_and_registers_with_another() {
+    let yaml = TWO.replacen("GNBS", "[west, east]", 1);
+    let yaml = yaml.replacen("\ngnbs:", SLOW, 1);
+    let ice = "ice: {at: 1500ms, who: west, do: weaken, by: 80}";
     let (_, log) = run_all(&format!("{yaml}  {ice}\n"));
+    let said: Vec<_> = log.said.iter().map(|(_, said)| *said).collect();
+    assert!(!said.contains(&"no cell"), "{said:?}");
     let registered = (log.said.iter()).find(|(_, said)| *said == "registered");
     let registered = registered.unwrap().0;
     assert!(registered > 12_000);
-    for after in (100..1500).step_by(100) {
-        let at = registered + after;
-        let order = format!("order: {{at: {at}ms, who: one, do: close_session}}");
-        run_all(&format!("{yaml}  {ice}\n  {order}\n"));
+    for order in ORDERS {
+        for at in (registered - 800..registered + 1500).step_by(100) {
+            let order = format!("order: {{at: {at}ms, who: one, do: {order}}}");
+            run_all(&format!("{yaml}  {ice}\n  {order}\n"));
+        }
     }
 }
+
+/// All that a phone can be told and that the network can do to it.
+const ORDERS: [&str; 7] = [
+    "ping",
+    "open_session, session: 2",
+    "close_session",
+    "register",
+    "deregister",
+    "network_deregister",
+    "network_close_session",
+];
 
 /// Each message needs 90 ms.
 const SLOW: &str = "
