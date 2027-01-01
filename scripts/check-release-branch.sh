@@ -12,11 +12,12 @@ branch=release/${1:?}
 tip=$(git rev-parse --verify "${2:?}^{commit}")
 main=refs/remotes/origin/main # In full, because a tag named origin/main would come first.
 fail() { echo "error: $1" >&2; exit 1; }
-merged() { # commit
-  local bases
-  bases=$(gh api "repos/aruizrab/rusty-core/commits/$1/pulls" \
-    --jq ".[] | select(.merged_at != null and .merge_commit_sha == \"$1\") | .base.ref")
-  grep -qxF "$branch" <<<"$bases" || fail "$1 did not come through a pull request into $branch"
+merged() { # commit, whose title ends in the number of its pull request
+  local number answer=''
+  # The pull requests of a commit cannot be asked for, because GitHub lists merged ones only for commits on main.
+  number=$(git show --no-patch --format=%s "$1" | sed -nE 's/.* \(#([0-9]+)\)$/\1/p')
+  [[ -z $number ]] || answer=$(gh api "repos/aruizrab/rusty-core/pulls/$number" --jq '"\(.merged) \(.merge_commit_sha) \(.base.ref)"')
+  [[ $answer == "true $1 $branch" ]] || fail "$1 did not come through a pull request into $branch"
 }
 
 git merge-base --is-ancestor "${3:-$tip}" "refs/remotes/origin/$branch" || fail "${3:-$tip} is not on $branch"
@@ -27,6 +28,8 @@ for pick in $(git rev-list --reverse "$cut..$tip"); do
   # GitHub adds the number of the pull request to the title, which is that of the original.
   title=$(git show --no-patch --format=%s "$pick" | sed -E 's/ \(#[0-9]+\)$//')
   original=$(TITLE=$title awk 'substr($0, index($0, " ") + 1) == ENVIRON["TITLE"] { print $1 }' <<<"$later")
+  # All fixes of advisories have this title, so the next release could not tell them apart.
+  [[ $title != 'Merge commit from fork' ]] || fail "$pick is the fix of an advisory, which needs a new branch"
   [[ $original =~ ^[0-9a-f]+$ ]] ||
     fail "$pick needs the title of exactly one commit that landed on main after $branch was cut: $title"
   tree=$(git merge-tree --write-tree --merge-base="$original^" "$pick^" "$original") ||

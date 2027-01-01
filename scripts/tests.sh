@@ -533,6 +533,7 @@ landed() { # title, days ago
 due() { # open issues
   echo "$1" >issues
   : >calls
+  git -C due update-ref refs/remotes/origin/main main
   PATH=$repo/bin:$PATH ANSWERS=$repo GH_REPO=o/r due/scripts/release-due.sh >log 2>&1 || echo failed
   head -n 1 calls
 }

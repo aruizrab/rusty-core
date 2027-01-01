@@ -32,8 +32,9 @@ fi
   fail "v${version%-*} is released, so it needs no more candidates"
 
 # Otherwise an old commit of main could become the newest release, without the fixes since then. Those that
-# were picked into another release are in it only if that one has come back to main, with its changelog.
-before=$(git show "$commit^:CHANGELOG.md")
+# were picked into another release are in it only if that one came back to main, with its changelog, before this
+# one was cut from there. A pick of the way back does not count, because it brings only the changelog.
+before=$(git show "$(git merge-base "$commit^" refs/remotes/origin/main):CHANGELOG.md")
 others=$(git tag --list 'v*' | { grep -xE 'v[0-9]+\.[0-9]+\.[0-9]+' || true; } | { grep -vxF "$tag" || true; })
 for other in $others; do
   [[ $(printf '%s\n' "$other" "v${version%-*}" | sort -V | tail -n 1) != "$other" ]] || fail "$other is not older than $tag"

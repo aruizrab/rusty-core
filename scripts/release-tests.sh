@@ -30,7 +30,7 @@ cat >"$work/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" | sed -E 's/ --body-file [^ ]+//' >>"$CALLS"
 case "$1 $2" in
-  'api '*/pulls) jq -r "$4" "$CALLS.pulls" ;;
+  'api '*/pulls/*) jq -r "$4" "$CALLS.pull.${2##*/}" ;;
   api*) echo success ;;
   'pr list') cat "$CALLS.number" ;;
   'release list') cat "$CALLS.published" ;;
@@ -317,8 +317,8 @@ on_branch() { # commit under it, title, and a command that changes something
   git rev-parse HEAD
   git checkout -q main
 }
-merged() { # commits that came through pull requests into the branch
-  printf '%s\n' "$@" | jq -R '{merged_at: "now", merge_commit_sha: ., base: {ref: "release/0.3.0"}}' | jq -s . >"$CALLS.pulls"
+merged() { # commit, the number of its pull request into the branch, and another answer of GitHub
+  jq -n --arg commit "$1" '{merged: true, merge_commit_sha: $commit, base: {ref: "release/0.3.0"}}' | jq "${3:-.}" >"$CALLS.pull.$2"
 }
 prepare() { # commit, version
   git checkout -q --detach "$1"
@@ -331,18 +331,18 @@ try_branch() { # commit under a candidate
 }
 mend() { echo 'fix: mend l (#21)' >>mended; }
 pick=$(on_branch "$before" 'fix: mend l (#21) (#22)' mend)
-merged "$pick"
+merged "$pick" 22
 expect "a candidate from a release branch can be released" pass "$(try_branch "$pick")"
 expect "it lists a pick once, with the number of the original" "- mend l ([#21](https://github.com/aruizrab/rusty-core/pull/21))" \
   "$(git show "$(prepare "$pick" 0.3.0-rc.1):CHANGELOG.md" | grep 'mend l')"
-merged "$before"
-expect "a pick without a pull request is refused" "$pick did not come through a pull request into release/0.3.0" "$(try_branch "$pick")"
-merged "$pick"
-jq '.[0].base.ref = "other"' "$CALLS.pulls" >"$work/other" && cp "$work/other" "$CALLS.pulls"
-expect "so is one that went into another branch" "$pick did not come through a pull request into release/0.3.0" "$(try_branch "$pick")"
-merged "$pick"
-jq '.[0].merged_at = null' "$CALLS.pulls" >"$work/other" && cp "$work/other" "$CALLS.pulls"
-expect "or that was never merged" "$pick did not come through a pull request into release/0.3.0" "$(try_branch "$pick")"
+alone="$pick did not come through a pull request into release/0.3.0"
+merged "$before" 22
+expect "a pick from another pull request is refused" "$alone" "$(try_branch "$pick")"
+merged "$pick" 22 '.base.ref = "other"'
+expect "so is one that went into another branch" "$alone" "$(try_branch "$pick")"
+merged "$pick" 22 '.merged = false'
+expect "or that was never merged" "$alone" "$(try_branch "$pick")"
+merged "$pick" 22
 git push -q origin :refs/heads/release/0.3.0
 git fetch -q --prune origin
 expect "a pick needs its branch" "$pick is not on main" "$(try_branch "$pick")"
@@ -357,7 +357,7 @@ hide() {
 bad() { # title, command
   local commit
   commit=$(on_branch "$before" "$1" "$2")
-  merged "$commit"
+  merged "$commit" 22
   try_branch "$commit" | sed "s/$commit/it/"
 }
 needs='it needs the title of exactly one commit that landed on main after release/0.3.0 was cut'
@@ -371,17 +371,42 @@ merge=$(
   git commit-tree -p "$before" -p "$skipped" -m 'fix: mend l (#21) (#22)' "$tree^{tree}"
 )
 git push -q --force origin "$merge:refs/heads/release/0.3.0"
-merged "$merge"
+merged "$merge" 22
 expect "a merge on the branch is refused" "$merge needs exactly one parent" "$(try_branch "$merge")"
 expect "none of it ran" no "$([[ -e $work/ran ]] && echo yes || echo no)"
 
+# Commits that could be taken for others: two with one title, one that came with a merge, and the fix of an advisory.
+change twice 'fix: mend m (#24)'
+change twice 'fix: mend m (#24)'
+git checkout -q -b fork "$before"
+git commit -q --allow-empty -m 'fix: mend n (#25)'
+git checkout -q main
+git merge -q --no-ff -m 'Merge commit from fork' fork
+git push -q origin main
+twice() { echo 'fix: mend m (#24)' >>twice; }
+expect "a pick of one of two commits with its title is refused" "$needs: fix: mend m (#24)" "$(bad 'fix: mend m (#24) (#22)' twice)"
+expect "so is one of a commit that came with a merge" "$needs: fix: mend n (#25)" "$(bad 'fix: mend n (#25) (#22)' true)"
+expect "and the fix of an advisory" "it is the fix of an advisory, which needs a new branch" "$(bad 'Merge commit from fork (#22)' true)"
+change mended 'fix: mend o (#12) (#26)'
+by_hand() { echo 'fix: mend o (#12) (#26)' >>mended; }
+expect "a pick whose conflict was solved by hand is refused" "it is no exact pick of $(git rev-parse main), which conflicts" \
+  "$(bad 'fix: mend o (#12) (#26) (#22)' by_hand)"
+
 pick=$(on_branch "$before" 'fix: mend l (#21) (#22)' mend)
-release=$(prepare "$pick" 0.3.0)
+merged "$pick" 22
+second=$(on_branch "$pick" 'fix: mend o (#12) (#26) (#27)' by_hand)
+merged "$second" 27
+release=$(
+  git checkout -q --detach "$(prepare "$second" 0.3.0)"
+  git commit -q --amend -m 'chore: release 0.3.0 (#28)'
+  git rev-parse HEAD
+  git checkout -q main
+)
 git push -q origin "$release:refs/heads/release/0.3.0"
-merged "$pick"
+merged "$second" 28
 expect "a release without a pull request is refused" "$release did not come through a pull request into release/0.3.0" \
   "$(released v0.3.0 "$release")"
-merged "$pick" "$release"
+merged "$release" 28
 expect "a release from its branch is not" pass "$(released v0.3.0 "$release")"
 git tag v0.3.0 "$release"
 expect "it can be checked again once it has its tag" pass "$(released v0.3.0 "$release")"
@@ -391,12 +416,27 @@ git show "$release:CHANGELOG.md" >CHANGELOG.md
 sed -i 's/^version = .*/version = "0.3.0"/' Cargo.toml
 git add .
 land 'chore: bring 0.3.0 back (#23)'
+back=$(git rev-parse HEAD)
 expect "the next release knows the last one" 0.3.0 "$(scripts/release-commits.sh --last)"
-expect "and has only what that one lacks" "feat	add k (#20)" "$(scripts/release-commits.sh)"
+expect "and has only what that one lacks" "fix	close a vulnerability, see the [advisories](https://github.com/aruizrab/rusty-core/security/advisories)
+fix	mend m (#24)
+fix	mend m (#24)
+feat	add k (#20)" "$(scripts/release-commits.sh)"
 expect "an older main is refused" "v0.3.0 is not older than v0.2.1-rc.1" \
   "$(released v0.2.1-rc.1 "$(prepare "$skipped" 0.2.1-rc.1)" | tail -n 1)"
 expect "also with a higher version, because it lacks what was picked" "it was made before v0.3.0 came to main" \
   "$(released v0.4.0-rc.1 "$(prepare "$skipped" 0.4.0-rc.1)" | sed 's/^[0-9a-f]* /it /')"
+git checkout -q --detach "$skipped"
+git cherry-pick -X theirs "$back" >/dev/null
+git commit -q --amend -m 'chore: bring 0.3.0 back (#23) (#29)'
+skipped=$(git rev-parse HEAD)
+git push -q origin "$skipped:refs/heads/release/0.4.0"
+git checkout -q main
+merged "$skipped" 29 '.base.ref = "release/0.4.0"'
+expect "also if only the way back is picked onto it" "it was made before v0.3.0 came to main" \
+  "$(released v0.4.0-rc.1 "$(prepare "$skipped" 0.4.0-rc.1)" | tail -n 1 | sed 's/^[0-9a-f]* /it /')"
+land 'fix: mend p (#12) (#30)'
+expect "a title on main keeps both of its numbers" "fix	mend p (#12) (#30)" "$(scripts/release-commits.sh | head -n 1)"
 expect "main can be released again" pass "$(released v0.4.0-rc.1 "$(prepare main 0.4.0-rc.1)")"
 
 git tag v1.0.0
