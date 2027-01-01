@@ -306,14 +306,19 @@ WITH RECURSIVE events AS (FROM 'runs/first/events.parquet'), back AS (
 SELECT name, phone, count(DISTINCT fault) AS struck
 FROM (SELECT *, unnest([node, peer]) AS phone FROM back) WHERE phone SIMILAR TO '(phone|meters)-[0-9]+' -- Your names.
 GROUP BY ALL ORDER BY ALL;
--- When each phone got nothing through to a UPF: pauses of more than 6 s. Choose more than its streams pause by themselves. Without a next one, nothing came until the end.
-WITH RECURSIVE events AS (FROM 'runs/first/events.parquet'), back AS (
-  SELECT time_ns, node, cause FROM events WHERE kind = 'received' AND interface = 'n3' AND node LIKE 'upf%'
+-- When nothing that a phone sent reached a UPF for more than 6 s. Choose more than its streams pause by themselves.
+-- `nothing_after` is the last arrival, or the first burst that it wanted to send if none had arrived yet. Without `until`, nothing came
+-- up to the end, so each phone has such a row: compare it with the end of the run. A phone that had no bursts to send is missing.
+WITH RECURSIVE events AS (FROM 'runs/first/events.parquet'),
+sent AS (SELECT node, min(time_ns) AS time_ns FROM events WHERE name IN ('BurstSent', 'BurstNotSent') GROUP BY node),
+back AS (
+  SELECT time_ns, node, cause FROM events WHERE kind = 'received' AND interface = 'n3' AND name = 'Data'
+    AND node IN (SELECT node FROM events WHERE interface = 'n4')
   UNION ALL SELECT back.time_ns, e.node, e.cause FROM events e JOIN back ON e.id = back.cause
-  WHERE NOT back.node SIMILAR TO '(phone|meters)-[0-9]+')
-SELECT node AS phone, time_ns / 1e9 AS last_arrival, lead(time_ns) OVER (PARTITION BY node ORDER BY time_ns) / 1e9 AS next_arrival
-FROM back WHERE node SIMILAR TO '(phone|meters)-[0-9]+' -- Your names, twice.
-QUALIFY next_arrival IS NULL OR next_arrival - last_arrival > 6 ORDER BY ALL;
+  WHERE back.node NOT IN (SELECT node FROM sent)),
+points AS (SELECT node, time_ns FROM sent UNION SELECT node, time_ns FROM back WHERE node IN (SELECT node FROM sent))
+SELECT node AS phone, time_ns / 1e9 AS nothing_after, lead(time_ns) OVER (PARTITION BY node ORDER BY time_ns) / 1e9 AS until
+FROM points QUALIFY until IS NULL OR until - nothing_after > 6 ORDER BY ALL;
 ```
 
 If there is no DuckDB and nothing may be installed, add `tables: [jsonl]` to `capture`, run again, and read `events.jsonl` with
@@ -325,8 +330,10 @@ Python or `jq`.
 - **Phone and core can disagree.** After a restart of the AMF, a phone thinks that it is registered until it next sends something. The reports
   of phones say what the phones think, and the measurement `RM.RegisteredSubNbrMean` what the AMF knows. (For the interval in which it crashes, take neither: `Mean` is an average, and `Max` the value from before. Read the next one.) The last line of `sim` counts a
   phone only if both agree. Say which one you mean.
-- **No row says who can send data at a moment.** Take what arrived, with the last query above, and say that you did. It only sees phones that had something to send. What phones report is no proof: `BurstSent`
-  says that a phone sent something, not that it arrived. If a fault drops messages between gNB and core, no phone notices.
+- **No row says who can send data at a moment.** Take what arrived, with the last query above, and say that you did. It only sees phones that
+  had bursts to send. `BurstSent` is no proof, because it says that a phone sent something, not that it arrived: if a fault drops messages between
+  gNB and core, a phone that is connected and only sends bursts reports it as always. Others can notice and report `PingNotAnswered`, `RegistrationFailed` or
+  `Disconnected`, so look at those too.
 - Many rows have the same time. To find the last state of a phone, order by `id`, not by `time_ns`.
 - One message has several rows: `sent`, `received`, and `fault` if one struck it. Count only one `kind`.
 - Names of events can change with each version, so look at which ones there are before you filter by one.
