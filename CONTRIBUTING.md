@@ -41,6 +41,8 @@ In the documentation, write `cargo run --` in place of `rusty-core`, and `cargo 
   need to know more than the title says, write it into a new file in
   [`changelog/`](changelog/README.md), not into `CHANGELOG.md`. A new interface or actor, or a secret in
   a new place, goes into the [threat model](docs/threat-model.md).
+- **What a breaking change asks of users.** Its entry in `changelog/` says what they have to change in their files and
+  scripts, and what happens if they do not, above all if nothing warns them.
 - **Spec references**, where code follows a 3GPP rule. [How to write
   them](#references-to-specifications).
 - **An ADR** in [`docs/adr`](docs/adr) for decisions that are costly to reverse.
