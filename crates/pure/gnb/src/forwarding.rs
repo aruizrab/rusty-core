@@ -107,6 +107,15 @@ struct Away {
     timer: Option<TimerId>,
 }
 
+impl Away {
+    /// The flow in which a packet goes on. Our choice, as for a phone that is here: packets of other flows than the
+    /// other gNB asked for go on in one of these. Such a flow can have begun or ended just before.
+    fn flow_for(&self, flow: Qfi) -> Option<Qfi> {
+        let is_wanted = self.flows.contains(&flow);
+        (self.flows.first()).map(|other| if is_wanted { flow } else { *other })
+    }
+}
+
 /// Where another gNB wants the packets of a session.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Onward {
@@ -701,12 +710,17 @@ impl Gnb {
         let Some(away) = self.forwards.away.get(&downlink) else {
             return false;
         };
-        let is_wanted = match packet.container {
-            Some(PduSessionContainer::Downlink(about)) => away.flows.contains(&about.qfi),
-            _ => packet.message == gtpu::Message::EndMarker,
+        let mut container = packet.container;
+        let is_wanted = if let Some(PduSessionContainer::Downlink(about)) = &mut container {
+            let flow = away.flow_for(about.qfi);
+            about.qfi = flow.unwrap_or(about.qfi);
+            flow.is_some()
+        } else {
+            packet.message == gtpu::Message::EndMarker
         };
         let there = Packet {
             teid: away.tunnel,
+            container,
             ..*packet
         };
         // It is as long as before.

@@ -22,7 +22,9 @@ use rusty_core_codec::{
     xnap::{self, CauseRadioNetwork, HandoverRequest, History, UeContext},
 };
 use rusty_core_crypto::key;
-use rusty_core_gnb::{Cell, Config, Downlink, Event, Gnb, Message, Neighbor, Timer, Uplink};
+use rusty_core_gnb::{
+    Capacity, Cell, Config, Downlink, Event, Gnb, Message, Neighbor, Timer, Uplink,
+};
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_sim::Sim;
 use rusty_core_types::{GnbId, PduSessionId, Qfi, Teid};
@@ -127,6 +129,7 @@ pub(crate) fn config() -> Config {
         upfs: [([192, 0, 2, 100].into(), UPF)].into(),
         inactivity_timer: None,
         most_phones: None,
+        capacity: Capacity::default(),
         neighbors: [(OTHER_GNB, neighbor()), (THIRD_GNB, neighbor())].into(),
     }
 }
@@ -253,9 +256,11 @@ pub(crate) fn session(number: u8) -> PduSessionId {
 
 pub(crate) fn flow(id: u8, five_qi: u8) -> QosFlow {
     QosFlow {
+        priority: None,
         id: Qfi::new(id).unwrap(),
         five_qi: FiveQi::new(five_qi).unwrap(),
         rates: None,
+        notifies: false,
         arp: Arp {
             priority: ArpPriority::new(8).unwrap(),
             may_preempt: false,

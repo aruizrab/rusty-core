@@ -8,7 +8,7 @@
 
 mod common;
 
-use core::time::Duration;
+use core::{num::NonZeroU64, time::Duration};
 
 use common::{
     Bench, Did, GNB, OTHER_GNB, OTHER_PHONE, PHONE, THIRD_GNB, UPF, arrive_with, config, connect,
@@ -22,8 +22,9 @@ use common::{
 };
 use rusty_core_codec::{
     gtpu::Packet,
-    ngap::{KGnb, RanUeNgapId, Transfer, Tunnel, TunnelAddress},
+    ngap::{KGnb, QosFlow, RanUeNgapId, Transfer, Tunnel, TunnelAddress},
     rrc::{self, SecondGnbCommand},
+    session::{BitRate, FlowRates},
     xnap::{
         self, Activity, ActivityNotification, AddedSession, Cause, CauseProtocol,
         CauseRadioNetwork, CauseTransport, Changed, NotAdded, NotChanged, Outcome, PhoneChange,
@@ -38,7 +39,7 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::key;
 use rusty_core_gnb::{
-    Command, Config, DataSession, Downlink, DropReason, Event, Message, Timer, Uplink,
+    Capacity, Command, Config, DataSession, Downlink, DropReason, Event, Message, Timer, Uplink,
 };
 use rusty_core_node::{Ctx, Effect, EventId, Input, Node, NodeId, Time, Underway};
 use rusty_core_sim::{Randomness, Seed};
@@ -545,6 +546,7 @@ fn to_change(number: u8) -> SessionToChange {
         ambr: None,
         uplink: None,
         flows: vec![flow(1, 8)],
+        released: vec![],
     }
 }
 
@@ -583,6 +585,17 @@ fn a_flow_that_the_guest_does_not_have_cannot_be_changed() {
     let before: Vec<_> = data(&bench);
     assert_eq!(xn(&mut bench, OTHER_GNB, request), [no_change(unknown)]);
     assert_eq!(data(&bench), before);
+}
+
+/// The runtime asks for flows to find out what goes first in a full cell.
+#[test]
+fn knows_the_flows_of_a_guest() {
+    let bench = serving();
+    let known = |phone, number, id| bench.gnb().flow(phone, session(number), flow(id, 9).id);
+    assert_eq!(known(PHONE, 5, 1), Some(&flow(1, 9)));
+    assert_eq!(known(PHONE, 5, 2), None);
+    assert_eq!(known(PHONE, 9, 1), None);
+    assert_eq!(known(OTHER_PHONE, 5, 1), None);
 }
 
 fn data(bench: &Bench) -> Vec<DataSession> {
@@ -1192,4 +1205,155 @@ fn what_a_second_gnb_does_not_expect_gets_no_answer() {
     let refusal = Did::ToPhone(PHONE, Downlink::Release);
     let done = bench.phone(PHONE, stays(false));
     assert_eq!(done, [refusal, unexpected(PHONE)]);
+}
+
+/// Session 5 with a flow that is guaranteed so many megabits each second.
+fn guaranteed(megabits: u64) -> (SessionToAdd, QosFlow) {
+    let rate = BitRate::new(megabits * 1_000_000).unwrap();
+    let call = QosFlow {
+        rates: Some(FlowRates {
+            guaranteed_downlink: rate,
+            guaranteed_uplink: rate,
+            maximum_downlink: rate,
+            maximum_uplink: rate,
+        }),
+        ..flow(2, 1)
+    };
+    let SessionToAdd(mut session) = to_add(5);
+    session.flows.push(call);
+    (SessionToAdd(session), call)
+}
+
+fn carry(bench: &mut Bench, megabits: u64) -> Vec<Did> {
+    let capacity = Capacity {
+        downlink: NonZeroU64::new(megabits * 1_000_000),
+        uplink: None,
+    };
+    operator(bench, Command::Carry(capacity))
+}
+
+/// A guest with a guaranteed rate of 6 Mbit/s in a cell of 10, and with session 6.
+fn with_guarantee() -> Bench {
+    let mut bench = connected();
+    carry(&mut bench, 10);
+    xn(
+        &mut bench,
+        OTHER_GNB,
+        request(vec![guaranteed(6).0, to_add(6)]),
+    );
+    bench.phone(PHONE, arrive(1, KEY));
+    xn(&mut bench, OTHER_GNB, complete(Outcome::Applied(None)));
+    assert_serves(&bench, &[5, 6]);
+    bench
+}
+
+fn reported(done: &[Did]) -> Vec<&'static str> {
+    let names = done.iter().filter_map(|did| match did {
+        Did::Reported(Event::FlowRefused { stays: true, .. }) => Some("no more room"),
+        Did::Reported(Event::FlowRefused { .. }) => Some("no room"),
+        Did::Reported(Event::RateNotKept { phone: PHONE, .. }) => Some("not kept"),
+        Did::Reported(Event::RateKeptAgain { phone: PHONE, .. }) => Some("kept"),
+        _ => None,
+    });
+    names.collect()
+}
+
+/// The others can come nevertheless. A session does not take a place that it cannot use.
+#[test]
+fn a_session_needs_room_for_all_its_flows() {
+    let mut bench = connected();
+    carry(&mut bench, 5);
+    let done = xn(
+        &mut bench,
+        OTHER_GNB,
+        request(vec![guaranteed(6).0, to_add(6)]),
+    );
+    assert_eq!(reported(&done), ["no room"]);
+    let no_room = radio(CauseRadioNetwork::NoRadioResourcesAvailable);
+    let answer = SNodeAdditionRequestAcknowledge {
+        not_added: Some(NotAdded(vec![RefusedSession {
+            session: session(5),
+            cause: Some(no_room),
+        }])),
+        ..accepted(vec![added(6, 1)])
+    };
+    assert!(done.contains(&to_first(answer)), "{done:?}");
+}
+
+/// The first gNB may have room. If it is busy, this one asks again.
+#[test]
+fn a_session_goes_back_if_the_gnb_cannot_keep_its_rate() {
+    let gives_back = || {
+        to_first(SNodeModificationRequired {
+            first_id: FIRST,
+            second_id: HERE,
+            cause: Some(radio(CauseRadioNetwork::NoRadioResourcesAvailable)),
+            released: Some(ReleasedSessions(some(&[5]))),
+        })
+    };
+    let mut bench = with_guarantee();
+    let done = carry(&mut bench, 5);
+    assert_eq!(reported(&done), ["not kept"]);
+    assert_eq!(done.last(), Some(&gives_back()));
+    let done = xn(&mut bench, OTHER_GNB, NOT_TAKEN_BACK);
+    assert_eq!(done, [not_changed(WRONG_STATE)]);
+    bench.save_and_load();
+    // Nobody hears the same news twice.
+    assert_eq!(bench.run_until(after(3)), [gives_back()]);
+    let done = xn(&mut bench, OTHER_GNB, TAKEN_BACK);
+    assert_eq!(done, [CHANGED]);
+    assert_serves(&bench, &[6]);
+
+    // What has gone back takes no room, although it is still known here for a while.
+    let again = PhoneChange {
+        to_add: vec![guaranteed(5).0],
+        ..PhoneChange::default()
+    };
+    let done = xn(&mut bench, OTHER_GNB, change(again));
+    assert_eq!(reported(&done), [""; 0]);
+    assert_serves(&bench, &[5, 6]);
+}
+
+/// Then there is nothing more to ask for.
+#[test]
+fn a_rate_can_be_kept_again_before_the_session_is_back() {
+    let mut bench = with_guarantee();
+    carry(&mut bench, 5);
+    xn(&mut bench, OTHER_GNB, NOT_TAKEN_BACK);
+    assert_eq!(reported(&carry(&mut bench, 6)), ["kept"]);
+    assert_eq!(bench.run_until(after(60)), []);
+    assert_serves(&bench, &[5, 6]);
+}
+
+/// The core can want more for a flow, or end it.
+#[test]
+fn a_guest_gets_a_higher_rate_only_if_there_is_room() {
+    let mut bench = with_guarantee();
+    let ask = |bench: &mut Bench, flows: Vec<QosFlow>, released| {
+        let to_change = vec![SessionToChange {
+            flows,
+            released,
+            ..to_change(5)
+        }];
+        let done = xn(
+            bench,
+            OTHER_GNB,
+            change(PhoneChange {
+                to_change,
+                ..PhoneChange::default()
+            }),
+        );
+        (reported(&done), done.contains(&CHANGED))
+    };
+    let raised = |megabits| vec![flow(1, 8), guaranteed(megabits).1];
+    assert_eq!(
+        ask(&mut bench, raised(11), vec![]),
+        (vec!["no more room"], false)
+    );
+    assert_eq!(ask(&mut bench, raised(9), vec![]), (vec![], true));
+    let ended = vec![guaranteed(1).1.id];
+    assert_eq!(ask(&mut bench, vec![flow(1, 8)], ended), (vec![], true));
+    assert_eq!(data(&bench)[0].flows, [flow(1, 8)]);
+    // Its place is free.
+    assert_eq!(reported(&carry(&mut bench, 1)), [""; 0]);
 }

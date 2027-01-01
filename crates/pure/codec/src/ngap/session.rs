@@ -15,7 +15,7 @@ use super::{
     Cause, CauseProtocol, Criticality, CriticalityDiagnostics, EncodeError, Fault,
     HandoverAcceptedTransfer, HandoverCommandTransfer, HandoverRefusedTransfer,
     HandoverRequiredTransfer, IeDiagnostics, ModifyConfirmTransfer, ModifyIndicationTransfer,
-    ModifyResponseTransfer, NasPdu, PathNotSwitchedTransfer, PathSwitchTransfer,
+    ModifyResponseTransfer, NasPdu, NotifyTransfer, PathNotSwitchedTransfer, PathSwitchTransfer,
     PathSwitchedTransfer, SourceContainer, TargetContainer, TriggeringMessage,
     aper::{Aper, Decoder, Read, Unreadable, Unwritable, Write, begin_sequence, write_list},
     elements::{encode, message_list},
@@ -23,7 +23,8 @@ use super::{
     ies::{self, Presence, Sending},
 };
 use crate::session::{
-    Ambr, Arp, ArpPriority, BitRate, FiveQi, FlowRates, Protected, SecurityPolicy, SessionType,
+    Ambr, Arp, ArpPriority, BitRate, FiveQi, FlowRates, PriorityLevel, Protected, SecurityPolicy,
+    SessionType,
 };
 
 /// `maxnoofPDUSessions` (TS 38.413 §9.4.7).
@@ -268,7 +269,7 @@ fn write_arp(arp: Arp, range: PriorityRange, to: &mut Writer<'_>) -> Write {
 
 /// Where user traffic is sent: an IP address of the receiver and the number of the
 /// tunnel there (TS 38.413 §9.3.2.2).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Tunnel {
     /// The address.
     pub address: TunnelAddress,
@@ -278,7 +279,7 @@ pub struct Tunnel {
 
 /// The address of a node that receives user traffic (TS 38.413 §9.3.2.4,
 /// TS 38.414 §5.3).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum TunnelAddress {
     /// IPv4.
     V4(Ipv4Addr),
@@ -341,50 +342,62 @@ impl Aper for Tunnel {
 /// A flow that the gNB has to set up (TS 38.413 §9.3.4.1).
 ///
 /// One whose treatment is described instead of numbered is not implemented and counts as not
-/// understood. These are dropped, because the gNB may do without them: values that replace those
-/// of the 5QI, hints for the gNB about the traffic, and the number of a 4G bearer. For a flow with
-/// a guaranteed rate, these are dropped as well: the wish to hear when the gNB cannot keep the
-/// promise, how many packets may get lost, and other rates to fall back to.
+/// understood. These are dropped, because the gNB may do without them: other values that replace those
+/// of the 5QI than its priority level, hints for the gNB about the traffic, and the number of a 4G bearer. For a flow with
+/// a guaranteed rate, these are dropped as well: how many packets may get lost, and other rates to fall back to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct QosFlow {
     /// The flow.
     pub id: Qfi,
     /// How its traffic is treated.
     pub five_qi: FiveQi,
+    /// Which flow goes first, if it is not [what the 5QI says](FiveQi::priority_level).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<PriorityLevel>,
     /// What it may send, if it has a guaranteed rate. A 5QI that needs one
     /// ([`FiveQi::has_guaranteed_rate`]) can come without it. The gNB then reports that it could not
     /// set up the flow (§8.2.1.4). For a 5QI that has none ([`FiveQi::has_no_guaranteed_rate`]), the
     /// receiver ignores this (§9.3.1.12).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rates: Option<FlowRates>,
+    /// Whether the SMF wants to hear when the gNB cannot keep the guaranteed rate, and when it can again
+    /// (TS 23.501 §5.7.2.4). Without `rates`, this does not reach the gNB.
+    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+    pub notifies: bool,
     /// Whether it goes first when there are not enough resources.
     pub arp: Arp,
 }
 
-fn read_five_qi(from: &mut Decoder<'_>) -> Read<FiveQi> {
+/// The 5QI, and its priority level if that is another one than usual (§9.3.1.28).
+fn read_five_qi(from: &mut Decoder<'_>) -> Read<(FiveQi, Option<PriorityLevel>)> {
     // `dynamic5QI` describes the treatment.
     if from.choice(2)? != 0 {
         return Err(Unreadable::NotUnderstood);
     }
     from.sequence(|from, [has_priority, has_window, has_burst]| {
         let number = extensible_octet(from, u8::MAX)?;
-        if has_priority {
-            from.reader.unsigned(1, 127, true)?;
-        }
+        let priority = has_priority.then(|| from.reader.unsigned(1, 127, true));
+        let priority = priority.transpose()?;
+        // The receiver may do without one that it does not know.
+        let priority = priority.and_then(|level| PriorityLevel::new(u8::try_from(level).ok()?));
         for present in [has_window, has_burst] {
             if present {
                 from.reader.unsigned(0, 4095, true)?;
             }
         }
-        FiveQi::new(number).ok_or(Unreadable::NotUnderstood)
+        let five_qi = FiveQi::new(number).ok_or(Unreadable::NotUnderstood)?;
+        Ok((five_qi, priority))
     })
 }
 
-/// `GBR-QosInformation` (§9.3.1.10), which is the same in `XnAP` (TS 38.423 §9.2.3.6).
-impl Aper for FlowRates {
+/// `GBR-QosInformation` (§9.3.1.10), which is the same in `XnAP` (TS 38.423 §9.2.3.6): the rates, and whether
+/// the SMF wants to hear about them.
+struct Guarantee(FlowRates, bool);
+
+impl Aper for Guarantee {
     fn read(from: &mut Decoder<'_>) -> Read<Self> {
         from.sequence(|from, [wants_notice, downlink_loss, uplink_loss]| {
-            let rates = Self {
+            let rates = FlowRates {
                 maximum_downlink: Aper::read(from)?,
                 maximum_uplink: Aper::read(from)?,
                 guaranteed_downlink: Aper::read(from)?,
@@ -398,34 +411,63 @@ impl Aper for FlowRates {
                     from.reader.unsigned(0, 1000, true)?;
                 }
             }
-            Ok(rates)
+            Ok(Self(rates, wants_notice))
         })
     }
 
     fn write(&self, to: &mut Writer<'_>) -> Write {
-        begin_sequence(to, [false; 3]);
-        self.maximum_downlink.write(to)?;
-        self.maximum_uplink.write(to)?;
-        self.guaranteed_downlink.write(to)?;
-        self.guaranteed_uplink.write(to)
+        let Self(rates, wants_notice) = self;
+        begin_sequence(to, [*wants_notice, false, false]);
+        rates.maximum_downlink.write(to)?;
+        rates.maximum_uplink.write(to)?;
+        rates.guaranteed_downlink.write(to)?;
+        rates.guaranteed_uplink.write(to)?;
+        if *wants_notice {
+            to.index(0, 1, true);
+        }
+        Ok(())
     }
 }
 
-/// `QosFlowLevelQosParameters`.
-pub(crate) type Treatment = (FiveQi, Arp, Option<FlowRates>);
+/// `QosFlowLevelQosParameters`: how a flow is treated.
+pub(crate) struct Treatment {
+    five_qi: FiveQi,
+    priority: Option<PriorityLevel>,
+    arp: Arp,
+    guarantee: Option<Guarantee>,
+}
+
+impl Treatment {
+    pub(crate) fn of(self, id: Qfi) -> QosFlow {
+        let (rates, notifies) = (self.guarantee).map_or_default(|it| (Some(it.0), it.1));
+        QosFlow {
+            id,
+            five_qi: self.five_qi,
+            priority: self.priority,
+            rates,
+            notifies,
+            arp: self.arp,
+        }
+    }
+}
 
 pub(crate) fn read_treatment(from: &mut Decoder<'_>, priorities: PriorityRange) -> Read<Treatment> {
     from.sequence(|from, [has_rates, reflective, more_likely]| {
-        let five_qi = read_five_qi(from)?;
+        let (five_qi, priority) = read_five_qi(from)?;
         let arp = read_arp(from, priorities)?;
-        let rates = has_rates.then(|| Aper::read(from)).transpose()?;
+        let guarantee = has_rates.then(|| Aper::read(from)).transpose()?;
         for present in [reflective, more_likely] {
             if present {
                 from.enumerated(1, 0)?;
             }
         }
-        let rates = rates.filter(|_| !five_qi.has_no_guaranteed_rate());
-        Ok((five_qi, arp, rates))
+        let guarantee = guarantee.filter(|_| !five_qi.has_no_guaranteed_rate());
+        Ok(Treatment {
+            five_qi,
+            priority,
+            arp,
+            guarantee,
+        })
     })
 }
 
@@ -433,16 +475,11 @@ impl QosFlow {
     pub(crate) fn read_with(from: &mut Decoder<'_>, priorities: PriorityRange) -> Read<Self> {
         from.sequence(|from, [has_bearer]| {
             let id = Aper::read(from)?;
-            let (five_qi, arp, rates) = read_treatment(from, priorities)?;
+            let treatment = read_treatment(from, priorities)?;
             if has_bearer {
                 from.reader.unsigned(0, 15, true)?;
             }
-            Ok(Self {
-                id,
-                five_qi,
-                rates,
-                arp,
-            })
+            Ok(treatment.of(id))
         })
     }
 
@@ -455,10 +492,13 @@ impl QosFlow {
         self.id.write(to)?;
         begin_sequence(to, [self.rates.is_some(), false, false]);
         to.index(0, 3, false);
-        begin_sequence(to, [false; 3]);
+        begin_sequence(to, [self.priority.is_some(), false, false]);
         to.unsigned(self.five_qi.get().into(), 0, 255, true)?;
+        if let Some(level) = self.priority {
+            to.unsigned(level.get().into(), 1, 127, true)?;
+        }
         write_arp(self.arp, priorities, to)?;
-        self.rates.map_or(Ok(()), |rates| rates.write(to))
+        (self.rates).map_or(Ok(()), |rates| Guarantee(rates, self.notifies).write(to))
     }
 }
 
@@ -475,13 +515,8 @@ impl Aper for FlowToModify {
             if has_bearer {
                 from.reader.unsigned(0, 15, true)?;
             }
-            let (five_qi, arp, rates) = treatment.ok_or(Unreadable::NotUnderstood)?;
-            Ok(Self(QosFlow {
-                id,
-                five_qi,
-                rates,
-                arp,
-            }))
+            let treatment = treatment.ok_or(Unreadable::NotUnderstood)?;
+            Ok(Self(treatment.of(id)))
         })
     }
 
@@ -750,6 +785,7 @@ macro_rules! sequence_transfers {
 sequence_transfers! {
     SetupResponseTransfer, "If there is no flow, or more than 64 in one list.";
     ModifyResponseTransfer, "If there are more than 64 flows in one list.";
+    NotifyTransfer, "If there are more than 64 flows in one list.";
     ModifyIndicationTransfer, "If there is no flow, or more than 64.";
     ModifyConfirmTransfer, "If there is no flow, or more than 64 in one list.";
     SetupFailureTransfer, "If there are more than 256 elements in the diagnostics.";

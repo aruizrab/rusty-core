@@ -186,11 +186,20 @@ pub(crate) const SESSION_LIMIT: Ambr = {
     Ambr { downlink, uplink }
 };
 
-/// Who gets in first when there is no room: all are alike.
+/// Who gets in first when there is no room: all are alike. Only what has a guaranteed rate can take the place
+/// of others, see `flows.rs`.
 pub(crate) const USUAL_ARP: Arp = Arp {
     priority: ArpPriority::new(8).expect("a valid priority"),
     may_preempt: false,
     preemptable: true,
+};
+
+/// How the ordinary flow of a data session is treated if nobody says it: as traffic without special needs
+/// (TS 23.501 §5.7.4).
+pub(crate) const USUAL_QOS: DefaultQos = DefaultQos {
+    five_qi: FiveQi::new(9).expect("a valid number"),
+    arp: USUAL_ARP,
+    priority: None,
 };
 
 /// Every slice has the same SMF.
@@ -211,10 +220,11 @@ pub(crate) fn smf_choices(
 }
 
 /// What a subscriber may do in every slice: open IPv4 sessions with the data network, on
-/// the terms of the operator. `ambr` is the most of each session, if the operator does not decide that.
+/// the terms of the operator. What there is of the rest counts instead: how the ordinary flow of each session is
+/// treated, and the most of the session.
 pub(crate) fn data_networks(
     slices: &[Snssai],
-    ambr: Option<Ambr>,
+    (default_qos, ambr): (Option<DefaultQos>, Option<Ambr>),
 ) -> SmallMap<Snssai, SmallMap<Dnn, SessionData>> {
     let data = SessionData {
         types: Allowed {
@@ -225,7 +235,7 @@ pub(crate) fn data_networks(
             default: SscMode::Mode1,
             other: Vec::new(),
         },
-        default_qos: None,
+        default_qos,
         ambr,
     };
     let networks = SmallMap::from([(internet(), data)]);
@@ -277,11 +287,7 @@ pub(crate) fn smf(
         let network = DataNetwork {
             anchors: anchors.collect(),
             choice,
-            default_qos: DefaultQos {
-                // For traffic without special needs (TS 23.501 §5.7.4).
-                five_qi: FiveQi::new(9).expect("a valid number"),
-                arp: USUAL_ARP,
-            },
+            default_qos: USUAL_QOS,
             ambr: SESSION_LIMIT,
             protection,
         };
