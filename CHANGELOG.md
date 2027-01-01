@@ -8,6 +8,22 @@ says how a new section is made.
 
 ## [Unreleased]
 
+Some streams of a phone can have [flows of their own](docs/scenarios.md#flows-of-their-own) in its data session, also with a guaranteed
+rate, so that a call does not share the rate of a download. New [measurements](docs/datasets.md#measurements) say how busy the cells, links
+and functions with a limit were, and how long things waited there. The [skill for AI agents](docs/ai-agents.md) teaches how to control a
+live core.
+
+**If you used 0.7.0:**
+
+- **Scenario files** need no changes.
+- **Exit codes:** a run without faults whose only limits are [short delays](docs/scenarios.md#runs-with-short-delays), of up to 100 ms, is checked at its
+  end now like one without. If something is wrong then, `sim` gives 3 and the dataset is not valid. Before, `sim` gave 0 and only said what would be wrong.
+- **Events:** the columns stay the same. If things can wait at a [limit](docs/scenarios.md#limits-of-the-network), a run has more rows of the kind
+  `measured`, also with the same seed. All other rows are the same in the examples of 0.7.0.
+- **Snapshots** that 0.7.0 saved cannot be restored.
+
+Everything that is new or different:
+
 ## [0.7.0] - 2026-12-31
 
 Phones can use [two gNBs at once](docs/scenarios.md#two-gnbs-at-once): the second one carries data sessions, and the first one the
