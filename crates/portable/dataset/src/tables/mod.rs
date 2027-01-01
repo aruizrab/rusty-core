@@ -1527,6 +1527,7 @@ gnbs:";
             time: Time::ZERO,
             node: NODE,
             kind,
+            is_excused: false,
         };
         let names = BTreeMap::from([(NODE, "node".to_owned()), (PEER, "peer".to_owned())]);
         let run = Rows::new(steps(), Places::default());
@@ -1774,6 +1775,7 @@ gnbs:";
                 to: PEER,
                 message: Observed::new(&message),
             },
+            is_excused: false,
         };
         recorder.event(&event);
         let under_way = |recorder: &Recorder<_, _>| {

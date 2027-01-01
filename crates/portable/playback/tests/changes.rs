@@ -22,6 +22,7 @@ const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
 const FAULTS: &str = include_str!("../../../../scenarios/faults.yaml");
 const SLICES: &str = include_str!("../../../../scenarios/slice-outages.yaml");
 const POLICIES: &str = include_str!("../../../../scenarios/policy-changes.yaml");
+const TRAFFIC: &str = include_str!("../../../../scenarios/traffic.yaml");
 const MOVING: &str = include_str!("../../../../scenarios/moving-phones.yaml");
 /// Nothing happens in it by itself.
 const EMPTY: &str = "
@@ -310,6 +311,23 @@ fn new_phones_can_go_from_one_gnb_to_another() {
     let more = group.replace("crowd", "more").replace("910", "920");
     let more = more.replace("east", "middle, east");
     check_repeats(&yaml, [&group, restart, LEAVE, &more]);
+}
+
+/// With delays, that takes a moment, in which nothing is wrong. A gNB that does not connect later is.
+#[test]
+fn gnbs_take_a_moment_to_know_each_other() {
+    let (start_of_file, _) = MOVING.split_once("groups:").unwrap();
+    let limits = "limits: {links: {n2: {delay: 8ms}, xn: {delay: 8ms}}}";
+    let rest = "timeline: {}\ncapture: {interfaces: []}\nstop: {at: 20s}\n";
+    let mut playback = start(&format!("{start_of_file}{limits}\n{rest}"));
+    let mut lines = Lines::new(&playback);
+    play_to(&mut playback, 9000, &mut lines);
+    change(&mut playback, &moving(GROUP), &mut lines);
+    for millis in (9000..9700).step_by(3) {
+        play_to(&mut playback, millis, &mut lines);
+        assert_eq!(playback.simulation().outcome().1, [""; 0], "{millis}");
+    }
+    assert!(lines.has("west", "XnSetUp"));
 }
 
 /// Whichever of the two is off when they become neighbors, both know it once it is back.
@@ -1033,6 +1051,95 @@ fn what_phones_should_do_is_known_after_changes_too() {
         for name in all {
             assert_eq!(is_registered(&playback, name), there.contains(&name));
         }
+    }
+}
+
+/// Steps that make everything on these interfaces take this long.
+fn delays(delay: &str) -> String {
+    let steps = ["radio", "n2", "n3", "n4", "n6"].map(|interface| {
+        let who = match interface {
+            "radio" => "gnb-1".to_owned(),
+            _ => format!("{{interface: {interface}}}"),
+        };
+        let what = format!("do: change_limits, delay: {delay}");
+        format!("  delay-{interface}: {{at: 0s, who: {who}, {what}}}\n")
+    });
+    format!("timeline:\n{}", steps.concat())
+}
+
+/// From then on, an order can meet the one before it on the way, also if that came at the moment of the change.
+#[test]
+fn short_delays_can_come_later() {
+    for before in [0, 500] {
+        let mut playback = start(PING);
+        let mut lines = Lines::new(&playback);
+        play_to(&mut playback, 2000, &mut lines);
+        let ping = "timeline: {a: {at: 0s, who: phone-1, do: ping}}";
+        let leave = "timeline: {b: {at: 0s, who: phone-1, do: deregister}}";
+        if before == 0 {
+            change(&mut playback, ping, &mut lines);
+            play_to(&mut playback, 2000, &mut lines);
+        }
+        change(&mut playback, &delays("50ms"), &mut lines);
+        if before > 0 {
+            play_to(&mut playback, 2000 + before, &mut lines);
+            change(&mut playback, ping, &mut lines);
+        }
+        play_to(&mut playback, 2010 + before, &mut lines);
+        change(&mut playback, leave, &mut lines);
+        play_to(&mut playback, 2900, &mut lines);
+        let expected = playback.simulation().expected();
+        assert!(!expected.has_limits);
+        assert_eq!(
+            names(&playback, &expected.unpredictable),
+            ["phone-1"],
+            "{before}"
+        );
+    }
+}
+
+/// It does not matter whether the delays were there when the first of them came, only that it was at that moment.
+#[test]
+fn what_came_at_the_moment_of_the_first_delays_can_be_met() {
+    let deregister = "timeline: {a: {at: 0s, who: phone-1, do: deregister}}";
+    let ping = "timeline: {b: {at: 0s, who: phone-1, do: ping}}";
+    let open = "timeline: {a: {at: 0s, who: phone-1, do: open_session, session: 2}}";
+    let ping_there = "timeline: {b: {at: 0s, who: phone-1, do: ping, session: 2}}";
+    for (first, second, is_unpredictable) in [(deregister, ping, true), (open, ping_there, false)] {
+        let mut playback = start(PING);
+        let mut lines = Lines::new(&playback);
+        play_to(&mut playback, 2500, &mut lines);
+        change(&mut playback, first, &mut lines);
+        play_to(&mut playback, 2500, &mut lines);
+        change(&mut playback, &delays("50ms"), &mut lines);
+        play_to(&mut playback, 2510, &mut lines);
+        change(&mut playback, second, &mut lines);
+        play_to(&mut playback, 2600, &mut lines);
+        let expected = playback.simulation().expected();
+        assert_eq!(
+            !expected.unpredictable.is_empty(),
+            is_unpredictable,
+            "{first}"
+        );
+        assert_eq!(
+            names(&playback, &expected.uncounted_pings),
+            ["phone-1"],
+            "{first}"
+        );
+    }
+}
+
+/// What is on its way then is not missing, although the data sessions were open before the delays came.
+#[test]
+fn packets_can_be_on_their_way_after_short_delays_came_later() {
+    let mut playback = start(TRAFFIC);
+    let mut lines = Lines::new(&playback);
+    play_to(&mut playback, 4000, &mut lines);
+    change(&mut playback, &delays("8ms"), &mut lines);
+    for millis in (4000..6000).step_by(7) {
+        play_to(&mut playback, millis, &mut lines);
+        let wrong = playback.simulation().outcome().1;
+        assert_eq!(wrong, [""; 0], "{millis}");
     }
 }
 

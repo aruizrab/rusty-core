@@ -734,15 +734,15 @@ impl Timeline {
             }
         }
         let due = self.due.pop_front()?;
-        if let Due::Started { cause, gnb, .. } = due
-            && let Some(message) = links.limits.phones_of(gnb)
-        {
+        if let Due::Started { cause, gnb, .. } = due {
             // It heard nothing of a change while it was off.
-            self.due.push_front(Due::Told {
-                cause,
-                to: gnb,
-                message,
-            });
+            for message in links.limits.told_at_start(gnb).rev() {
+                self.due.push_front(Due::Told {
+                    cause,
+                    to: gnb,
+                    message,
+                });
+            }
         }
         self.act_on(due)
     }
@@ -1580,7 +1580,7 @@ impl Timeline {
                     } else {
                         Downlink::Signal
                     };
-                    expected.loses_signal(id);
+                    expected.uncount(id);
                     self.due.push_back(Due::Hears {
                         cause,
                         gnb,
