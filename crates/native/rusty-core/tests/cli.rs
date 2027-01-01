@@ -2239,6 +2239,30 @@ fn a_file_above_a_new_directory_is_no_recording() {
     }
 }
 
+/// Also with a slash at the end, with which the system looks for a directory.
+#[test]
+fn a_recording_never_replaces_a_file() {
+    let path = directory("replaces");
+    std::fs::write(path("file"), "").unwrap();
+    let file = path("file");
+    let slash = path("file/");
+    for args in [
+        ["sim", REGISTRATION, &slash],
+        ["play", REGISTRATION, &file],
+        ["play", REGISTRATION, &slash],
+    ] {
+        let output = run(&args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        let error = String::from_utf8(output.stderr).unwrap();
+        let expected = ": there is something already, so choose another name\n";
+        assert!(error.ends_with(expected), "{error}");
+    }
+    let output = run(&["batch", "--record", &file, REGISTRATION]);
+    assert_eq!(output.status.code(), Some(2));
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("so choose another name"), "{error}");
+}
+
 #[test]
 fn the_option_for_the_version_takes_nothing_else() {
     for args in [

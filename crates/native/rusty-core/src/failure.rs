@@ -70,18 +70,19 @@ pub(crate) const TAKEN: &str = "there is something already, so choose another na
 /// What to say if the system does not allow a recording to begin or to go on.
 pub(crate) fn cannot_record(directory: &Path, error: &io::Error) -> String {
     let shown = directory.display();
-    if error.kind() == ErrorKind::AlreadyExists {
-        if directory.symlink_metadata().is_ok() {
-            return format!("cannot record in {shown}: {TAKEN}");
-        }
-        // The system says the same of a file where a directory above it has to be.
-        let is_file = |above: &Path| above.metadata().is_ok_and(|found| !found.is_dir());
-        if let Some(file) = directory.ancestors().skip(1).find(|above| is_file(above)) {
-            let file = file.display();
-            return format!("cannot record in {shown}: {file} is a file and no directory");
-        }
+    if error.kind() != ErrorKind::AlreadyExists {
+        return format!("cannot record in {shown}: {error}");
     }
-    format!("cannot record in {shown}: {error}")
+    let why = file_above(directory).unwrap_or_else(|| TAKEN.to_owned());
+    format!("cannot record in {shown}: {why}")
+}
+
+/// Names the file that is where a directory above this place has to be. The system says only that
+/// something exists.
+pub(crate) fn file_above(place: &Path) -> Option<String> {
+    let is_file = |above: &&Path| above.metadata().is_ok_and(|found| !found.is_dir());
+    let file = place.ancestors().skip(1).find(is_file)?;
+    Some(format!("{} is a file and no directory", file.display()))
 }
 
 /// Most of what goes wrong elsewhere comes from the system.
