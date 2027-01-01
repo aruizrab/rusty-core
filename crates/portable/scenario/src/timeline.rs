@@ -111,7 +111,7 @@ pub enum What {
 pub struct Decibels {
     /// The least.
     pub from: u8,
-    /// The most.
+    /// The same, or what it always stays below.
     pub to: u8,
 }
 
