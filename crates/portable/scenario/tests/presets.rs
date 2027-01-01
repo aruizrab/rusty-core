@@ -553,6 +553,28 @@ fn a_run_can_be_too_short_for_habits() {
     assert_ne!(differ, own(""));
     assert_eq!(hint(&differ, "12:00", "1min"), Some("7%".to_owned()));
     assert_eq!(hint(&differ, "12:00", "2h"), None);
+    // Many rare streams together are not rare: 25% of 1,000 send something.
+    let stream =
+        |n| format!("s{n}: {{every: {{each_time: {{average: 20h}}}}, uplink: {{size: 1kB}}}}");
+    let streams: Vec<_> = (0..32).map(stream).collect();
+    let many = format!(
+        "{{open_session_after: 1s, behaviors: {{work: {{lasts: 1h, traffic: {{{}}}}}}}}}",
+        streams.join(", ")
+    );
+    assert_eq!(hint(&many, "12:00", "11min"), None);
+    // A hint is rather missing than wrong. In a simulation, 18% send in many short turns, and 25% if half of the phones
+    // have long ones.
+    let turns = |lasts: &str, every: &str| {
+        format!(
+            "{{open_session_after: 1s, behaviors: {{rest: {{lasts: 10s}}, work: {{lasts: {lasts}, \
+             traffic: {{s: {{every: {every}, uplink: {{size: 1kB}}}}}}}}}}, \
+             habits: {{all: {{spend: {{rest: \"50%\", work: \"50%\"}}}}}}}}"
+        )
+    };
+    let short = turns("5s", "{each_time: {average: 20h}}");
+    assert_eq!(hint(&short, "12:00", "8h"), None);
+    let differ = turns("{one_of: {1min: \"50%\", 10h: \"50%\"}}", "50min");
+    assert_eq!(hint(&differ, "12:00", "2h"), None);
     let attacks = own(", misbehave: {do: flood, every: 1s}");
     assert_eq!(hint(&attacks, "12:00", "1min"), None);
 }

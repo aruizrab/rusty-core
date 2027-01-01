@@ -71,7 +71,7 @@ Know this before you use them for a study:
   `validate` gives a hint if fewer than 10% of the phones get to begin a stream before the end, counted
   from the moment at which the first of them can have its data session. It does not count what
   steps do, such as ending sessions early or giving the phones other traffic. Then make the run longer, or give the stream a
-  shorter `every` on purpose.
+  shorter `every` on purpose. The hint can be missing if `habits` have short turns whose streams seldom begin.
 - **Pictures of a video all have the same size** here. Real ones have a large picture now and then, and small ones in between.
 - **Traffic is UDP**, so nothing slows down if the network is full, and what is lost is not sent again.
 - They do not [sleep](https://github.com/aruizrab/rusty-core/issues/721) to save power, or [try

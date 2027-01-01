@@ -40,20 +40,19 @@ pub struct GroupStream {
 }
 
 impl GroupStream {
-    /// The chance in percent of a phone to begin a burst within this time from the start of the stream.
-    pub(crate) fn begins_within(&self, nanos: u64) -> u8 {
+    /// Of 10,000 phones, how many begin a burst within this time from the start of the stream.
+    pub(crate) fn begins_within(&self, nanos: u64) -> u128 {
         let is_within = |start: u64| u128::from(start <= nanos);
         // Of 10,000 starts at a time within `every`, so many are early enough.
         let share = |every: u64| match u128::from(every) {
             0 => 10_000,
             every => (u128::from(nanos) * 10_000 / every).min(10_000),
         };
-        let chance = match &self.first {
+        match &self.first {
             FirstBurst::Every => self.every.average_of(|every| is_within(every) * 10_000),
             FirstBurst::After(first) => first.average_of(|first| is_within(first) * 10_000),
             FirstBurst::Random => self.every.average_of(share),
-        };
-        u8::try_from(chance / 100).unwrap_or(100)
+        }
     }
 }
 
