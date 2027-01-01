@@ -7,6 +7,7 @@
 
 use std::fmt;
 use std::net::Ipv6Addr;
+use std::num::NonZeroU64;
 
 use rusty_core_amf as amf;
 use rusty_core_ausf as ausf;
@@ -370,6 +371,14 @@ fn gnb_command_name(command: &gnb::Command) -> String {
         }
         gnb::Command::TakePhones(None) => "command to take any number of phones",
         gnb::Command::HandOver { .. } => "command to hand over a phone",
+        gnb::Command::Carry(capacity) => {
+            let most = |bits: Option<NonZeroU64>| {
+                let bits = bits.and_then(|bits| BitRate::new(bits.get()));
+                bits.map_or_else(|| "anything".to_owned(), rate)
+            };
+            let (up, down) = (most(capacity.uplink), most(capacity.downlink));
+            return format!("command to guarantee at most {up} up, {down} down");
+        }
         gnb::Command::AddSecond { .. } => "command to use a second gNB",
         gnb::Command::MoveSessions { .. } => "command to move sessions between two gNBs",
         gnb::Command::ReleaseSecond { .. } => "command to stop using a second gNB",
@@ -460,6 +469,7 @@ const fn npcf_name(message: &npcf::Message) -> &'static str {
 /// How much all data sessions of a phone may use together.
 fn limit_of_phones(limit: &pcf::Limit) -> String {
     policy(&pcf::Change {
+        priority: None,
         uplink: limit.uplink,
         downlink: limit.downlink,
         five_qi: None,
@@ -472,11 +482,14 @@ fn policy(change: &pcf::Change) -> String {
         uplink,
         downlink,
         five_qi,
+        priority,
     } = change;
     let uplink = uplink.map(|it| format!("{} up", rate(it)));
     let downlink = downlink.map(|it| format!("{} down", rate(it)));
     let five_qi = five_qi.map(|number| format!("5QI {}", number.get()));
-    list(uplink.into_iter().chain(downlink).chain(five_qi))
+    let priority = priority.map(|level| format!("priority {}", level.get()));
+    let what = uplink.into_iter().chain(downlink);
+    list(what.chain(five_qi).chain(priority))
 }
 
 /// Where a slice goes away or comes back.
@@ -1168,23 +1181,47 @@ fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
             session,
             ambr,
             five_qi,
+            priority,
             flows,
             ..
         } => {
             let (up, down) = (rate(ambr.uplink), rate(ambr.downlink));
             let five_qi = five_qi.get();
+            let priority = priority.map_or_default(|it| format!(", priority {}", it.get()));
             let flows = own_flows(flows);
             format!(
-                "changed session {session} of a phone to {up} up, {down} down, 5QI {five_qi}{flows}"
+                "changed session {session} of a phone to {up} up, {down} down, 5QI {five_qi}{priority}{flows}"
             )
         }
         smf::Event::DataSessionQuiet { session, .. } => {
             format!("gives the radio of session {session} of a phone back, because nothing comes")
         }
+        smf::Event::GuaranteeChanged {
+            session,
+            name,
+            is_kept,
+            ..
+        } => {
+            let what = if *is_kept {
+                "keeps again"
+            } else {
+                "no longer keeps"
+            };
+            format!(
+                "learned that the gNB {what} the rate of {name} in session {session} of a phone"
+            )
+        }
         smf::Event::DataSessionNotChanged {
             session, reason, ..
         } => {
             let reason = match reason {
+                ChangeFailure::Gnb(Some(ngap::Cause::RadioNetwork(
+                    ngap::CauseRadioNetwork::ReleaseDueToPreEmption,
+                ))) => {
+                    return format!(
+                        "changes session {session} of a phone once more, because the gNB ended a flow for a more important one"
+                    );
+                }
                 ChangeFailure::Gnb(Some(cause)) => format!("the gNB refused: {cause}"),
                 ChangeFailure::Gnb(None) => "the gNB did only a part of it".to_owned(),
                 ChangeFailure::Phone(cause) => format!("the phone refused: {cause:?}"),
@@ -1608,6 +1645,54 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
         ),
         gnb::Event::Full => "has as many phones as it takes".to_owned(),
         gnb::Event::Free => "has room for phones again".to_owned(),
+        gnb::Event::FlowRefused {
+            phone,
+            session,
+            flow,
+            stays,
+            importance,
+            ..
+        } => {
+            let of = phone
+                .as_ref()
+                .map_or_default(|phone| format!(" of {}", name(phone)));
+            format!(
+                "has no room for {} flow {flow} of data session {session}{of} is guaranteed, with priority {}",
+                if *stays { "more than" } else { "what" },
+                importance.get()
+            )
+        }
+        gnb::Event::FlowEnded {
+            phone,
+            session,
+            flow,
+            importance,
+            other,
+            ..
+        } => format!(
+            "ended flow {flow} of data session {session} of {}, with priority {}, to make room for one with {}",
+            name(phone),
+            importance.get(),
+            other.get()
+        ),
+        gnb::Event::RateNotKept {
+            phone,
+            session,
+            flow,
+            ..
+        } => format!(
+            "can no longer keep what flow {flow} of data session {session} of {} is guaranteed",
+            name(phone)
+        ),
+        gnb::Event::RateKeptAgain {
+            phone,
+            session,
+            flow,
+            ..
+        } => format!(
+            "keeps again what flow {flow} of data session {session} of {} is guaranteed",
+            name(phone)
+        ),
         gnb::Event::PhonePaged { phone } => format!("called {}", name(phone)),
         gnb::Event::PhoneContextSetUp { phone } => {
             format!("can serve {}", name(phone))
@@ -2444,6 +2529,7 @@ timeline:
 
     fn own_flow((name, flow): (&str, u8)) -> smf::OwnFlow {
         smf::OwnFlow {
+            priority: None,
             name: name.into(),
             flow: Qfi::new(flow).unwrap(),
             five_qi: FiveQi::new(80).unwrap(),

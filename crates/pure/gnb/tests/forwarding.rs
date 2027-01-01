@@ -155,16 +155,17 @@ fn packets_follow_the_phone_until_the_upf_says_that_there_are_no_more() {
     assert_eq!(bench.upf(first), [Did::Forwarded(OTHER_GNB, expected)]);
     assert_eq!(bench.lost(), []);
 
-    // The other gNB did not ask for this flow.
-    assert_eq!(bench.upf(packet_in(flow(2), FROM_UPF, 2)), [LOST]);
-    assert_eq!(bench.lost(), [(PHONE, packets(1))]);
+    // The other gNB did not ask for this flow, so the packet goes on in one that it wants.
+    let did = bench.upf(packet_in(flow(2), FROM_UPF, 2));
+    assert_eq!(did, [Did::Forwarded(OTHER_GNB, packet(THERE, 2))]);
+    assert_eq!(bench.lost(), []);
 
     assert_eq!(
         bench.upf(end(FROM_UPF)),
         [ended(FROM_UPF), Did::Forwarded(OTHER_GNB, end(THERE)),]
     );
     assert_eq!(bench.upf(packet(FROM_UPF, 3)), [LOST]);
-    assert_eq!(bench.lost(), [(PHONE, packets(2))]);
+    assert_eq!(bench.lost(), [(PHONE, packets(1))]);
 }
 
 /// The radio gives back what it had not sent when the phone left.
@@ -190,9 +191,16 @@ fn what_was_not_sent_follows_the_phone() {
         bench.send(PHONE, not_sent(flow(1), 1)),
         [Did::Forwarded(OTHER_GNB, expected)]
     );
-    // The other gNB did not ask for this flow.
-    assert_eq!(bench.send(PHONE, not_sent(flow(2), 2)), [LOST]);
-    assert_eq!(bench.lost(), [(PHONE, packets(10))]);
+    // The other gNB did not ask for this flow, so the packet goes on in one that it wants.
+    let expected = TunnelDatagram {
+        stands_for: Some(packets(10).into()),
+        ..packet(THERE, 2)
+    };
+    assert_eq!(
+        bench.send(PHONE, not_sent(flow(2), 2)),
+        [Did::Forwarded(OTHER_GNB, expected)]
+    );
+    assert_eq!(bench.lost(), []);
     let nas = NasPdu(vec![3]);
     let Did::ToAmf(ngap::Message::NasNonDeliveryIndication(told)) = bench
         .send(PHONE, Message::NotSent(Downlink::Nas(nas.clone())))
@@ -233,8 +241,11 @@ fn packets_still_follow_a_phone_that_has_arrived() {
         bench.upf(packet(FROM_UPF, 1)),
         [forwarded(packet(THERE, 1))]
     );
-    assert_eq!(bench.upf(packet_in(flow(2), FROM_UPF, 2)), [LOST]);
-    assert_eq!(bench.lost(), [(PHONE, packets(1))]);
+    assert_eq!(
+        bench.upf(packet_in(flow(2), FROM_UPF, 2)),
+        [forwarded(packet(THERE, 2))]
+    );
+    assert_eq!(bench.lost(), []);
     assert_eq!(
         bench.upf(end(FROM_UPF)),
         [ended(FROM_UPF), forwarded(end(THERE))]
