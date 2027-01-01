@@ -1743,3 +1743,36 @@ stop:
 fn each_change_of_traffic_does_the_same_when_it_is_added_later() {
     assert_eq!(each_step_later(OTHER_TRAFFIC), 5);
 }
+
+const SWITCHED: &str = r#"
+format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1"]}
+radio: {environment: urban_macro}
+gnbs: {west: {id: 000001/24, tracking_area: "000001", position: {x: 0, y: 0}, inactivity_timer: 4s}}
+gnb_groups:
+  extra: {count: 3, first_id: 000100/24, tracking_area: "000001", grid: {from: {x: 300, y: 0}, spacing: 200, columns: 4}, on_at_start: false}
+phones: {}
+groups:
+  g:
+    count: 6
+    first_supi: imsi-999700000000001
+    gnbs: [west, extra]
+    area: {from: {x: 300, y: 0}, to: {x: 900, y: 9}}
+    open_session_after: 100ms
+    traffic: {up: {every: 1s, uplink: {packets: 1, octets: 100}, downlink: {packets: 2, octets: 300}}}
+timeline:
+  a-join: {at: 0s, who: g, do: register}
+  b-more: {at: 5s, for: 15s, who: extra, do: switch_on, over: 1s}
+  c-less: {at: 9s, for: 4s, who: [west, extra-2], do: switch_off}
+  d-on: {at: 11s, who: west, do: switch_on}
+  e-off: {at: 16s, who: {of: extra, count: 1}, do: switch_off}
+capture: {interfaces: []}
+stop:
+  at: 30s
+"#;
+
+#[test]
+fn each_switch_of_gnbs_does_the_same_when_it_is_added_later() {
+    assert_eq!(each_step_later(SWITCHED), 4);
+}
