@@ -22,17 +22,23 @@ guarantees [no more than it carries](docs/scenarios.md#who-gets-in-when-a-cell-i
     the gNB in the events, and for `RateNotKept` if a step makes the cell smaller.
   - **Another `five_qi`** in a flow or a step `change_policy`, if packets have to wait in a cell. It says now what goes first. Before, it changed nothing
     there. To keep the old order for a flow without a guaranteed rate, or for such a step, write `serving_priority: 90` next to it, which is what the usual 5QI 9 has.
-  - **Steps that wait for `kind: limit` without a `name`** in a cell with a limit of `phones`. They also count the new rows `Refused`, one
-    each time that the cell turns a phone away, so they can begin too early. Say with `name` which row you mean. With `limit: phones` and one cell as
-    `node`, there were only `Full` and `Free`, which take turns. What matters is when the step starts to wait:
-    - **Before the cell is full,** such as from the start of the run: no `nth` becomes `name: Full`, `nth: 2` becomes `name: Free`, and `nth: 3`
+  - **Steps that [wait](docs/scenarios.md#waiting-for-something-to-happen) without a `name`.** They also count the new rows below, so they can begin too early.
+    Say with `name` which row you mean. Above all, this is about `kind: limit` in a cell with a limit of `phones`, which has the new rows `Refused`. With `limit: phones` and one cell as
+    `node`, there were only `Full`, when the cell turned a first phone away, and `Free`, and they take turns. The event tables of a run with 0.8.0 show
+    which of them was the last before the step starts to wait:
+    - **None or `Free`,** such as from the start of the run: no `nth` becomes `name: Full`, `nth: 2` becomes `name: Free`, and `nth: 3`
       becomes `name: Full, nth: 2`.
-    - **While the cell is full,** such as with `at`, `after` or `with`: no `nth` becomes `name: Free`, `nth: 2` becomes `name: Full`, and `nth: 3` becomes
+    - **`Full`,** which can only be with `at`, `after` or `with`: no `nth` becomes `name: Free`, `nth: 2` becomes `name: Full`, and `nth: 3` becomes
       `name: Free, nth: 2`.
+  - **Steps that wait for `Dropped` of a UPF,** with `kind: reported`. They can begin later or never, because the UPF now keeps what comes before it knows
+    the tunnel of the gNB. Before, it dropped that. It reports `Buffered` for it.
 - **`validate` refuses** a step now that waits for the limit of a link between a UPF and a gNB or server that it does not reach. It never began.
-- **Events:** the columns stay the same, but there are more rows, also with the same seed: of the kind `measured` if phones send or get
-  user packets, `Refused` if a cell turns phones away, and `Carry` if a step changes `downlink` or `uplink` of a cell.
-  Messages of the core about flows with a guaranteed rate say more in `data`. All other rows are the same in the examples of 0.8.0.
+- **Events:** the columns stay the same. But there are other rows, also with the same seed:
+  - New are rows of the kind `measured` if phones send or get user packets, `Refused` if a cell turns phones away, and `Carry` if a step changes
+    `downlink` or `uplink` of a cell.
+  - The first answers in a new data session can arrive now where they got lost before, so the rows after that change too. In the examples of 0.8.0,
+    `busy-core`, `faults` and `first-dataset` have such answers.
+  - Messages of the core that open a data session, or are about flows with a guaranteed rate, say more in `data`.
 - **Snapshots** that 0.8.0 saved cannot be restored.
 
 Everything that is new or different:
