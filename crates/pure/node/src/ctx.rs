@@ -25,6 +25,8 @@ pub enum Effect<M, T, E> {
         id: TimerId,
         /// The value to deliver.
         timer: T,
+        /// Whether it follows from the time alone, and not from what the node is handling.
+        is_own: bool,
     },
     /// Forget a timer of this node. Nothing happens if it already expired.
     CancelTimer {
@@ -164,11 +166,21 @@ impl<'a, N: Node> Ctx<'a, N> {
     /// A delay that is too long to express ends at [`Time::MAX`]. To wait
     /// forever, set no timer.
     pub fn set_timer(&mut self, delay: Duration, timer: N::Timer) -> TimerId {
+        self.set(delay, timer, false)
+    }
+
+    /// The same for something that the node would do then anyway, such as by a schedule. So what it is
+    /// handling right now is not the cause, and what follows is no part of a fault that led to this.
+    pub fn set_own_timer(&mut self, delay: Duration, timer: N::Timer) -> TimerId {
+        self.set(delay, timer, true)
+    }
+
+    fn set(&mut self, delay: Duration, timer: N::Timer, is_own: bool) -> TimerId {
         let id = TimerId {
             at: self.now.after(delay),
             event: self.next_id.take_next(),
         };
-        self.effects.push(Effect::SetTimer { id, timer });
+        self.effects.push(Effect::SetTimer { id, timer, is_own });
         id
     }
 
@@ -251,9 +263,10 @@ impl<'a, N: Node> Ctx<'a, N> {
                     to,
                     message: message.into(),
                 },
-                Effect::SetTimer { id, timer } => Effect::SetTimer {
+                Effect::SetTimer { id, timer, is_own } => Effect::SetTimer {
                     id,
                     timer: timer.into(),
+                    is_own,
                 },
                 Effect::CancelTimer { id, timer } => Effect::CancelTimer { id, timer },
                 Effect::Emit { id, event } => Effect::Emit {

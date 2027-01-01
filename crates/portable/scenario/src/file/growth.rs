@@ -345,6 +345,12 @@ impl Growth {
         self.groups.insert(name.clone(), group);
     }
 
+    /// The most streams that a phone has by itself.
+    fn most_streams(&self) -> usize {
+        let parts = self.groups.values().flat_map(|group| &*group.parts);
+        parts.map(|part| part.streams).max().unwrap_or(0)
+    }
+
     fn add_steps(&mut self, steps: &BTreeMap<Name, StepFile>) {
         let all: Vec<_> = steps.iter().collect();
         let numbers: BTreeMap<_, _> = steps.keys().zip(0..).gather();
@@ -374,10 +380,12 @@ impl Growth {
             let crowd = whom.map(|whom| whom.crowd);
             let told = self.phone_steps(step, crowd);
             self.size.phone_steps = self.size.phone_steps.saturating_add(told);
-            if let Some((_, streams)) = step.new_streams() {
+            let of_behavior = || step.behavior.as_ref().map(|_| self.most_streams());
+            let streams = step.new_streams().map(|(_, streams)| streams.count());
+            if let Some(streams) = streams.or_else(of_behavior) {
                 let limit = step.most_members().map_or(u64::MAX, u64::from);
                 let crowd = crowd.unwrap_or_else(|| self.everybody());
-                let streams = (crowd.members().min(limit)).saturating_mul(streams.count() as u64);
+                let streams = (crowd.members().min(limit)).saturating_mul(streams as u64);
                 self.size.streams = self.size.streams.saturating_add(streams);
             }
             self.size.faults += usize::from(step.interferes());

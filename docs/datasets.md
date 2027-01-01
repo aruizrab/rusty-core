@@ -295,7 +295,7 @@ numbers have no sign. They can need all 64 bits, also in `data`, so do not read 
 | `sent` | It sent a message | What the node was handling |
 | `received` | A message arrived. With [limits](#limits), `data` can say how long it waited | Its `sent` row, or the last `fault` or `limit` that did something to it |
 | `lost` | A message or timer was for a node that does not exist | As if it had arrived |
-| `timer_set`, `timer_cancelled` | It set or cancelled a timer | What the node was handling |
+| `timer_set`, `timer_cancelled` | It set or cancelled a timer | What the node was handling. None for what goes on by [habit](scenarios.md#habits) whatever happens: the end of a turn (`Turn`), what a phone begins when its data session opens or a step is over (`Begin`), and the next burst that a server sends by itself (`Push`) |
 | `timer_expired` | A timer expired | Its `timer_set` row |
 | `reported` | The node says that its state changed, or that something went wrong | What the node was handling |
 | `fault` | A [fault](scenarios.md#faults) of the scenario struck a message of the node, or the node itself | The `sent` row of the message, or the `fault` that struck it before. None if it struck a node |
@@ -424,7 +424,27 @@ SELECT time_ns / 1e9 AS second, node, data->>'streams' AS streams
 FROM 'events.parquet' WHERE kind = 'reported' AND name = 'TrafficChanged' ORDER BY id;
 ```
 
-What the phone draws once for the traffic of a step is not in the table [`phones`](#phones).
+What the phone draws once for the traffic of a step is not in the table [`phones`](#phones), unless the step chooses a
+`behavior`.
+
+### What phones do by themselves
+
+A phone with [habits](scenarios.md#habits) reports `Behaves` when it begins something else, and when it opens its data
+session. `behavior` in `data` is the name of it, and `part` the part of its day. `part` is absent if a step chose the
+behavior, or if the phone has just one and no `habits`. While a step gives it other `traffic`, it reports nothing, but
+says it again after the step. A phone that has lost its session or is off does nothing, whatever it last reported.
+
+What a phone does by habit has no fault label, unless it [misbehaves](scenarios.md#attacks-as-a-habit). Each attack then has a
+`Behaves` row and right after it a `Misbehaves` row, whose `id` is the [label](#labels) of all that follows from the attack. When
+it is over, the phone registers again, and that has no label any more. The cause of `Behaves` is the row of the timer `Turn` or `Begin`, which
+has no cause itself. So this is also true if a fault delays the data session of a phone, or if the step that hid the habits is a fault. Only
+what a fault does to a message has its label: that it comes late, for example, and a burst of a server that was overdue because its order came
+late. This counts how often phones began each behavior, by the hour of the run:
+
+```sql
+SELECT time_ns // 3600000000000 AS hour, data->>'behavior' AS behavior, count(*) AS times
+FROM 'events.parquet' WHERE kind = 'reported' AND name = 'Behaves' GROUP BY ALL ORDER BY ALL;
+```
 
 ### Phones
 
@@ -438,7 +458,7 @@ the phones that the scenario lists, then those of each group by their numbers.
 | `group` | Text | Its group, if it is in one |
 | `profile` | Text | Its [profile](scenarios.md#profiles), if it has one |
 | `preset` | Text | The [preset](presets.md) on which its profile builds, such as `simple_phone/1`, if there is one |
-| `values` | JSON | What the seed decided for this phone once and for the whole run, by the key in the scenario. That is whether it sends `real_packets`, if just a share of its group does; the name of its [`contract`](scenarios.md#contracts), if it has one; its `first_renewal` in nanoseconds since the start, if the contract says `random`; its `position` if it stays at one place, in centimeters to the east (`x`) and north (`y`); and the numbers of its [traffic](scenarios.md#traffic) that it drew once, by the way to each, such as `traffic/video/downlink/rate`: times in nanoseconds, sizes in octets, rates in bits per second |
+| `values` | JSON | What the seed decided for this phone once and for the whole run, by the key in the scenario. That is whether it sends `real_packets`, if just a share of its group does; the name of its [`contract`](scenarios.md#contracts), if it has one; its `first_renewal` in nanoseconds since the start, if the contract says `random`; its `position` if it stays at one place, in centimeters to the east (`x`) and north (`y`); and the numbers of its [traffic](scenarios.md#traffic) and its [habits](scenarios.md#habits) that it drew once, by the way to each, such as `traffic/video/downlink/rate`, `behaviors/rest/lasts` or `early_or_late`, which is negative for a phone that is early: times in nanoseconds, sizes in octets, rates in bits per second |
 
 This counts the messages that phones of each profile sent:
 

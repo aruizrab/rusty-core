@@ -218,12 +218,12 @@ fn says_what_is_wrong() {
         (
             "gnb: a, server: near",
             "near",
-            "`server` needs the key `traffic`",
+            "`server` needs the key `traffic`, or `behaviors` of which one has `traffic`",
         ),
         (
             "gnb: a, profile: second, server: near",
             "near",
-            "`server` needs a profile with the key `traffic` in this phone",
+            "`server` needs a profile in this phone that has `traffic`, also in one of its `behaviors`",
         ),
         (
             "gnb: a, slice: \"3\"",
