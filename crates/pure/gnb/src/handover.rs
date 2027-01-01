@@ -839,9 +839,11 @@ impl Gnb {
             (wanted, transfer.map_err(|error| error.setup_failure()))
         });
         let mut sessions: Vec<_> = sessions.collect();
-        sessions.sort_by_key(|(_, transfer)| {
-            (transfer.as_ref()).map_or(u8::MAX, |transfer| Self::importance(&transfer.flows))
-        });
+        if self.can_be_full() {
+            sessions.sort_by_key(|(_, transfer)| {
+                (transfer.as_ref()).map_or(u8::MAX, |transfer| Self::importance(&transfer.flows))
+            });
+        }
         for (wanted, transfer) in sessions {
             let session = wanted.session;
             let same = request.sessions.iter().filter(|it| it.session == session);

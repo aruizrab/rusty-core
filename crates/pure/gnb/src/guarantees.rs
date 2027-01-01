@@ -106,6 +106,12 @@ impl Gnb {
         all.min().unwrap_or(u8::MAX)
     }
 
+    /// Whether a flow with a guaranteed rate may not get in here, so that it matters who is first. Otherwise, data
+    /// sessions stay in the order in which they come.
+    pub(crate) fn can_be_full(&self) -> bool {
+        self.config.capacity != Capacity::default() || !self.connections.in_slices.is_empty()
+    }
+
     /// Whether the gNB keeps to the guaranteed rate of a flow, if it has one.
     #[must_use]
     pub fn keeps_rate(&self, phone: NodeId, session: PduSessionId, flow: Qfi) -> bool {
@@ -124,9 +130,7 @@ impl Gnb {
         if !(has_other_room || is_open) {
             return;
         }
-        let capacity = self.config.capacity;
-        let in_slices = &self.connections.in_slices;
-        if capacity == Capacity::default() && in_slices.is_empty() && self.not_kept.is_empty() {
+        if !self.can_be_full() && self.not_kept.is_empty() {
             return;
         }
         let mut placed = self.placed();

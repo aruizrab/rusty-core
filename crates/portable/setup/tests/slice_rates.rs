@@ -314,3 +314,40 @@ fn the_most_important_flow_gets_in_first_after_a_handover() {
         );
     }
 }
+
+/// Nothing can be full there, so the more important flow changes nothing.
+#[test]
+fn sessions_keep_their_order_in_a_handover_without_limits() {
+    let yaml = TWO_AT_ONCE
+        .replace(
+            "    slice_rate: {\"1\": {uplink: 3Mbps, downlink: 3Mbps}}\n",
+            "",
+        )
+        .replace(
+            "  more: {at: 3s, who: g, do: add_second_gnb, to: east}\n",
+            "",
+        )
+        .replace("    two_gnbs: 100%\n", "")
+        .replace(
+            "capture:",
+            "  go: {at: 11s, who: g, do: hand_over, to: east}\ncapture:",
+        );
+    let without_xn = yaml.replace("position: {x: 0, y: 0}", "position: {x: 0, y: 0}, xn: []");
+    for yaml in [yaml, without_xn] {
+        let scenario = Scenario::parse(&yaml).unwrap_or_else(|problems| panic!("{problems:?}"));
+        let mut simulation = Simulation::new(&scenario).unwrap();
+        let end = Time::from_nanos(20_000_000_000);
+        simulation.sim.run_until(end, &mut Guarantees::default());
+        let id = |wanted: &str| {
+            let mut names = simulation.names.iter();
+            *names.find(|(_, name)| *name == wanted).unwrap().0
+        };
+        let Some(AnyNode::Gnb(east)) = simulation.sim.node(id("east")) else {
+            panic!("east is no gNB")
+        };
+        let sessions = east.data_sessions(id("g-1"));
+        let tunnels: Vec<_> = sessions.map(|(_, session)| session.downlink).collect();
+        assert_eq!(tunnels.len(), 2);
+        assert!(tunnels.is_sorted(), "{tunnels:?}");
+    }
+}

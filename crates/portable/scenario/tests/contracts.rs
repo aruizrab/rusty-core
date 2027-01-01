@@ -739,6 +739,23 @@ fn hints_say_which_guaranteed_rates_a_slice_never_has_room_for() {
     assert_eq!(hints_for("", &one, &two, ""), [true]);
     let much = step("", "downlink: 4Mbps");
     assert_eq!(hints_for("", &one, GAME, &much), [false]);
+    // No phone with this contract sends the stream of the step.
+    let of_others = group(
+        "h",
+        9,
+        1,
+        "open_session_after: 1s, traffic: {z: {every: 1s, uplink: {size: 1kB}}}",
+    );
+    let yaml = with_flows(STREAMS, GAME, &much.replace("[a, c]", "[z]"));
+    let yaml = yaml.replace("  caller: {", &format!("  caller: {{slice_rate: {one}, "));
+    let yaml = yaml.replace("groups: {", &format!("groups: {{{of_others}, "));
+    let (_, hints) = Scenario::parse_with_hints(&yaml).unwrap_or_else(|it| panic!("{it:?}"));
+    assert!(
+        !hints
+            .iter()
+            .any(|hint| hint.message.contains("`slice_rate`")),
+        "{hints:?}"
+    );
 }
 
 /// Without a cell that gets full, the rate of a slice still decides who gets in.
