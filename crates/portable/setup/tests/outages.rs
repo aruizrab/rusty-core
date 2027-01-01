@@ -11,32 +11,32 @@ use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
 use rusty_core_types::collections::BTreeMap;
 use rusty_core_ue as ue;
 
-/// What phones report, with the second, under their names.
+/// What phones report, with the millisecond, under their names.
 #[derive(Default)]
 struct Log {
     names: BTreeMap<NodeId, String>,
-    all: Vec<(String, u64, ue::Event)>,
+    all: Vec<(String, u128, ue::Event)>,
 }
 
 impl Observer<AnyNode> for Log {
     fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
         if let EventKind::Reported(Event::Phone(report)) = event.kind {
             let name = self.names[&event.node].clone();
-            let at = event.time.since(Time::ZERO).as_secs();
+            let at = event.time.since(Time::ZERO).as_millis();
             self.all.push((name, at, report.clone()));
         }
     }
 }
 
 impl Log {
-    /// When phones whose names begin like this reported such a thing.
+    /// In which seconds phones whose names begin like this reported such a thing.
     fn times(&self, phones: &str, is_meant: impl Fn(&ue::Event) -> bool) -> Vec<u64> {
         let all = self
             .all
             .iter()
             .filter(|(name, ..)| name.starts_with(phones));
         all.filter(|(.., report)| is_meant(report))
-            .map(|(_, at, _)| *at)
+            .map(|(_, at, _)| u64::try_from(at / 1000).unwrap())
             .collect()
     }
 }
@@ -245,4 +245,55 @@ fn a_phone_that_leaves_stays_away() {
             .count()
             > 50
     );
+}
+
+/// The UPF learns later than the phone that a data session is open. It keeps what comes for the phone until then, or an app
+/// that asks at once would never get an answer.
+#[test]
+fn apps_get_answers_again_if_messages_of_the_core_take_time() {
+    let reopens = "on_failure: {like: patient, each_try: reopen_session}";
+    let groups = [
+        group("a", 1, "", "on_failure: broken"),
+        group("b", 1001, "", reopens),
+    ];
+    for link in ["n2", "n4", "sbi"] {
+        let (log, _) = run(&format!(
+            "limits: {{links: {{{link}: {{delay: 1ms}}}}}}\ngroups:\n{}{START}  \
+             outage: {{at: 5min, for: 1min, who: internet, do: fail}}\n",
+            groups.concat()
+        ));
+        for group in ["a-", "b-"] {
+            assert_eq!(log.times(group, is_answered).len(), 10, "{link} {group}");
+            let misses = log.times(group, misses_answer);
+            assert!(misses.iter().all(|at| *at < 400), "{link} {misses:?}");
+        }
+    }
+}
+
+/// The timeline can't know that an app is just closing or opening the session again, so that changes nothing.
+#[test]
+fn a_step_can_close_a_session_while_an_app_reopens_it() {
+    let stream = "on_failure: {like: patient, each_try: reopen_session, random_part: \"0%\"}";
+    let scenario = |close: &str| {
+        let group =
+            "a: {count: 1, first_supi: imsi-999700000000001, gnbs: [town], open_session_after: 1s";
+        format!(
+            "limits: {{links: {{n2: {{delay: 5ms}}}}}}\ngroups:\n  {group}, traffic: {{state: {{every: 1min, \
+             uplink: {{size: 200B}}, downlink: {{size: 100B}}, {stream}}}}}}}\ntimeline:\n  \
+             start: {{at: 1s, who: a, do: register}}\n  \
+             outage: {{at: 90s, for: 2min, who: internet, do: fail}}\n{close}"
+        )
+    };
+    let (log, _) = run(&scenario(""));
+    let is_closed = |report: &ue::Event| matches!(report, ue::Event::SessionClosed { .. });
+    let closed = log.all.iter().find(|(.., report)| is_closed(report));
+    let (_, closed, _) = closed.unwrap();
+    for later in 0..40 {
+        let at = closed - 20 + later;
+        let step = format!("  close: {{at: {at}ms, who: a, do: close_session}}\n");
+        let (log, simulation) = run(&scenario(&step));
+        let fails = |report: &ue::Event| matches!(report, ue::Event::SessionNotClosed { .. });
+        assert_eq!(log.times("a-", fails), [] as [u64; 0], "{later}");
+        assert_eq!(phones(&simulation)[0].data_sessions().count(), 0, "{later}");
+    }
 }

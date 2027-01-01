@@ -81,6 +81,9 @@ pub(crate) struct OwnTraffic {
     /// happened.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     taken: Vec<PduSessionId>,
+    /// Those of them that the timeline closes, as soon as they are open again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unwanted: Vec<PduSessionId>,
     /// Whether something that an app does about a failure may have to wait for the network.
     #[serde(default, skip_serializing_if = "core::ops::Not::not")]
     reacts: bool,
@@ -347,6 +350,7 @@ impl OwnTraffic {
             counts: TrafficCounts::default(),
             reopening: Vec::new(),
             taken: Vec::new(),
+            unwanted: Vec::new(),
             reacts: false,
         }
     }

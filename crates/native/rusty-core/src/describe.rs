@@ -2073,11 +2073,13 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
             after,
             gives_up,
         } => {
-            let what = if *gives_up { "gives up" } else { "tries again" };
-            let when = if *gives_up { "for" } else { "after" };
-
+            let what = match (gives_up, after.is_zero()) {
+                (true, _) => format!("gives up for {after:?}"),
+                (false, true) => "tries again at once".to_owned(),
+                (false, false) => format!("tries again after {after:?}"),
+            };
             format!(
-                "got no answer for {stream} in data session {session} (tries: {tries}), and {what} {when} {after:?}"
+                "got no answer for {stream} in data session {session} (tries: {tries}), and {what}"
             )
         }
         ue::Event::AnswersAgain { session, stream } => {

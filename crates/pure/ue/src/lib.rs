@@ -660,6 +660,7 @@ impl Phone {
                     phone.stay(registered, ctx)
                 });
             }
+            Command::CloseSession(session) if self.closes_once_open(session) => {}
             Command::CloseSession(session) => self.advance(ctx, |phone, state, ctx| {
                 if phone.retries.withdraw(session, ctx).is_some() {
                     let reason = SessionFailure::Withdrawn;

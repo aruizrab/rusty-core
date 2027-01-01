@@ -368,6 +368,7 @@ impl Phone {
         };
         own.reacts = false;
         self.open_closed(ctx);
+        self.close_unwanted(ctx);
         let streams = self.traffic.as_ref();
         let streams = streams.map_or(0, |own| own.layer().progress.len());
         for (stream, _) in (0..=u8::MAX).zip(0..streams) {
@@ -486,6 +487,53 @@ impl Phone {
         }
     }
 
+    /// The timeline closes a data session that an app is just closing or opening again. Returns whether it is, because then
+    /// it can't be closed yet, and the timeline can't know that.
+    pub(crate) fn closes_once_open(&mut self, session: PduSessionId) -> bool {
+        let State::Registered(registered) = &mut self.state else {
+            return false;
+        };
+        let Some(own) = &mut self.traffic else {
+            return false;
+        };
+        let sessions = &mut registered.sessions;
+        let is_open = sessions.open().any(|(open, _)| open == session);
+        if !own.taken.contains(&session) || !sessions.has(session) || is_open {
+            return false;
+        }
+        let is_closing = sessions.is_closing(session);
+        sessions.stop_wanting(Some(session));
+        if !is_closing {
+            own.unwanted.push(session);
+            own.reacts = true;
+        }
+        true
+    }
+
+    /// Closes the sessions that the timeline wanted to close while an app opened them.
+    fn close_unwanted(&mut self, ctx: &mut Ctx<'_>) {
+        let Some(own) = &mut self.traffic else { return };
+        for session in core::mem::take(&mut own.unwanted) {
+            let State::Registered(registered) = &self.state else {
+                return;
+            };
+            if registered.sessions.open().any(|(open, _)| open == session) {
+                self.advance(ctx, |phone, state, ctx| match state {
+                    State::Registered(mut registered) => {
+                        phone.close_session(&mut registered, session, ctx);
+                        phone.stay(registered, ctx)
+                    }
+                    state => state,
+                });
+            } else if registered.sessions.has(session)
+                && let Some(own) = &mut self.traffic
+            {
+                own.unwanted.push(session);
+                own.reacts = true;
+            }
+        }
+    }
+
     /// Everything that the modem does ends without a word. Then it registers, and opens the data sessions that the
     /// phone had or wanted, this one at any rate.
     fn restart_modem(&mut self, wanted: Wanted, ctx: &mut Ctx<'_>) {
@@ -514,6 +562,7 @@ impl Phone {
         };
         let is_meant = |other: PduSessionId| session.is_none_or(|session| session == other);
         own.reopening.retain(|wanted| !is_meant(wanted.session));
+        own.unwanted.retain(|other| !is_meant(*other));
         let lines = own.lines.iter_mut();
         for line in lines.filter(|line| is_meant(line.session) && line.is_away()) {
             line.forget_asked(ctx);
