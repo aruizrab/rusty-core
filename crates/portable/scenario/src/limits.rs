@@ -12,8 +12,9 @@ use crate::{FaultInterface, Name, Scenario, UpfLimits, What, as_nanos, as_nanos_
 /// After how long something that waits makes a limit full, if the scenario does not say it. This is our choice.
 const FULL_AFTER: Duration = Duration::from_millis(100);
 
-/// Our choice: the longest packet, with the headers of a tunnel, fits into any queue.
-pub(crate) const MIN_QUEUE: u64 = 2_000;
+/// The octets that the queue of a link, a cell or a UPF has at least. Our choice: the longest packet, with the headers of a
+/// tunnel, fits into any queue.
+pub const MIN_QUEUE: u64 = 2_000;
 
 /// The limits of a scenario.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

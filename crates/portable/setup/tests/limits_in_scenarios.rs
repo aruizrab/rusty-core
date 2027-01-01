@@ -449,6 +449,23 @@ fn a_change_can_repeat() {
     }
 }
 
+/// With a small `scale`, a share of a queue can be less than that.
+#[test]
+fn the_longest_packet_fits_into_a_share_of_a_scaled_queue() {
+    let events = |share: &str| {
+        let step = format!("at: 5s, who: {{interface: n3}}, do: change_limits, queue: {share}");
+        let yaml = with(&[&step]).replacen("limits:\n", "limits:\n  scale: 1%\n", 1);
+        let (mut simulation, mut log) = simulation(&yaml);
+        log.events = Some(Vec::new());
+        simulation.sim.run_until(END, &mut log);
+        log.events.unwrap()
+    };
+    // Of 20 kB, these are 200 B and 2 kB.
+    let short = events("1%");
+    let is_same = ["10%", "20%"].map(|share| events(share) == short);
+    assert_eq!(is_same, [true, false]);
+}
+
 /// Nobody has to leave when the number falls. A gNB that starts again takes as many as before.
 #[test]
 fn a_gnb_takes_as_many_phones_as_the_step_says() {
