@@ -2219,9 +2219,11 @@ fn who_asks_for_help_starts_nothing() {
 
 #[test]
 fn the_option_for_the_version_takes_nothing_else() {
-    let output = run(&["--version", "--help"]);
-    assert_eq!(output.status.code(), Some(0));
-    assert_eq!(output.stdout, run(&["--help"]).stdout);
+    for args in [["--version", "--help"], ["--help", "--version"], ["help", "--version"]] {
+        let output = run(&args);
+        assert_eq!(output.status.code(), Some(0), "{args:?}");
+        assert_eq!(output.stdout, run(&["--help"]).stdout, "{args:?}");
+    }
 
     let output = run(&["--version", "sim"]);
     assert_eq!(output.status.code(), Some(2));

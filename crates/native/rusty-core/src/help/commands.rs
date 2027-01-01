@@ -220,8 +220,8 @@ macro_rules! recording {
 
 const RECORDING: Entry = recording!("");
 const PLAYED_RECORDING: Entry = recording!(
-    "start.json if the recording began later than the run, snapshot.json if the run went on after the recording or \
-     somebody changed the run, "
+    "start.json if the recording began later than the run, snapshot.json if it has only a part of the run or somebody \
+     changed the run, "
 );
 
 const PLAYED: Entry = (
@@ -503,7 +503,7 @@ pub(super) const COMMANDS: &[Command] = &[
             PROBLEMS,
             (
                 "recordings",
-                "A directory for each recording, `recording-1` and so on, with the same files as with `sim`",
+                "A directory for each recording, `recording-1` and so on, with the same files as with `play`",
             ),
         ],
         files: &[("A configuration", SERVER)],
