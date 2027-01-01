@@ -1,7 +1,8 @@
 //! Why the program did not do what somebody wanted, and the exit code that says whether trying
 //! again can help.
 
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
+use std::path::Path;
 use std::process::ExitCode;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +62,18 @@ impl Failure {
     pub(crate) fn code(&self) -> ExitCode {
         ExitCode::from(self.kind as u8)
     }
+}
+
+/// Why nothing can be recorded in a place that has something already.
+pub(crate) const TAKEN: &str = "there is something already, so choose another name";
+
+/// What to say if the system does not allow a recording to begin or to go on.
+pub(crate) fn cannot_record(directory: &Path, error: &io::Error) -> String {
+    let directory = directory.display();
+    if error.kind() == ErrorKind::AlreadyExists {
+        return format!("cannot record in {directory}: {TAKEN}");
+    }
+    format!("cannot record in {directory}: {error}")
 }
 
 /// Most of what goes wrong elsewhere comes from the system.

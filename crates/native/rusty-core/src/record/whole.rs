@@ -7,7 +7,7 @@ use std::io::{self, ErrorKind, Read, Write as _};
 use std::path::{Path, PathBuf};
 
 use super::{create, remove_empty};
-use crate::failure::Failure;
+use crate::failure::{Failure, TAKEN};
 use crate::files::{is_one_file, sync, sync_directory};
 
 /// In the lock file before there is a directory, so that nobody takes that of somebody else for
@@ -46,7 +46,7 @@ impl Unfinished {
         let cannot = |error: &dyn std::fmt::Display| {
             format!("cannot record in {}: {error}", place.display())
         };
-        let refuse = || Failure::wrong(cannot(&"there is something already"));
+        let refuse = || Failure::wrong(cannot(&TAKEN));
         if is_there(place) {
             return Err(refuse());
         }

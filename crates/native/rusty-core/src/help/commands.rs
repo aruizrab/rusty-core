@@ -209,7 +209,7 @@ macro_rules! recording {
             concat!(
                 "events.parquet with all that happened, where each row of the kind `fault` is something that a fault \
                  struck, phones.parquet, a pcapng file for each interface in `capture` of the scenario, metrics.txt, \
-                 scenario.yaml, host.json, ",
+                 scenario.yaml, scenario-full.yaml with the values of presets if it uses some, host.json, ",
                 $more,
                 "manifest.json with the checksums, and validation.json, whose `valid` says whether the recording is \
                  valid. One that a limit ended is not",
@@ -220,8 +220,8 @@ macro_rules! recording {
 
 const RECORDING: Entry = recording!("");
 const PLAYED_RECORDING: Entry = recording!(
-    "start.json if the recording began later than the run, snapshot.json if it has only a part of the run or somebody \
-     changed the run, "
+    "start.json if the recording began later than the run, snapshot.json if it began later or was \
+     stopped earlier than the run, or somebody changed the run, "
 );
 
 const PLAYED: Entry = (

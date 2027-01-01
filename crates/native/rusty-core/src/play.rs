@@ -23,7 +23,7 @@ use rusty_core_node::{Observer, Time};
 use rusty_core_playback::{Playback, Rest, Snapshot};
 use rusty_core_setup::AnyNode;
 
-use crate::failure::Failure;
+use crate::failure::{Failure, cannot_record};
 use crate::{
     cannot_write_output, help, identity, judge,
     limits::{RunLimits, Stopped},
@@ -277,10 +277,6 @@ fn session(
     result.and(printed.map_err(Failure::from))
 }
 
-fn cannot_record(directory: &Path, error: &impl fmt::Display) -> String {
-    format!("cannot record in {}: {error}", directory.display())
-}
-
 /// What somebody can enter.
 #[derive(Clone, Debug, PartialEq)]
 enum Command {
@@ -460,7 +456,8 @@ impl Session<'_> {
         if let Some(problem) = problem.map(ToString::to_string) {
             // It takes nothing more, and has no manifest, so nobody can take it for a complete one.
             if let Some(recording) = self.recording.take() {
-                let problem = cannot_record(recording.directory(), &problem);
+                let place = recording.directory().display();
+                let problem = format!("cannot record in {place}: {problem}");
                 self.fail(problem);
             }
         }
@@ -530,7 +527,8 @@ impl Session<'_> {
                         Ok(()) => problem,
                         Err(error) => format!("{problem}, and it cannot be removed: {error}"),
                     };
-                    tell(&cannot_record(directory, &problem));
+                    let place = directory.display();
+                    tell(&format!("cannot record in {place}: {problem}"));
                     return;
                 }
                 self.recording = Some(recording);
