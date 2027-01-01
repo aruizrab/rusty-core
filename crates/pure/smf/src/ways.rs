@@ -1,10 +1,10 @@
 //! The ways of a session from a gNB to the UPFs, directly or through other UPFs (TS 23.501 §4.2.7,
 //! N9).
 
-use alloc::{collections::BTreeSet, vec::Vec};
+use alloc::vec::Vec;
 
 use rusty_core_node::NodeId;
-use rusty_core_types::{GnbId, Snssai};
+use rusty_core_types::{GnbId, Snssai, collections::BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::Anchor;

@@ -1,11 +1,13 @@
 //! The section `timeline` as written.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 use std::{iter, ptr};
 
 use rusty_core_codec::session::BitRate;
-use rusty_core_types::{Dnn, Gather as _, PduSessionId, Snssai, Tac};
+use rusty_core_types::{
+    Dnn, Gather as _, PduSessionId, Snssai, Tac,
+    collections::{BTreeMap, BTreeSet},
+};
 use schemars::JsonSchema;
 use serde::Deserialize;
 

@@ -275,7 +275,8 @@ fn rules_of_one_request_can_share_a_tunnel() {
         .collect();
     let shared = tunnels[0];
     assert_eq!(shared, tunnels[1]);
-    let different: std::collections::BTreeSet<_> = tunnels.iter().map(|t| t.teid).collect();
+    let different: rusty_core_types::collections::BTreeSet<_> =
+        tunnels.iter().map(|t| t.teid).collect();
     assert_eq!((tunnels.len(), different.len()), (5, 4));
     for tunnel in tunnels {
         assert_eq!(tunnel.addresses, Addresses::V4(N3));

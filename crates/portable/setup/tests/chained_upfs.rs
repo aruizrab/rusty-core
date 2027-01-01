@@ -1,6 +1,5 @@
 //! Sessions that pass several UPFs, through the whole core, against `scenarios/chained-upfs.yaml`.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 
 use rusty_core_codec::pfcp::{self, Body};
@@ -8,6 +7,7 @@ use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
 use rusty_core_smf::{self as smf, NoUpf, UpfReason};
+use rusty_core_types::collections::{BTreeMap, BTreeSet};
 use rusty_core_ue as ue;
 use rusty_core_upf as upf;
 

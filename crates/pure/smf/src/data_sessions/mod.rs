@@ -15,7 +15,7 @@ mod updates;
 mod usage;
 mod wake;
 
-use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
+use alloc::{boxed::Box, vec::Vec};
 use core::{net::Ipv4Addr, time::Duration};
 
 use rusty_core_codec::{
@@ -35,7 +35,9 @@ use rusty_core_codec::{
     },
 };
 use rusty_core_node::{Ctx, NodeId, Time, TimerId};
-use rusty_core_types::{Dnn, GnbId, PduSessionId, Plmn, SmallMap, Snssai, Supi};
+use rusty_core_types::{
+    Dnn, GnbId, PduSessionId, Plmn, SmallMap, Snssai, Supi, collections::BTreeMap,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{

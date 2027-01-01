@@ -5,12 +5,12 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write as _;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
+use rusty_core_types::collections::BTreeMap;
 use serde_json::{Value, json};
 
 const PING: &str = concat!(

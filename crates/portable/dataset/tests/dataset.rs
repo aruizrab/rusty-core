@@ -6,7 +6,6 @@
 )]
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -27,6 +26,7 @@ use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_node::{EventId, EventKind, Input, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::{OpenScenario, Scenario};
 use rusty_core_setup::{AnyNode, Event, Message, SimKeys, Simulation, Timer};
+use rusty_core_types::collections::{BTreeMap, BTreeSet};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 

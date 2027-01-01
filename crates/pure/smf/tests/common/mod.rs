@@ -1,7 +1,7 @@
 //! An SMF and a UPF, and a network between them that can lose, repeat and delay what
 //! they send each other. What the SMF sends others is kept for the test.
 
-use std::{collections::BTreeMap, net::Ipv4Addr, time::Duration};
+use std::{net::Ipv4Addr, time::Duration};
 
 use rand_chacha::ChaCha8Rng;
 use rand_core::SeedableRng;
@@ -14,7 +14,7 @@ use rusty_core_codec::pfcp::{
 };
 use rusty_core_node::{Ctx, Effect, EventId, Input, Node, NodeId, Time};
 use rusty_core_smf::{self as smf, NewSession, NotSent, Smf};
-use rusty_core_types::{Qfi, Teid};
+use rusty_core_types::{Qfi, Teid, collections::BTreeMap};
 use rusty_core_upf::{self as upf, DataNetwork, Gnbs, Upf};
 
 pub(crate) const SMF: NodeId = NodeId::new(1, 0);

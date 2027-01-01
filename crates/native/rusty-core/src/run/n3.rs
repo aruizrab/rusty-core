@@ -1,6 +1,6 @@
 //! N3: UDP datagrams with the packets of phones (TS 29.281 §4.4.2).
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::VecDeque;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::thread;
@@ -9,6 +9,7 @@ use std::time::Duration;
 use rustix::net::sockopt::{set_socket_recv_buffer_size, socket_recv_buffer_size};
 use rusty_core_codec::gtpu::{Message, Packet};
 use rusty_core_codec::traffic::TunnelDatagram;
+use rusty_core_types::collections::{BTreeMap, BTreeSet};
 
 use super::inbox::Inbox;
 

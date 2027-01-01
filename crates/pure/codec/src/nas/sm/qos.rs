@@ -1,10 +1,10 @@
 //! Which flow a packet belongs to, and how that flow is treated
 //! (TS 24.501 §9.11.4.12 and §9.11.4.13).
 
-use alloc::{collections::BTreeSet, vec::Vec};
+use alloc::vec::Vec;
 
 use oxirush_nas::nas_5gs as wire;
-use rusty_core_types::Qfi;
+use rusty_core_types::{Qfi, collections::BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::{

@@ -1,9 +1,7 @@
-use alloc::collections::BTreeMap;
-
 use rusty_core_codec::sbi::{RequestId, nausf::AuthCtxId};
 use rusty_core_crypto::key::{KSeaf, ResStar, exposed};
 use rusty_core_node::{NodeId, TimerId};
-use rusty_core_types::{ServingNetworkName, Supi};
+use rusty_core_types::{ServingNetworkName, Supi, collections::BTreeMap};
 use serde::{Deserialize, Serialize};
 
 use crate::eap::Conversation;

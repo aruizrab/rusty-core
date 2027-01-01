@@ -19,10 +19,7 @@
 //! So each packet takes the way of those before it, and the phone gets them in order. A second gNB
 //! may forget the phone only when nothing goes there any more.
 
-use alloc::{
-    collections::{BTreeMap, BTreeSet, btree_map},
-    vec::Vec,
-};
+use alloc::vec::Vec;
 use core::time::Duration;
 
 use rusty_core_codec::{
@@ -33,7 +30,10 @@ use rusty_core_codec::{
     xnap::{SessionForwarding, UeContextRelease},
 };
 use rusty_core_node::{NodeId, TimerId};
-use rusty_core_types::{Gather as _, PduSessionId};
+use rusty_core_types::{
+    Gather as _, PduSessionId,
+    collections::{BTreeMap, BTreeSet, btree_map},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{

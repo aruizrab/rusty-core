@@ -1,7 +1,7 @@
 //! Sets up a session that passes several UPFs (TS 23.501 §4.2.7, N9), from the one at the data network
 //! to the one at the gNB, because each has to know the tunnel of the next one to send there.
 
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::vec::Vec;
 use core::net::Ipv4Addr;
 
 use rusty_core_codec::{
@@ -10,6 +10,7 @@ use rusty_core_codec::{
     sbi::nsmf::SmContextRef,
 };
 use rusty_core_node::{Ctx, NodeId};
+use rusty_core_types::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::{DataSession, Stage, UserPlane};

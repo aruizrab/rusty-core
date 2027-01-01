@@ -190,7 +190,7 @@ fn bits_of(packets: &Range<u64>, word: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use alloc::collections::BTreeSet;
+    use rusty_core_types::collections::BTreeSet;
 
     use super::*;
 

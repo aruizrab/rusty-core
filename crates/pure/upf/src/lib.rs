@@ -93,11 +93,7 @@ mod rules;
 mod sessions;
 mod usage;
 
-use alloc::{
-    boxed::Box,
-    collections::{BTreeMap, BTreeSet},
-    vec::Vec,
-};
+use alloc::{boxed::Box, vec::Vec};
 use core::{net::Ipv4Addr, time::Duration};
 
 use rusty_core_codec::pfcp::{
@@ -105,7 +101,10 @@ use rusty_core_codec::pfcp::{
     delivery::{Arrival, Datagram, Delivery, Failure, ReplyTo},
 };
 use rusty_core_node::{Ctx, Input, Node, NodeId, Time};
-use rusty_core_types::Teid;
+use rusty_core_types::{
+    Teid,
+    collections::{BTreeMap, BTreeSet},
+};
 use serde::{Deserialize, Serialize};
 
 use association::Association;

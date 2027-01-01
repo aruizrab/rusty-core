@@ -4,11 +4,7 @@
 //! The phone says which gNB it hears better. Its gNB asks the AMF to have that one take it over,
 //! and tells the phone to go once it may.
 
-use alloc::{
-    collections::{BTreeMap, VecDeque},
-    vec,
-    vec::Vec,
-};
+use alloc::{collections::VecDeque, vec, vec::Vec};
 use core::time::Duration;
 
 use rusty_core_codec::{
@@ -25,7 +21,7 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::key::{KGnb, MacI, exposed};
 use rusty_core_node::{NodeId, Time, TimerId};
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{PduSessionId, collections::BTreeMap};
 use serde::{Deserialize, Serialize};
 
 use crate::{

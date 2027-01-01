@@ -1,6 +1,5 @@
 //! One port with its addresses, and what arrives there.
 
-use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 use core::fmt;
 use core::net::{IpAddr, SocketAddr};
@@ -8,6 +7,7 @@ use core::ops::ControlFlow;
 
 use rand_core::Rng;
 use rusty_core_node::Time;
+use rusty_core_types::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::association::Association;

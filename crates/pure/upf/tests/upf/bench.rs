@@ -64,7 +64,7 @@ impl Bench {
             n3_address: N3,
             smfs: [SMF, OTHER_SMF].into(),
             gnbs: Gnbs::Listed([(GNB_ADDRESS, GNB)].into()),
-            upfs: std::collections::BTreeMap::new(),
+            upfs: rusty_core_types::collections::BTreeMap::new(),
             checks_senders: false,
             enforces_rates: false,
             data_networks: [(

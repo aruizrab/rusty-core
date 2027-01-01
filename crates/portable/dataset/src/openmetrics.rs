@@ -1,10 +1,10 @@
 //! The measurements in the text format of `OpenMetrics` 1.0, which Prometheus reads.
 
-use std::collections::BTreeMap;
 use std::io::{self, BufWriter, Write};
 
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent};
 use rusty_core_setup::{AnyNode, Event, Measured, Measurement, Message, Part, Timer};
+use rusty_core_types::collections::BTreeMap;
 
 use crate::node_name;
 

@@ -1,11 +1,9 @@
 //! The functions that packets of phones go through.
 
-use std::collections::BTreeSet;
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use rusty_core_types::Snssai;
+use rusty_core_types::{Snssai, collections::BTreeSet};
 
 use crate::Name;
 

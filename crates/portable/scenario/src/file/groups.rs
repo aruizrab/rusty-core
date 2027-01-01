@@ -1,11 +1,13 @@
 //! The section `groups` as written.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use rusty_core_codec::stream::MAX_STREAMS;
-use rusty_core_types::{Snssai, Supi};
+use rusty_core_types::{
+    Snssai, Supi,
+    collections::{BTreeMap, BTreeSet},
+};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_saphyr::Location;

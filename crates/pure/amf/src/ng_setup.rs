@@ -1,16 +1,16 @@
 //! NG Setup, with which a gNB introduces itself (TS 38.413 §8.7.1).
 
-use alloc::{
-    collections::{BTreeMap, BTreeSet},
-    vec,
-};
+use alloc::vec;
 
 use rusty_core_codec::ngap::{
     Cause, CauseMisc, CauseProtocol, CriticalityDiagnostics, NgSetupFailure, NgSetupRequest,
     NgSetupResponse, PlmnSupport, ServedGuami, SupportedTa, TimeToWait,
 };
 use rusty_core_node::{Ctx, NodeId};
-use rusty_core_types::{Plmn, Snssai, Tac};
+use rusty_core_types::{
+    Plmn, Snssai, Tac,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use crate::{Amf, Config, Event, Gnb, n2::send_ngap};
 

@@ -1,10 +1,7 @@
 //! Which session a phone gets: what it asks for, compared with its subscription and with
 //! what the operator configured.
 
-use alloc::{
-    collections::{BTreeMap, BTreeSet},
-    vec::Vec,
-};
+use alloc::vec::Vec;
 use core::fmt;
 
 use rusty_core_codec::{
@@ -21,7 +18,10 @@ use rusty_core_codec::{
     },
 };
 use rusty_core_node::NodeId;
-use rusty_core_types::{Dnn, GnbId, Snssai};
+use rusty_core_types::{
+    Dnn, GnbId, Snssai,
+    collections::{BTreeMap, BTreeSet},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
