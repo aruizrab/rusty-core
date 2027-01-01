@@ -1,9 +1,11 @@
 //! The UPFs of a network and the servers behind them, as a file describes them.
 
 use std::borrow::Borrow;
-use std::collections::{BTreeMap, BTreeSet};
 
-use rusty_core_types::{Gather as _, Snssai};
+use rusty_core_types::{
+    Gather as _, Snssai,
+    collections::{BTreeMap, BTreeSet},
+};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_saphyr::Location;

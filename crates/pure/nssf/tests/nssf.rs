@@ -6,7 +6,7 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::{collections::BTreeSet, time::Duration};
+use std::time::Duration;
 
 use rusty_core_codec::sbi::{
     Request, RequestId, Response, SubscribedSlices,
@@ -18,7 +18,7 @@ use rusty_core_codec::sbi::{
 use rusty_core_node::{EventKind, Node, NodeId, Observer, RunEvent, Time};
 use rusty_core_nssf::{Command, Config, Event, Message, Nssf, Timer};
 use rusty_core_sim::Sim;
-use rusty_core_types::{AmfSet, Snssai, Tac, Tai};
+use rusty_core_types::{AmfSet, Snssai, Tac, Tai, collections::BTreeSet};
 
 const NSSF: NodeId = NodeId::new(1, 0);
 const AMF: NodeId = NodeId::new(2, 0);

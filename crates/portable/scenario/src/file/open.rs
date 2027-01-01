@@ -1,11 +1,13 @@
 //! What is added to a scenario while it runs.
 
-use std::collections::{BTreeMap, btree_map::Entry};
 use std::fmt::{self, Display};
 use std::marker::PhantomData;
 use std::time::Duration;
 
-use rusty_core_types::{Gather as _, Supi};
+use rusty_core_types::{
+    Gather as _, Supi,
+    collections::{BTreeMap, btree_map::Entry},
+};
 use serde::de::{IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_saphyr::Location;
@@ -279,7 +281,7 @@ fn lines(yaml: &str) -> u64 {
 
 /// Adds `new` to `all`, and reports the names that are there already. `what` says what an old and a new
 /// one with the same name are.
-fn extend<T, N: Ord + Display>(
+fn extend<T, N: Ord + Clone + Display>(
     what: impl Fn(&T, &T) -> &'static str,
     all: &mut BTreeMap<N, T>,
     new: Section<T, N>,

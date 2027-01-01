@@ -1,6 +1,6 @@
 //! Lists of what somebody wants, which are compared with many nodes or events.
 
-use std::collections::BTreeSet;
+use rusty_core_types::collections::BTreeSet;
 
 use crate::Error;
 

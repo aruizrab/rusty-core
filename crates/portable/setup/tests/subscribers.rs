@@ -1,10 +1,8 @@
 //! From a scenario file to the subscribers of the core.
 
-use std::collections::BTreeMap;
-
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{SimKeys, subscribers};
-use rusty_core_types::Supi;
+use rusty_core_types::{Supi, collections::BTreeMap};
 use rusty_core_udm::{InvalidSlices, SequenceNumber, SubscribedSlices, Subscriber};
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/one-phone.yaml");

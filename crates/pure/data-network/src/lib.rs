@@ -11,7 +11,6 @@
 
 extern crate alloc;
 
-use alloc::collections::{BTreeMap, BTreeSet};
 use core::net::{Ipv4Addr, SocketAddrV4};
 
 use rusty_core_codec::{
@@ -21,6 +20,7 @@ use rusty_core_codec::{
     traffic::{Amount, IpPacket},
 };
 use rusty_core_node::{Ctx, Input, Node, NodeId, Time, TimerId};
+use rusty_core_types::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 /// What a data network is connected to.

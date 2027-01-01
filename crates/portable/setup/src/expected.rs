@@ -1,12 +1,14 @@
 //! What should be true at the end of a run, worked out from what phones were told so far.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::slice;
 
 use rusty_core_gnb::Uplink;
 use rusty_core_node::{EventKind, NodeId, RunEvent, Time};
 use rusty_core_scenario::{Phone, Scenario, What};
-use rusty_core_types::{Gather as _, PduSessionId, Snssai};
+use rusty_core_types::{
+    Gather as _, PduSessionId, Snssai,
+    collections::{BTreeMap, BTreeSet},
+};
 use rusty_core_ue::{self as ue, Command};
 use serde::{Deserialize, Serialize};
 

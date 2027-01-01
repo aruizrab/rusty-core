@@ -2,11 +2,13 @@
 //!
 //! The keys are in a [file of their own](KeyFile). So this one can be shown and recorded.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
-use rusty_core_types::{Gather as _, GnbId, Plmn, Snssai};
+use rusty_core_types::{
+    Gather as _, GnbId, Plmn, Snssai,
+    collections::{BTreeMap, BTreeSet},
+};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
 

@@ -1,7 +1,6 @@
 //! Examples from the specifications, rejected input and round trips.
 
 use std::{
-    collections::BTreeSet,
     fmt::{Debug, Display},
     format,
     hash::{BuildHasher, BuildHasherDefault, DefaultHasher},
@@ -332,7 +331,10 @@ fn user_plane() {
     let (lower, upper) = (parse::<Dnn>("internet"), parse::<Dnn>("Internet"));
     assert_eq!(lower, upper);
     assert_eq!(upper.to_string(), "Internet");
-    assert_eq!(BTreeSet::from([lower.clone(), upper.clone()]).len(), 1);
+    assert_eq!(
+        crate::collections::BTreeSet::from([lower.clone(), upper.clone()]).len(),
+        1
+    );
     let hasher = BuildHasherDefault::<DefaultHasher>::default();
     assert_eq!(hasher.hash_one(&lower), hasher.hash_one(&upper));
 }

@@ -1,6 +1,5 @@
 //! Tests of the scenario format against `scenarios/one-phone.yaml`.
 
-use std::collections::BTreeSet;
 use std::time::Duration;
 
 use regex_lite::Regex;
@@ -8,7 +7,7 @@ use rusty_core_scenario::{
     Action, Anchor, Interface, MisbehaviorKind, Name, Protection, Scenario, SessionType,
     Subscription, TableFormat, What, json_schema,
 };
-use rusty_core_types::{Dnn, PduSessionId};
+use rusty_core_types::{Dnn, PduSessionId, collections::BTreeSet};
 use serde_json::Value;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/one-phone.yaml");

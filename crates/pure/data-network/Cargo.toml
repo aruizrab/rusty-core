@@ -11,11 +11,11 @@ publish.workspace = true
 [dependencies]
 rusty-core-codec = { path = "../codec" }
 rusty-core-node.workspace = true
+rusty-core-types = { path = "../types" }
 serde.workspace = true
 
 [dev-dependencies]
 rusty-core-sim = { path = "../sim" }
-rusty-core-types = { path = "../types" }
 
 [lints]
 workspace = true
