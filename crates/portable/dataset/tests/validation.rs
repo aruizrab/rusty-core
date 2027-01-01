@@ -460,6 +460,157 @@ fn limits_do_not_make_a_run_invalid() {
     );
 }
 
+/// With short delays, the phone may still be closing its data session when it is told to send a ping. Then nobody can
+/// say what it can do, until it is told to register again. That it has nothing to replay has nothing to do with it.
+#[test]
+fn short_delays_excuse_orders_that_met() {
+    let close = "  y-close: {at: 4500ms, who: phone-1, do: close_session}";
+    let ping = |at: &str| format!("\n  z-{at}: {{at: {at}, who: phone-1, do: ping}}");
+    let delays = "\nlimits: {cell: {delay: 4ms}, links: {n2: {delay: 4ms}}}\ngnbs:";
+    let delayed = |steps: &str| long(steps).replacen("\ngnbs:", delays, 1);
+    let soon = "phone-1 could not send a ping at 4.510000000 s";
+    let late = "phone-1 could not send a ping at 6.000000000 s";
+
+    let met = format!("{close}{}", ping("4510ms"));
+    let apart = format!("{close}{}", ping("6s"));
+    assert_eq!(steps(&long(&met)), (json!([soon]), json!([])));
+    assert_eq!(steps(&delayed(&met)), (json!([]), json!([soon])));
+    assert_eq!(steps(&delayed(&apart)), (json!([late]), json!([])));
+    let both = steps(&delayed(&format!("{met}{}", ping("6s"))));
+    let twice = format!("{soon}, 2 times in all");
+    assert_eq!(both, (json!([]), json!([twice])));
+    let again = "\n  z-again: {at: 6s, who: phone-1, do: register}";
+    let after = steps(&delayed(&format!("{met}{again}{}", ping("8s"))));
+    let last = "phone-1 could not send a ping at 8.000000000 s";
+    assert_eq!(after, (json!([last]), json!([soon])));
+
+    let before = "  a: {at: 500ms, who: phone-1, do: ping}";
+    let early = "phone-1 could not send a ping at 0.500000000 s";
+    let all = steps(&delayed(&format!("{before}\n{met}")));
+    assert_eq!(all, (json!([early]), json!([soon])));
+
+    let replay = "  a: {at: 500ms, who: phone-1, do: replay}";
+    let (problems, notes) = steps(&delayed(&format!("{replay}\n{met}")));
+    assert_eq!(
+        problems,
+        json!(["phone-1 had nothing to replay at 0.500000000 s"])
+    );
+    assert_eq!(notes, json!([soon]));
+
+    // Misbehavior has nothing to do with it, whether it came before or after.
+    let flood = "  a: {at: 500ms, who: phone-1, do: flood, every: 100ms, times: 2}
+  b: {at: 900ms, who: phone-1, do: ping}";
+    let excused = "phone-1 could not send a ping at 0.900000000 s";
+    let all = steps(&delayed(&format!("{flood}\n{met}")));
+    assert_eq!(all, (json!([]), json!([soon, excused])));
+    let flood = "\n  z-a: {at: 5s, who: phone-1, do: flood, every: 100ms, times: 2}";
+    let after = format!("{met}{flood}{}{again}{}", ping("5500ms"), ping("8s"));
+    let excused = "phone-1 could not send a ping at 5.500000000 s";
+    let all = steps(&delayed(&after));
+    assert_eq!(all, (json!([last]), json!([soon, excused])));
+}
+
+/// A ping of a phone whose session has no way to its gNB needs signaling, and closing a session does too. Both can get lost
+/// when the phone goes to another gNB at that moment.
+#[test]
+fn short_delays_excuse_signaling_that_meets_a_handover() {
+    let ping = r#"format: 2
+seed: 3956
+network: {plmn: 999-70, slices: ["1", "2"]}
+radio: {environment: urban_macro}
+gnbs:
+  g0: {id: 000001/24, tracking_area: "000001", position: {x: 0, y: 0}, inactivity_timer: 5s}
+  g1: {id: 000002/24, tracking_area: "000002", position: {x: 400, y: 0}, inactivity_timer: 5s}
+phones: {}
+groups:
+  w: {count: 3, first_supi: imsi-999700000000001, gnbs: [g0,g1], mobility: {model: random_waypoint, speed: 120km/h, pause: 1s}, open_session_after: 1s, area: {from: {x: -100, y: -50}, to: {x: 500, y: 50}}}
+limits: {cell: {delay: 50ms}, links: {n2: {delay: 50ms}, n3: {delay: 50ms}, n4: {delay: 50ms}, n6: {delay: 50ms}, xn: {delay: 50ms}, sbi: {delay: 50ms}}}
+timeline:
+  s0: {at: 2s, who: w, do: register}
+  s2: {at: 27926ms, who: w-2, do: open_session, session: 2}
+  s3: {at: 37040ms, who: w-2, do: ping}
+capture: {interfaces: []}
+stop: {at: 60s}
+"#;
+    let close = r#"format: 2
+seed: 12399
+network: {plmn: 999-70, slices: ["1"]}
+radio: {environment: urban_macro}
+gnbs:
+  g0: {id: 000001/24, tracking_area: "000001", position: {x: 0, y: 0}}
+  g1: {id: 000002/24, tracking_area: "000001", position: {x: 400, y: 0}}
+phones: {}
+groups:
+  w: {count: 1, first_supi: imsi-999700000000001, gnbs: [g0,g1], mobility: {model: random_waypoint, speed: 120km/h, pause: 1s}, open_session_after: 1s, area: {from: {x: -100, y: -50}, to: {x: 500, y: 50}}}
+limits: {cell: {delay: {each_time: {average: 5ms}}}, links: {n2: {delay: {each_time: {average: 5ms}}}, n3: {delay: {each_time: {average: 5ms}}}, n4: {delay: {each_time: {average: 5ms}}}, n6: {delay: {each_time: {average: 5ms}}}, xn: {delay: {each_time: {average: 5ms}}}, sbi: {delay: {each_time: {average: 5ms}}}}}
+timeline:
+  s0: {at: 2s, who: w, do: register}
+  s1: {at: 15071ms, who: w-1, do: deregister}
+  s1b: {at: 24607ms, who: w-1, do: register}
+  s2: {at: 36181ms, who: w-1, do: ping}
+  s3: {at: 48109ms, who: w-1, do: ping}
+  s4: {at: 60051ms, who: w-1, do: register}
+  s5: {at: 69482ms, who: w-1, do: close_session}
+  s5b: {at: 78810ms, who: w-1, do: open_session}
+capture: {interfaces: []}
+stop: {at: 78816ms}
+"#;
+    for (yaml, note) in [
+        (ping, "w-2 could not send a ping at 37.600000000 s"),
+        (close, "w-1 could not open a data session at 78.810000000 s"),
+    ] {
+        let (without, delays) = (without_limits(yaml), steps(yaml));
+        assert_eq!(steps(&without), (json!([]), json!([])));
+        assert_eq!(delays, (json!([]), json!([note])));
+    }
+}
+
+fn without_limits(yaml: &str) -> String {
+    let lines = yaml.lines().filter(|line| !line.starts_with("limits:"));
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+/// A limit that comes later is no reason, but it does not take away the one that was there before.
+#[test]
+fn orders_that_met_have_their_excuse_before_a_limit_comes() {
+    let met = "  y: {at: 4500ms, who: phone-1, do: close_session}
+  z: {at: 4510ms, who: phone-1, do: ping}";
+    let early = "phone-1 could not send a ping at 0.500000000 s";
+    let soon = "phone-1 could not send a ping at 4.510000000 s";
+    let delays = "\nlimits: {links: {n4: {delay: 4ms}, n2: {delay: 4ms}}}\ngnbs:";
+    for later in [
+        "who: gnb-1, do: change_limits, downlink: 10Mbps",
+        "who: {interface: n4}, do: change_limits, delay: 200ms",
+        "who: {interface: n4}, do: change_limits, delay: \"110%\"",
+    ] {
+        let limit = format!("  zz: {{at: 20s, for: 5s, {later}}}");
+        let yaml = long(&format!("{met}\n{limit}")).replacen("\ngnbs:", delays, 1);
+        assert_eq!(steps(&yaml), (json!([]), json!([soon])), "{later}");
+        let ping = "  a: {at: 500ms, who: phone-1, do: ping}";
+        let yaml = long(&format!("{ping}\n{limit}")).replacen("\ngnbs:", delays, 1);
+        assert_eq!(steps(&yaml), (json!([early]), json!([])), "{later}");
+    }
+}
+
+/// Session 2 is only opened at 40 s, and what the phone is told in between does not change that.
+#[test]
+fn short_delays_do_not_excuse_pings_without_end() {
+    let pings = "  o: {at: 3s, who: phone-1, do: open_session}
+  p: {at: 3200ms, who: phone-1, do: ping, session: 2, every: 200ms, times: 50}
+  late: {at: 20s, who: phone-1, do: open_session, session: 2}";
+    let yaml = long(pings);
+    let delays = "\nlimits: {links: {n2: {delay: 4ms}}}\ngnbs:";
+    let delayed = yaml.replacen("\ngnbs:", delays, 1);
+    let all = "phone-1 could not send a ping at 3.200000000 s, 50 times in all";
+    for yaml in [yaml, delayed] {
+        let (problems, _) = steps(&yaml);
+        assert!(
+            problems.as_array().unwrap().contains(&json!(all)),
+            "{problems}"
+        );
+    }
+}
+
 /// A limit excuses only what failed after it was there, and one that limits nothing excuses nothing.
 #[test]
 fn what_failed_before_a_limit_makes_a_run_invalid() {

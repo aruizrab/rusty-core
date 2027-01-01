@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Action, Flow, FunctionLimits, LimitChange, Limited, MessageFault, Name, ProfileName, Scenario,
-    Span, Start, as_nanos, is_off,
+    Span, Start, as_nanos, is_off, limits,
 };
 
 /// Something that happens, under its name in [`Scenario::timeline`].
@@ -312,7 +312,8 @@ impl Who {
 }
 
 impl Scenario {
-    /// Whether something in the network has a limit or takes time, from the start or because of a step.
+    /// Whether something in the network has a limit or a long delay, from the start or because of a step, so that nobody
+    /// can say how a run ends. Short delays change only when things happen.
     #[must_use]
     pub fn has_limits(&self) -> bool {
         let mut steps = self.timeline.values();
@@ -336,6 +337,24 @@ impl Scenario {
         let mut limits = own.chain([&self.limits.all]);
         limits.any(Limited::limits_something)
             || (self.limits.functions.values()).any(FunctionLimits::limits_something)
+    }
+
+    /// How long it can take, because of short [delays](crate::LinkLimits::delay), until everything is done that follows
+    /// from an order to a phone. Zero without them, and also if other limits hold from the start, because then nobody can
+    /// say what happens. If a step sets one, this is about the time before it.
+    #[must_use]
+    pub fn settles_within(&self) -> Duration {
+        if self.starts_with_limits() {
+            return Duration::ZERO;
+        }
+        let own = self.gnbs.values().filter_map(|gnb| gnb.limits.as_ref());
+        let usual = own.chain([&self.limits.all]).flat_map(Limited::delays);
+        let steps = self.timeline.values();
+        let new = steps.filter_map(|step| match &step.what {
+            What::ChangeLimits(change) => change.new_delay(),
+            _ => None,
+        });
+        limits::settles_within(usual.chain(new))
     }
 
     /// How the recording calls each step, at the place of its number.

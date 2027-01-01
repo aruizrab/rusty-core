@@ -116,8 +116,9 @@ impl Hook<AnyNode> for Between {
         true
     }
 
-    fn observe(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+    fn observe(&mut self, event: &RunEvent<'_, Message, Timer, Event>) -> bool {
         self.timeline.observe(event);
+        let is_excused = self.expected.observe(event);
         match &event.kind {
             EventKind::Reported(Event::Phone(ue::Event::Measured { sinr, second, .. })) => {
                 let second = second.map(|second| (second.gnb, second.sinr));
@@ -133,6 +134,7 @@ impl Hook<AnyNode> for Between {
             _ => {}
         }
         self.measurements.add(event);
+        is_excused
     }
 
     fn next_report(&self) -> Option<Time> {
