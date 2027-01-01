@@ -71,7 +71,8 @@ const EXITS: &[(&str, &str)] = &[
     ),
     (
         "2",
-        "There is no such call, field or option, or a field is missing. Nothing was sent",
+        "There is no such call, field or option, or a field is missing. Nothing was sent. In a line of standard \
+         input, such a mistake gives 1",
     ),
 ];
 

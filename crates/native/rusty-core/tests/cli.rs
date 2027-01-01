@@ -2218,6 +2218,21 @@ fn who_asks_for_help_starts_nothing() {
 }
 
 #[test]
+fn the_option_for_the_version_takes_nothing_else() {
+    let output = run(&["--version", "--help"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout, run(&["--help"]).stdout);
+
+    let output = run(&["--version", "sim"]);
+    assert_eq!(output.status.code(), Some(2));
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        error.starts_with("--version takes nothing else\nUsage"),
+        "{error}"
+    );
+}
+
+#[test]
 fn there_is_help_only_for_what_there_is() {
     for (args, expected, place) in [
         (

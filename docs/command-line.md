@@ -86,8 +86,8 @@ Whoever asks for help starts nothing, whatever else is in the command.
   `batch` gives 1 if trying again can help any of its runs, and otherwise 3 if any failed, also because of its scenario. Its 2 is only for
   the command. `call` gives 1 for [every call that fails](control-api.md#command-line), because the core only says why in words.
   If the output cannot be written, `sim` gives 1 although the recording is complete.
-- **What counts as failed:** a run in which a phone or gNB [did not get what it should](scenarios.md#run), unless the scenario has a step
-  that interferes with messages or nodes, such as a fault or a restart. A run in which a step
+- **What counts as failed:** a run in which a phone or gNB [did not get what it should](scenarios.md#run), unless the scenario has
+  [limits](scenarios.md#limits-of-the-network) or a step that interferes with messages or nodes, such as a fault or a restart. A run in which a step
   [never began or was cut short](scenarios.md#waiting-for-something-to-happen) always failed, unless the step is `optional`.
 - **Output:** what happens goes to standard output, and problems go to standard error. A large run prints many lines, so
   send them to a file or through `tail`.
@@ -138,8 +138,6 @@ Output:
                    kind `fault` is something that a fault struck,
                    phones.parquet, a pcapng file for each interface in `capture`
                    of the scenario, metrics.txt, scenario.yaml, host.json,
-                   start.json if it began later than the run, snapshot.json if
-                   it ended before the run or somebody changed that,
                    manifest.json with the checksums, and validation.json, whose
                    `valid` says whether the recording is valid. One that a limit
                    ended is not
@@ -175,13 +173,18 @@ Example:
   rusty-core sim --seed 7 my.yaml runs/first
 
 Exit codes:
-  0  The run ended as it should
+  0  All phones and gNBs got what they should. But in a scenario with limits or
+     a step that interferes (`drop`, `delay`, `change`, `duplicate`, `restart`,
+     `fail` or `disconnect`), they do not count, so read in the last lines what
+     did not work
   1  Something was in the way, such as a full disk or a missing file. Trying
      again can help
   2  The command or the file is wrong, the new directory exists already, or the
      scenario is too large for a limit. Nothing was recorded
-  3  The run failed or reached a limit. It is recorded all the same, and would
-     end like this again, unless the limit was --max-time
+  3  A phone or gNB did not get what it should, a step that is not `optional`
+     never began or was cut short, or the run reached a limit. It is recorded
+     all the same, and would end like this again, unless the limit was
+     --max-time
 
 More:
   rusty-core validate <file>                    Finds mistakes in a scenario
@@ -255,12 +258,14 @@ Example:
   rusty-core batch --seeds 1-3 --record runs/many my.yaml
 
 Exit codes:
-  0  All runs ended as they should
+  0  All runs succeeded. As with `sim`, that does not say that phones got what
+     they should in a scenario with limits or a step that interferes, such as
+     `fail`
   1  Something was in the way of some of them, such as a full disk, a missing
      file or the program of --then. Trying again can help
   2  The command is wrong. Nothing was run
-  3  Runs failed, reached a limit or have a wrong scenario, and trying again
-     would not help any of them
+  3  Runs failed, as with 3 of `sim`, reached a limit or have a wrong scenario,
+     and trying again would not help any of them
 
 More:
   rusty-core sim --help       Has a scenario to start from
@@ -383,10 +388,11 @@ Commands on standard input, one on each line:
                   of the program
   where           Say where the run is
   help            Show this
-  quit            Stop here
+  quit            Stop here, without a check of what phones and gNBs got
                   An empty line repeats the last step or message. After a line
                   with a mistake, it goes on. Without more lines, the program
-                  ends, but plays to the end first if it is playing
+                  ends as with `quit`, but plays to the end first if it is
+                  playing
 
 Output:
   standard output  The hash of the scenario and the seed, and a line for each
@@ -397,23 +403,28 @@ Output:
                    kind `fault` is something that a fault struck,
                    phones.parquet, a pcapng file for each interface in `capture`
                    of the scenario, metrics.txt, scenario.yaml, host.json,
-                   start.json if it began later than the run, snapshot.json if
-                   it ended before the run or somebody changed that,
-                   manifest.json with the checksums, and validation.json, whose
-                   `valid` says whether the recording is valid. One that a limit
-                   ended is not
+                   start.json if the recording began later than the run,
+                   snapshot.json if the run went on after the recording or
+                   somebody changed the run, manifest.json with the checksums,
+                   and validation.json, whose `valid` says whether the recording
+                   is valid. One that a limit ended is not
 
 Example:
   printf 'to 1.5\nsave saved.json\nend\n' | rusty-core play my.yaml
 
 Exit codes:
-  0  The run ended as it should
+  0  All phones and gNBs got what they should. But in a scenario with limits or
+     a step that interferes (`drop`, `delay`, `change`, `duplicate`, `restart`,
+     `fail` or `disconnect`), they do not count, so read in the last lines what
+     did not work
   1  Something was in the way, such as a full disk or a missing file. Trying
      again can help
   2  The command or the file is wrong, the new directory exists already, or the
      scenario is too large for a limit. Nothing was recorded
-  3  The run failed or reached a limit. It is recorded all the same, and would
-     end like this again, unless the limit was --max-time
+  3  A phone or gNB did not get what it should, a step that is not `optional`
+     never began or was cut short, or the run reached a limit. It is recorded
+     all the same, and would end like this again, unless the limit was
+     --max-time
 
 More:
   rusty-core sim --help          Has a scenario to start from
@@ -468,10 +479,11 @@ Commands on standard input, one on each line:
                   of the program
   where           Say where the run is
   help            Show this
-  quit            Stop here
+  quit            Stop here, without a check of what phones and gNBs got
                   An empty line repeats the last step or message. After a line
                   with a mistake, it goes on. Without more lines, the program
-                  ends, but plays to the end first if it is playing
+                  ends as with `quit`, but plays to the end first if it is
+                  playing
 
 Output:
   standard output  The hash of the scenario and the seed, and a line for each
@@ -482,23 +494,28 @@ Output:
                    kind `fault` is something that a fault struck,
                    phones.parquet, a pcapng file for each interface in `capture`
                    of the scenario, metrics.txt, scenario.yaml, host.json,
-                   start.json if it began later than the run, snapshot.json if
-                   it ended before the run or somebody changed that,
-                   manifest.json with the checksums, and validation.json, whose
-                   `valid` says whether the recording is valid. One that a limit
-                   ended is not
+                   start.json if the recording began later than the run,
+                   snapshot.json if the run went on after the recording or
+                   somebody changed the run, manifest.json with the checksums,
+                   and validation.json, whose `valid` says whether the recording
+                   is valid. One that a limit ended is not
 
 Example:
   echo end | rusty-core restore saved.json runs/restored
 
 Exit codes:
-  0  The run ended as it should
+  0  All phones and gNBs got what they should. But in a scenario with limits or
+     a step that interferes (`drop`, `delay`, `change`, `duplicate`, `restart`,
+     `fail` or `disconnect`), they do not count, so read in the last lines what
+     did not work
   1  Something was in the way, such as a full disk or a missing file. Trying
      again can help
   2  The command or the file is wrong, the new directory exists already, or the
      scenario is too large for a limit. Nothing was recorded
-  3  The run failed or reached a limit. It is recorded all the same, and would
-     end like this again, unless the limit was --max-time
+  3  A phone or gNB did not get what it should, a step that is not `optional`
+     never began or was cut short, or the run reached a limit. It is recorded
+     all the same, and would end like this again, unless the limit was
+     --max-time
 
 More:
   rusty-core play --help  How to save a run
@@ -551,10 +568,11 @@ Commands on standard input, one on each line:
                   of the program
   where           Say where the run is
   help            Show this
-  quit            Stop here
+  quit            Stop here, without a check of what phones and gNBs got
                   An empty line repeats the last step or message. After a line
                   with a mistake, it goes on. Without more lines, the program
-                  ends, but plays to the end first if it is playing
+                  ends as with `quit`, but plays to the end first if it is
+                  playing
 
 Output:
   standard output  The hash of the scenario and the seed, and a line for each
@@ -565,23 +583,28 @@ Output:
                    kind `fault` is something that a fault struck,
                    phones.parquet, a pcapng file for each interface in `capture`
                    of the scenario, metrics.txt, scenario.yaml, host.json,
-                   start.json if it began later than the run, snapshot.json if
-                   it ended before the run or somebody changed that,
-                   manifest.json with the checksums, and validation.json, whose
-                   `valid` says whether the recording is valid. One that a limit
-                   ended is not
+                   start.json if the recording began later than the run,
+                   snapshot.json if the run went on after the recording or
+                   somebody changed the run, manifest.json with the checksums,
+                   and validation.json, whose `valid` says whether the recording
+                   is valid. One that a limit ended is not
 
 Example:
   echo end | rusty-core fork saved.json runs/forked
 
 Exit codes:
-  0  The run ended as it should
+  0  All phones and gNBs got what they should. But in a scenario with limits or
+     a step that interferes (`drop`, `delay`, `change`, `duplicate`, `restart`,
+     `fail` or `disconnect`), they do not count, so read in the last lines what
+     did not work
   1  Something was in the way, such as a full disk or a missing file. Trying
      again can help
   2  The command or the file is wrong, the new directory exists already, or the
      scenario is too large for a limit. Nothing was recorded
-  3  The run failed or reached a limit. It is recorded all the same, and would
-     end like this again, unless the limit was --max-time
+  3  A phone or gNB did not get what it should, a step that is not `optional`
+     never began or was cut short, or the run reached a limit. It is recorded
+     all the same, and would end like this again, unless the limit was
+     --max-time
 
 More:
   rusty-core play --help  How to save a run
@@ -673,7 +696,7 @@ Exit codes:
   1  The call failed. Standard error says why, such as `NOT_FOUND: there is no
      run run-7`
   2  There is no such call, field or option, or a field is missing. Nothing was
-     sent
+     sent. In a line of standard input, such a mistake gives 1
 
 More:
   rusty-core serve --help  Starts a core

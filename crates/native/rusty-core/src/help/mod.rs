@@ -94,6 +94,9 @@ pub(crate) fn asked(args: &[OsString]) -> Option<Result<String, String>> {
             _ => Err(about_all("help is about one command at a time".to_owned())),
         });
     }
+    if first == "--version" && others.iter().any(is_help) {
+        return Some(Ok(format!("{USAGE}\n")));
+    }
     // Before anything looks at the others, so that somebody who asks never starts a run.
     let command = find(first).filter(|_| others.iter().any(is_help))?;
     Some(Ok(command.help()))
@@ -101,6 +104,9 @@ pub(crate) fn asked(args: &[OsString]) -> Option<Result<String, String>> {
 
 /// What to write instead of these arguments: about their command if there is one, or else about all.
 pub(crate) fn usage(args: &[OsString]) -> String {
+    if args.first().is_some_and(|first| first == "--version") {
+        return format!("--version takes nothing else\n{USAGE}");
+    }
     let Some(command) = args.first().and_then(find) else {
         let problem = args.first().map(|name| unknown(name) + "\n");
         return problem.unwrap_or_default() + USAGE;

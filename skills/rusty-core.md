@@ -144,9 +144,9 @@ rusty-core batch --seeds 1-20 --record runs/many my.yaml
 - `sim` prints a line for each message. With many phones, that is too much to read, so send it to a file.
 - **Exit code 0 is not the whole answer.** 3 means that a phone or gNB did not get what it should, or that a step that is
   not `optional` never began or was cut short. The run is recorded, and would end like this again. 2 means that the command or the
-  scenario is wrong, and 1 that something else was in the way, such as a full disk. But with a step that interferes with messages or nodes (`drop`, `delay`,
+  scenario is wrong, and 1 that something else was in the way, such as a full disk. But with limits, or a step that interferes with messages or nodes (`drop`, `delay`,
   `change`, `duplicate`, `restart`, `fail`, `disconnect`), a run exits with 0 even if phones or gNBs did not get what they should,
-  and its last lines say what would be wrong without such steps. Read these lines, and report them. The line can be long,
+  and its last lines say what would be wrong without them. Read these lines, and report them. The line can be long,
   because it names each phone.
 - `sim --seed 7` takes another seed than that of the file.
 - A run never overwrites a recording. Choose a new name, and do not delete an old recording without asking.

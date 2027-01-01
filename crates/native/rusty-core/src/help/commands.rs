@@ -101,12 +101,14 @@ pub(crate) const PLAYING: &[Entry] = &[
     ),
     ("where", "Say where the run is"),
     ("help", "Show this"),
-    ("quit", "Stop here"),
+    (
+        "quit",
+        "Stop here, without a check of what phones and gNBs got",
+    ),
     (
         "",
         "An empty line repeats the last step or message. After a line with a mistake, it goes on. Without more \
-         lines, \
-         the program ends, but plays to the end first if it is playing",
+         lines, the program ends as with `quit`, but plays to the end first if it is playing",
     ),
 ];
 
@@ -142,7 +144,12 @@ const WORKED: Entry = ("0", "It worked");
 
 /// What a run can end with.
 const ENDS: &[Entry] = &[
-    ("0", "The run ended as it should"),
+    (
+        "0",
+        "All phones and gNBs got what they should. But in a scenario with limits or a step that interferes (`drop`, \
+         `delay`, `change`, `duplicate`, `restart`, `fail` or `disconnect`), they do not count, so read in the last \
+         lines what did not work",
+    ),
     (
         "1",
         "Something was in the way, such as a full disk or a missing file. Trying again can help",
@@ -154,8 +161,9 @@ const ENDS: &[Entry] = &[
     ),
     (
         "3",
-        "The run failed or reached a limit. It is recorded all the same, and would end like this again, unless \
-         the limit was --max-time",
+        "A phone or gNB did not get what it should, a step that is not `optional` never began or was cut short, or \
+         the run reached a limit. It is recorded all the same, and would end like this again, unless the limit was \
+         --max-time",
     ),
 ];
 
@@ -193,14 +201,27 @@ pub(super) struct Command {
 
 const PROBLEMS: Entry = ("standard error", "What is wrong, and notes");
 
-const RECORDING: Entry = (
-    "<directory>",
-    "events.parquet with all that happened, where each row of the kind `fault` is something that a fault struck, \
-     phones.parquet, a pcapng file for each interface in `capture` of the scenario, metrics.txt, scenario.yaml, \
-     host.json, start.json if it began later than the run, snapshot.json if it ended before the run or somebody \
-     changed that, manifest.json with the checksums, and validation.json, whose `valid` says whether the \
-     recording is \
-     valid. One that a limit ended is not",
+/// With the files that only some commands write.
+macro_rules! recording {
+    ($more:literal) => {
+        (
+            "<directory>",
+            concat!(
+                "events.parquet with all that happened, where each row of the kind `fault` is something that a fault \
+                 struck, phones.parquet, a pcapng file for each interface in `capture` of the scenario, metrics.txt, \
+                 scenario.yaml, host.json, ",
+                $more,
+                "manifest.json with the checksums, and validation.json, whose `valid` says whether the recording is \
+                 valid. One that a limit ended is not",
+            ),
+        )
+    };
+}
+
+const RECORDING: Entry = recording!("");
+const PLAYED_RECORDING: Entry = recording!(
+    "start.json if the recording began later than the run, snapshot.json if the run went on after the recording or \
+     somebody changed the run, "
 );
 
 const PLAYED: Entry = (
@@ -315,7 +336,11 @@ pub(super) const COMMANDS: &[Command] = &[
         ],
         files: &[],
         exits: &[
-            ("0", "All runs ended as they should"),
+            (
+                "0",
+                "All runs succeeded. As with `sim`, that does not say that phones got what they should in a \
+                 scenario with limits or a step that interferes, such as `fail`",
+            ),
             (
                 "1",
                 "Something was in the way of some of them, such as a full disk, a missing file or the program of \
@@ -324,7 +349,8 @@ pub(super) const COMMANDS: &[Command] = &[
             ("2", "The command is wrong. Nothing was run"),
             (
                 "3",
-                "Runs failed, reached a limit or have a wrong scenario, and trying again would not help any of them",
+                "Runs failed, as with 3 of `sim`, reached a limit or have a wrong scenario, and trying again would not \
+                 help any of them",
             ),
         ],
         see: &[
@@ -393,7 +419,7 @@ pub(super) const COMMANDS: &[Command] = &[
         has_limits: true,
         example: "printf 'to 1.5\\nsave saved.json\\nend\\n' | rusty-core play my.yaml",
         input: PLAYING,
-        output: &[PLAYED, ANSWERS, RECORDING],
+        output: &[PLAYED, ANSWERS, PLAYED_RECORDING],
         files: &[],
         exits: ENDS,
         see: &[
@@ -423,7 +449,7 @@ pub(super) const COMMANDS: &[Command] = &[
         has_limits: true,
         example: "echo end | rusty-core restore saved.json runs/restored",
         input: PLAYING,
-        output: &[PLAYED, ANSWERS, RECORDING],
+        output: &[PLAYED, ANSWERS, PLAYED_RECORDING],
         files: &[],
         exits: ENDS,
         see: &[
@@ -435,10 +461,7 @@ pub(super) const COMMANDS: &[Command] = &[
     Command {
         name: "fork",
         takes: "[<option>...] <snapshot> [<directory>]",
-        about: "Goes on from where a run was saved, like `restore`, but as a new run. `parent` in the manifest.json of \
-                \
-                \
-                its \
+        about: "Goes on from where a run was saved, like `restore`, but as a new run. `parent` in the manifest.json of its \
                 recording has the SHA-256 of the snapshot.",
         arguments: &[
             (
@@ -451,7 +474,7 @@ pub(super) const COMMANDS: &[Command] = &[
         has_limits: true,
         example: "echo end | rusty-core fork saved.json runs/forked",
         input: PLAYING,
-        output: &[PLAYED, ANSWERS, RECORDING],
+        output: &[PLAYED, ANSWERS, PLAYED_RECORDING],
         files: &[],
         exits: ENDS,
         see: &[("rusty-core play --help", "How to save a run")],
