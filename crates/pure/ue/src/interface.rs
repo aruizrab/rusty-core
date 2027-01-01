@@ -926,7 +926,7 @@ pub enum SendFailure {
     /// The session has no user plane, and the phone does not ask for one, because T3525 runs: the
     /// network did not answer its last service requests (TS 24.501 §5.6.1.7 a).
     Pausing,
-    /// The phone heard no gNB for too long, or too much waited for one.
+    /// The phone hears no gNB, and this waited for too long, or too much else did.
     NoCell,
     /// The phone has no IPv4 address in the session.
     NoIpv4Address,
@@ -941,7 +941,7 @@ impl fmt::Display for SendFailure {
             Self::NotOpen => "the session is not open",
             Self::NoUserPlane => "the session has no user plane",
             Self::Pausing => PAUSING,
-            Self::NoCell => "the phone heard no gNB for too long",
+            Self::NoCell => "the phone hears no gNB",
             Self::NoIpv4Address => "the phone has no IPv4 address",
             Self::NoFlow => "the phone does not know which flow to use",
         })
