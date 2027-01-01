@@ -1612,7 +1612,7 @@ impl Timeline {
                     } else {
                         Downlink::Signal
                     };
-                    expected.loses_signal(id);
+                    expected.uncount(id);
                     self.due.push_back(Due::Hears {
                         cause,
                         gnb,
