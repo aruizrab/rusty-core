@@ -165,9 +165,14 @@ impl Behavior {
         let lasts = self.lasts.as_ref();
         let there = lasts.map_or(first.min(WHOLE), |lasts| lasts.average_of(there));
         let time = u64::try_from(time).unwrap_or(u64::MAX);
-        let begins = traffic.each();
-        let begins = begins.map(|(_, stream)| u128::from(stream.begins_within(time)));
-        there * begins.sum::<u128>().min(100) / 100
+        let mut begins = 0;
+        for (_, stream) in traffic.each() {
+            begins += stream.begins_within(time);
+            if begins >= WHOLE {
+                return there;
+            }
+        }
+        there * begins / WHOLE
     }
 }
 
@@ -567,7 +572,10 @@ impl ProfileFile {
     }
 
     /// About how many percent of the phones send or get something by habit if they have so much time from this time of
-    /// day on. It is rather too many than too few.
+    /// day on. Above 10 it stops counting, because that is enough for hints.
+    ///
+    /// It is rather too many than too few, so that a hint is hardly ever wrong: each stream gets all of the time to begin,
+    /// although it starts over in each turn. So a hint can be missing if turns are short and streams rare.
     pub(super) fn sends_within(&self, from: Duration, time: Duration) -> u8 {
         let Some(behaviors) = &self.behaviors else {
             return 0;
@@ -590,20 +598,27 @@ impl ProfileFile {
         let shift = self.early_or_late.as_ref();
         let shift = shift.map_or(Duration::ZERO, |it| it.value.0);
         let count = if shift.is_zero() { 1 } else { SHIFTS };
-        let chances = (0..count).map(|number| {
+        let enough = WHOLE * u128::from(count) / 10;
+        let mut all = 0;
+        for number in 0..count {
             // The middle of each of the equal parts of what `early_or_late` allows.
             let later = shift.saturating_mul(2 * number + 1) / count;
             let from = from.saturating_add(DAY).saturating_add(later);
             let from = from.saturating_sub(shift);
             let from = Duration::from_nanos_u128(from.as_nanos() % DAY.as_nanos());
             let times = times_in(&parts, from, time);
-            let all = behaviors.value.all.iter().map(|(name, behavior)| {
+            let mut sends = 0;
+            for (name, behavior) in &behaviors.value.all {
                 let shares = parts.iter().zip(&times);
-                behavior.sends_within(shares.map(|((_, spend), time)| (share(name, *spend), *time)))
-            });
-            all.sum::<u128>().min(WHOLE)
-        });
-        let percent = chances.sum::<u128>() / u128::from(count) / (WHOLE / 100);
+                let shares = shares.map(|((_, spend), time)| (share(name, *spend), *time));
+                sends = (sends + behavior.sends_within(shares)).min(WHOLE);
+                if all + sends >= enough {
+                    return 10;
+                }
+            }
+            all += sends;
+        }
+        let percent = all / u128::from(count) / (WHOLE / 100);
         u8::try_from(percent).unwrap_or(100)
     }
 

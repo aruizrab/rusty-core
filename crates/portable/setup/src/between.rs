@@ -1,7 +1,7 @@
 //! What stands between the nodes of a run.
 
 use rusty_core_codec::traffic::Departure;
-use rusty_core_gnb::Uplink;
+use rusty_core_gnb::{self as gnb, Uplink};
 use rusty_core_node::{EventKind, Input, NodeId, RunEvent, Time};
 use rusty_core_nsacf as nsacf;
 use rusty_core_sim::{
@@ -114,6 +114,10 @@ impl Hook<AnyNode> for Between {
         self.timeline.is_starting(node)
     }
 
+    fn weaker_by(&self, now: Time, node: NodeId) -> u16 {
+        self.timeline.weaker_by(now, node)
+    }
+
     fn keeps(&self) -> usize {
         self.limits.keeps()
     }
@@ -130,6 +134,35 @@ impl Hook<AnyNode> for Between {
                 let second = second.map(|second| (second.gnb, second.sinr));
                 self.limits.heard(event.node, *sinr, second);
             }
+            EventKind::Reported(Event::Phone(ue::Event::RadioLinkFailed { .. })) => {
+                self.expected.loses_link(event.node, event.time);
+            }
+            EventKind::Reported(Event::Phone(ue::Event::Registered { .. })) => {
+                self.expected.registered(event.node, event.time);
+            }
+            EventKind::Reported(Event::Phone(ue::Event::NoCell)) => {
+                self.expected.goes_away(event.node);
+            }
+            EventKind::Reported(Event::Phone(ue::Event::CellFound { .. })) => {
+                self.expected.absences.end(event.node, event.time);
+            }
+            EventKind::Reported(Event::Phone(
+                report @ (ue::Event::PingNotAnswered { .. } | ue::Event::PingNotSent { .. }),
+            )) => {
+                let is_sent = matches!(report, ue::Event::PingNotAnswered { .. });
+                let absences = &mut self.expected.absences;
+                absences.ping_failed(event.node, is_sent, event.time);
+            }
+            EventKind::Reported(Event::Gnb(
+                gnb::Event::PhoneConnected { phone, .. } | gnb::Event::PhoneRejected { phone, .. },
+            )) => {
+                self.expected.reaches_gnb(*phone);
+            }
+            EventKind::Reported(Event::Gnb(gnb::Event::PhoneReleased {
+                phone,
+                reason: gnb::ReleaseReason::PhoneSilent,
+                ..
+            })) => self.limits.lost(event.time, event.node, *phone),
             EventKind::Reported(report) if report.is_above_rate() => {
                 self.expected.has_dropped = true;
             }

@@ -882,7 +882,7 @@ pub enum Event {
     Vanished,
     /// The phone is there again after it vanished.
     CameBack,
-    /// Something was sent to the phone, which does not hear it because it vanished.
+    /// Something was sent to the phone, which does not hear it because it vanished, or hears no gNB.
     NotHeard,
     /// The phone uses a second gNB, which has answered.
     UsesSecondGnb {

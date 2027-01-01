@@ -186,6 +186,7 @@ use deregistration::Leaving;
 use identity::Identity;
 use misbehavior::Misbehaving;
 use movement::Moving;
+pub use ping::PING_TIMEOUT;
 use ping::Pings;
 use refusals::Refusals;
 use registration::Registration;
@@ -552,6 +553,13 @@ impl Phone {
             State::Deregistered(_) | State::Registering(_) | State::Leaving(_) => None,
         };
         sessions.into_iter().flat_map(DataSessions::open)
+    }
+
+    /// How many pings it still has to send, or waits for the answer to.
+    #[must_use]
+    pub fn waiting_pings(&self) -> usize {
+        let unsent = self.unsent.iter().filter(|unsent| unsent.is_ping());
+        unsent.count() + self.pings.waiting()
     }
 
     /// How many of its pings were answered.
@@ -1112,7 +1120,7 @@ impl Phone {
         }
         let wanted = match &self.state {
             State::Registered(registered)
-                if (!registered.has_radio() || self.rests_quietly()) && !ctx.is_off(self.gnb) =>
+                if (!registered.has_radio() || self.rests_quietly()) && self.hears_gnb(ctx) =>
             {
                 registered.guti.map(|guti| (self.gnb, guti.s_tmsi()))
             }
@@ -1213,6 +1221,10 @@ impl Node for Phone {
                     Self::miss(from, &downlink, ctx);
                 }
                 Message::NotSent(_) if self.has_vanished() => {}
+                // Its gNB is too weak, but does not know that the phone gave up.
+                Message::Downlink(downlink) if from == self.gnb && self.reach == Reach::None => {
+                    Self::miss(from, &downlink, ctx);
+                }
                 // Also from a gNB that the phone used before.
                 Message::Downlink(downlink) if self.ends_remainder(from, &downlink) => {
                     self.released(ctx);

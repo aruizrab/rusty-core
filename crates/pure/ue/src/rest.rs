@@ -58,7 +58,8 @@ enum Lost {
 
 impl Phone {
     /// Whether the phone rests, also if it has asked to come back.
-    pub(crate) const fn is_resting(&self) -> bool {
+    #[must_use]
+    pub const fn is_resting(&self) -> bool {
         self.resting.is_some()
     }
 
@@ -129,7 +130,7 @@ impl Phone {
             return;
         }
         self.choose_gnb(ctx);
-        let is_heard = !ctx.is_off(self.gnb);
+        let is_heard = self.hears_gnb(ctx);
         if !is_heard {
             self.lose_cell(ctx);
         }

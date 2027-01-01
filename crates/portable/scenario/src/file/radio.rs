@@ -24,6 +24,12 @@ pub(super) const FIRST_CHANNEL: u32 = 100_000;
 /// At 7.125 GHz, where the frequencies end that have cells as wide as ours (TS 38.104 §5.1).
 pub(super) const LAST_CHANNEL: u32 = 875_000;
 const DEFAULT_POWER: i8 = 46;
+/// The lowest and the highest that a gNB can ask for (`Q-RxLevMin`, TS 38.331 §6.3.2), in dBm.
+const LOWEST_LEVEL: i16 = -140;
+const HIGHEST_LEVEL: i16 = -44;
+/// This is our choice: 6 dB below the noise that a phone receives in one subcarrier of our cells, which is
+/// -120 dBm with the numbers of TR 38.901 Table 7.8-1.
+const DEFAULT_LEVEL: i16 = -126;
 /// This is our choice: at 50 km/h, a phone moves less than 3 m in this time.
 const DEFAULT_MEASURE_EVERY: Duration = Duration::from_millis(200);
 /// The usual conditions for a handover are our choice too. A phone at walking speed then changes once
@@ -59,6 +65,10 @@ pub(super) struct RadioFile {
     /// What each cell sends, in dBm.
     #[serde(default = "default_power")]
     power: i8,
+    /// The level above which a phone can use a cell, in dBm (`Qrxlevmin`, TS 38.304 §5.2.3.2).
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "i16", range(min = LOWEST_LEVEL, max = HIGHEST_LEVEL), extend("default" = DEFAULT_LEVEL))]
+    lowest_level: Option<Spanned<i16>>,
     /// How often a phone that has a place, or whose group has one, measures the cells and reports where it is.
     /// At least `1ms`.
     #[serde(default, deserialize_with = "present")]
@@ -364,6 +374,7 @@ impl RadioFile {
             environment: self.environment(),
             channel: (self.channel.as_ref()).map_or(DEFAULT_CHANNEL, |channel| channel.value),
             power: self.power,
+            lowest_level: (self.lowest_level.as_ref()).map_or(DEFAULT_LEVEL, |level| level.value),
             measure_every: (self.measure_every.as_ref())
                 .map_or(DEFAULT_MEASURE_EVERY, |every| every.value.0),
             handover: (self.handover.as_ref())
@@ -551,6 +562,13 @@ impl File {
         {
             let message = "`measure_every` has to be at least `1ms`".to_owned();
             problems.add(every.referenced, message);
+        }
+        if let Some(file) = &self.radio
+            && let Some(level) = &file.lowest_level
+            && !(LOWEST_LEVEL..=HIGHEST_LEVEL).contains(&level.value)
+        {
+            let message = format!("`lowest_level` has to be {LOWEST_LEVEL} to {HIGHEST_LEVEL} dBm");
+            problems.add(level.referenced, message);
         }
         if let Some(file) = &self.radio {
             check_channel(file.channel.as_ref(), problems);

@@ -123,6 +123,7 @@ impl Apparent {
                     FaultEffect::Restarted
                     | FaultEffect::Failed
                     | FaultEffect::Started
+                    | FaultEffect::Weakened { .. }
                     | FaultEffect::Disconnected { .. } => None,
                     _ => seen,
                 };
