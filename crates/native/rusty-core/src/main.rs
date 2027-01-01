@@ -17,6 +17,7 @@ mod call;
 mod describe;
 mod failure;
 mod files;
+mod help;
 mod limits;
 mod play;
 mod record;
@@ -28,6 +29,7 @@ mod sim;
 use batch::Batch;
 use call::End;
 use failure::Failure;
+use help::USAGE;
 use limits::RunLimits;
 
 /// That of musl lets only one thread at a time allocate, so runs side by side would wait for each
@@ -36,65 +38,8 @@ use limits::RunLimits;
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-#[cfg(target_os = "linux")]
-macro_rules! usage_of_run {
-    () => {
-        "  rusty-core run <configuration> <keys> [<directory>]
-                                       Run a core for radios outside until it is
-                                       interrupted, and record it in a new directory
-"
-    };
-}
-#[cfg(not(target_os = "linux"))]
-macro_rules! usage_of_run {
-    () => {
-        ""
-    };
-}
-
 /// The stack of each thread that runs or records a simulation. The main thread usually has as much.
 const STACK: usize = 8 << 20;
-
-const USAGE: &str = concat!(
-    "\
-Usage:
-  rusty-core sim [--seed <number>] <file> [<directory>]
-                                       Run a scenario on virtual time, and record
-                                       it in a new directory
-  rusty-core batch [--seeds <first>-<last>] [--jobs <count>]
-                   [--part <index>/<count>] [--record <directory>]
-                   [--then <program> [--then-delete]] <file>...
-                                       Run many scenarios side by side, each with
-                                       every seed, and record each in a directory
-                                       of its own. With --part, do only one of
-                                       several parts, counted from 0. With --then,
-                                       start a program with each directory, and
-                                       with --then-delete, delete it afterwards
-",
-    usage_of_run!(),
-    "  rusty-core play <file> [<directory>] Run a scenario step by step or in real time,
-                                       with commands from standard input
-  rusty-core restore <snapshot> [<directory>]
-                                       Go on from where `save` in `play` saved a run
-  rusty-core fork <snapshot> [<directory>]
-                                       The same, as a new run that names the saved one
-    --max-phones <count>, --max-events <count>, --max-time <time>,
-    --max-memory-mib <count>, --max-recording-mib <count>
-                                       With sim, batch, play, restore and fork: end a
-                                       run that goes beyond, such as one from a file
-                                       of somebody else
-",
-    "  rusty-core serve [<configuration>]   Offer the control API, with which programs
-                                       create and watch runs, until it is interrupted
-  rusty-core call [<option>...] [<call> [<field>=<value>...]]
-                                       Make a call of the control API of a live
-                                       core. --help lists the calls and options
-  rusty-core validate <file>           Check a scenario without running it
-  rusty-core presets [<name>]          List the profiles of phones that a scenario can
-                                       use by their names, or print one of them
-  rusty-core schema                    Print the JSON Schema of scenario files
-  rusty-core --version                 Print the version"
-);
 
 #[cfg(not(target_os = "linux"))]
 const NO_RUN: &str = "\
@@ -103,6 +48,9 @@ see https://github.com/aruizrab/rusty-core/blob/main/docs/run.md";
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = env::args_os().skip(1).collect();
+    if let Some(help) = help::asked(&args) {
+        return tell(help);
+    }
     let words: Vec<_> = args.iter().map(|arg| arg.to_str()).collect();
     // The two that are left out end in order by themselves.
     #[cfg(target_os = "linux")]
@@ -117,8 +65,7 @@ fn main() -> ExitCode {
         match RunLimits::take(&args) {
             Ok(taken) => taken,
             Err(message) => {
-                say(format_args!("{message}\n{USAGE}"));
-                return ExitCode::from(2);
+                return wrong(&message);
             }
         }
     } else {
@@ -141,8 +88,7 @@ fn main() -> ExitCode {
         [Some("sim"), _, ..] => match Sim::parse(&args[1..]) {
             Ok(sim) => sim.run(&limits),
             Err(message) => {
-                say(format_args!("{message}\n{USAGE}"));
-                return ExitCode::from(2);
+                return wrong(&message);
             }
         },
         [Some("play"), _] => play::play(Path::new(&args[1]), None, limits),
@@ -172,8 +118,7 @@ fn main() -> ExitCode {
         [Some("batch"), ..] => match Batch::parse(&args[1..]) {
             Ok(batch) => batch.run(&limits),
             Err(message) => {
-                say(format_args!("{message}\n{USAGE}"));
-                return ExitCode::from(2);
+                return wrong(&message);
             }
         },
         [Some("call"), ..] => match call::call(&args[1..]) {
@@ -190,7 +135,6 @@ fn main() -> ExitCode {
         [Some("schema")] => print(format_args!("{}", json_schema())).map_err(Failure::from),
         [Some("--version")] => print(format_args!("rusty-core {}\n", rusty_core_dataset::VERSION))
             .map_err(Failure::from),
-        [Some("--help")] => print(format_args!("{USAGE}\n")).map_err(Failure::from),
         _ => {
             say(format_args!("{USAGE}"));
             return ExitCode::from(2);
@@ -203,6 +147,24 @@ fn main() -> ExitCode {
             failure.code()
         }
     }
+}
+
+/// Prints the help that somebody asked for, or why there is none.
+fn tell(help: Result<String, String>) -> ExitCode {
+    let help =
+        help.map_err(|problem| Failure::wrong(format!("{problem}\nSee `rusty-core --help`.")));
+    let printed = help.and_then(|help| Ok(print(format_args!("{help}"))?));
+    let Err(failure) = printed else {
+        return ExitCode::SUCCESS;
+    };
+    say(format_args!("{}", failure.message));
+    failure.code()
+}
+
+/// Says what is wrong with a command.
+fn wrong(message: &str) -> ExitCode {
+    say(format_args!("{message}\n{USAGE}"));
+    ExitCode::from(2)
 }
 
 /// Linux ignores a signal to the first process of a container if the process does not say what to

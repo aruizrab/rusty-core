@@ -499,7 +499,9 @@ message StreamEventsRequest {
 // An event has to fit each list that is not empty. A list has at most 1000 entries, of at most 256
 // octets each.
 message EventFilter {
-  // As in the column `kind` of the event tables. Only StreamLabeledEvents has `fault` and `step`.
+  // Any of `started`, `sent`, `received`, `lost`, `timer_set`, `timer_cancelled`, `timer_expired`,
+  // `reported`, `limit` and `measured`, as in the column `kind` of the event tables. Only
+  // StreamLabeledEvents has `fault` and `step`.
   repeated string kinds = 1;
   // Names of nodes. An event fits if it is about one of them, or if one is the other end of the
   // message.
@@ -522,22 +524,33 @@ message StreamEventsResponse {
 
 // One row of the event tables, whose columns docs/datasets.md describes.
 message Event {
+  // The number of the event. Some numbers are missing.
   uint64 id = 1;
   // In StreamEvents, the last event before it that led to it and is in this stream. A measurement
   // has none there.
   optional uint64 cause = 2;
-  // Only in StreamLabeledEvents.
+  // The `id` of the fault or misbehavior behind it. Only in StreamLabeledEvents.
   optional uint64 label = 3;
+  // The virtual time, in nanoseconds since the start.
   uint64 time_ns = 4;
+  // The node that did it, or that it happened to.
   string node = 5;
+  // What happened: `sent` is a message that this node sent, `received` one that arrived here,
+  // `reported` a change of its state or a problem, `measured` a measurement.
   string kind = 6;
+  // The other node of a message.
   optional string peer = 7;
+  // For a timer, the `id` of the event that set it.
   optional uint64 timer = 8;
+  // When a timer that is set will expire, as `time_ns`.
   optional uint64 expires_ns = 9;
+  // Where a message was sent, such as `n2`.
   optional string interface = 10;
+  // The name of the message, timer, report or measurement, such as `RegistrationRequest`.
   optional string name = 11;
+  // The message as it was sent. In JSON, this is Base64.
   optional bytes octets = 12;
-  // JSON as text, because its numbers can need all 64 bits, which the JSON type of protobuf
+  // What else there is to know. JSON as text, because its numbers can need all 64 bits, which the JSON type of protobuf
   // cannot hold.
   optional string data = 13;
 }

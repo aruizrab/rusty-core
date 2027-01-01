@@ -2127,13 +2127,139 @@ fn output_that_cannot_be_written_does_not_lose_the_recording() {
 #[cfg(target_os = "linux")] // Elsewhere the program lacks `run`.
 fn the_documentation_has_the_help() {
     let page = include_str!("../../../../docs/command-line.md");
-    let output = Command::new(env!("CARGO_BIN_EXE_rusty-core"))
-        .arg("--help")
-        .output()
-        .unwrap();
-    let help = String::from_utf8(output.stdout).unwrap();
-    assert!(
-        page.contains(&format!("```text\n{help}```\n")),
-        "docs/command-line.md needs this:\n{help}"
+    let check = |args: &[&str]| {
+        let output = run(args);
+        assert_eq!(output.status.code(), Some(0), "{args:?}");
+        let help = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            page.contains(&format!("```text\n{help}```\n")),
+            "docs/command-line.md needs this for {args:?}:\n{help}"
+        );
+    };
+    check(&["--help"]);
+    for command in COMMANDS {
+        check(&[command, "--help"]);
+    }
+}
+
+const COMMANDS: [&str; 11] = [
+    "sim", "batch", "run", "play", "restore", "fork", "serve", "call", "validate", "presets",
+    "schema",
+];
+
+#[test]
+fn each_command_explains_itself() {
+    let help = |args: &[&str]| {
+        let output = run(args);
+        assert_eq!(output.status.code(), Some(0), "{args:?}");
+        assert!(output.stderr.is_empty(), "{args:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let all = help(&["--help"]);
+    for args in [&["help"][..], &["-h"], &["--help", "-h"]] {
+        assert_eq!(help(args), all, "{args:?}");
+    }
+    for command in COMMANDS {
+        let long = help(&[command, "--help"]);
+        assert!(long.starts_with(&format!("Usage: rusty-core {command}")));
+        for part in [
+            "\nOutput:\n",
+            "\nExample:\n",
+            "\nExit codes:\n  0  ",
+            "\nMore:\n",
+        ] {
+            assert!(long.contains(part), "{command}: {part}");
+        }
+        for args in [
+            &[command, "-h"][..],
+            &["help", command],
+            &["--help", command],
+        ] {
+            assert_eq!(help(args), long, "{args:?}");
+        }
+    }
+    assert_eq!(
+        help(&["help", "call", "step"]),
+        help(&["call", "step", "-h"])
     );
+}
+
+/// Also if everything else is there that a run needs.
+#[test]
+fn who_asks_for_help_starts_nothing() {
+    let recorded = directory("asked")("recorded");
+    for args in [
+        &["sim", PING, &recorded, "--help"][..],
+        &["sim", "--max-events", "0", "-h"],
+        &["batch", "--record", &recorded, PING, "-h"],
+        &["play", PING, &recorded, "-h"],
+        &["validate", "--help", "missing.yaml"],
+    ] {
+        let output = run(args);
+        assert_eq!(output.status.code(), Some(0), "{args:?}");
+        assert!(output.stdout.starts_with(b"Usage: rusty-core "), "{args:?}");
+    }
+    assert!(!std::path::Path::new(&recorded).exists());
+}
+
+#[test]
+fn there_is_help_only_for_what_there_is() {
+    for (args, expected) in [
+        (
+            &["help", "fly"][..],
+            "there is no command `fly`, only sim, ",
+        ),
+        (&["help", "sim", "play"], "help is about one command"),
+        (&["help", "call", "fly"], "there is no call `fly`, only "),
+    ] {
+        let output = run(args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.starts_with(expected), "{error}");
+        assert!(error.ends_with("See `rusty-core --help`.\n"), "{error}");
+    }
+}
+
+/// Runs the example of each command that ends by itself, in the order in which they need each
+/// other, with the scenario that the help has.
+#[test]
+#[cfg(unix)]
+fn the_examples_work() {
+    let place = directory("examples")("");
+    let text = |command: &str| String::from_utf8(run(&[command, "--help"]).stdout).unwrap();
+    let sim = text("sim");
+    let (_, scenario) = sim.split_once("\nA scenario to start from:\n").unwrap();
+    let (scenario, _) = scenario.split_once("\n\n").unwrap();
+    std::fs::write(
+        format!("{place}/my.yaml"),
+        scenario.replace("\n  ", "\n").trim_start(),
+    )
+    .unwrap();
+    for command in [
+        "validate", "sim", "batch", "play", "restore", "fork", "presets", "schema",
+    ] {
+        let help = text(command);
+        let (_, example) = help.split_once("\nExample:\n  ").unwrap();
+        let example = example.lines().next().unwrap();
+        let script = example.replace("rusty-core ", "\"$CORE\" ");
+        let output = Command::new("sh")
+            .args(["-c", &script])
+            .env("CORE", env!("CARGO_BIN_EXE_rusty-core"))
+            .current_dir(&place)
+            .output()
+            .unwrap();
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{example}: {errors}");
+    }
+    for made in [
+        "runs/first/phones.parquet",
+        "runs/first/n4.pcapng",
+        "runs/many/my-seed-3.json",
+        "runs/restored/validation.json",
+        "runs/forked/manifest.json",
+        "scenario.schema.json",
+    ] {
+        assert!(std::path::Path::new(&place).join(made).exists(), "{made}");
+    }
 }

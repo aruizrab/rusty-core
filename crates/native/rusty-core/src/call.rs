@@ -15,9 +15,10 @@ use std::time::{Duration, Instant};
 
 use rusty_core_node::Time;
 use rusty_core_server::Token;
-use rusty_core_server::client::{Call, Client, Shown, calls};
+use rusty_core_server::client::{Call, Client, Field, Shown, calls};
 use serde_json::Value;
 
+use crate::help::{ending, section, wrapped};
 use crate::{cannot_write_output, print, read, warn_if_others_can_read};
 
 /// Where `serve` listens without a configuration.
@@ -45,8 +46,66 @@ RUSTY_CORE_CERTIFICATES. A value @<file> is the content of that file, and @- is
 that of standard input. A value that starts with @ needs another one before it.
 Repeat a field that takes a list.
 
-Calls, each with its fields in `rusty-core call <call> --help`:
+  --help, -h              Print this, or after a call what it takes and answers
+
+Output:
+  standard output  The answer: a field on each line without the empty ones, and
+                   of a stream an event on each line, then one with `cursor`
+  standard error   Why a call failed, and the prompt
+
+With a terminal, `quit` or Ctrl+D ends the prompt. From a file or another
+program, the first call that fails ends it. Start a core with
+`rusty-core serve`, which prints its address and token.
 ";
+
+/// What the list of all calls begins with.
+const CALLS: &str = "\nCalls, each with its fields in `rusty-core call <call> --help`:\n";
+
+/// Of every call.
+const EXITS: &[(&str, &str)] = &[
+    ("0", "The core did it"),
+    (
+        "1",
+        "The call failed. Standard error says why, such as `NOT_FOUND: there is no run run-7`",
+    ),
+    (
+        "2",
+        "There is no such call, field or option, or a field is missing. Nothing was sent",
+    ),
+];
+
+/// What follows `rusty-core call` in an example. A test checks that each call has one.
+const EXAMPLES: &[(&str, &str)] = &[
+    ("hello", "hello"),
+    ("create-run", "create-run scenario=@my.yaml record=true"),
+    ("list-runs", "list-runs"),
+    ("get-run", "get-run run=run-1"),
+    ("delete-run", "delete-run run=run-1"),
+    ("play", "play run=run-1 until_ns=3000000000"),
+    ("pause", "pause run=run-1"),
+    ("step", "step run=run-1 messages=5"),
+    ("change-run", "change-run run=run-1 change=@change.yaml"),
+    ("fork-run", "fork-run run=run-1"),
+    ("save-run", "save-run run=run-1 --to saved.json"),
+    (
+        "restore-run",
+        "restore-run snapshot=@saved.json record=true",
+    ),
+    ("start-recording", "start-recording run=run-1"),
+    ("stop-recording", "stop-recording run=run-1"),
+    (
+        "list-nodes",
+        "list-nodes run=run-1 kinds=NODE_KIND_GNB kinds=NODE_KIND_AMF",
+    ),
+    (
+        "stream-events",
+        "stream-events run=run-1 stop_at_newest=true filter.kinds=reported",
+    ),
+    (
+        "stream-labeled-events",
+        "stream-labeled-events run=run-1 stop_at_newest=true filter.kinds=fault",
+    ),
+];
 
 /// What somebody wants, and how.
 #[derive(Default)]
@@ -98,7 +157,7 @@ pub(crate) fn call(args: &[OsString]) -> Result<(), End> {
     }
     let calls = calls();
     if entered.is_help {
-        let help = help(&calls, entered.words.first()).map_err(End::Usage)?;
+        let help = help(entered.words.first().map(|it| &**it)).map_err(End::Usage)?;
         return Ok(print(format_args!("{help}"))?);
     }
     // Whoever makes a mistake in it learns that before there is a connection.
@@ -167,7 +226,7 @@ impl Entered {
                 }
                 ("--json", Some(options)) => options.is_json = true,
                 ("--to", _) => once(&word, &mut entered.to, value()?)?,
-                ("--help", _) => entered.is_help = true,
+                ("--help" | "-h", _) => entered.is_help = true,
                 (option, _) if option.starts_with("--") => {
                     return Err(format!("there is no option `{option}` here"));
                 }
@@ -264,27 +323,66 @@ fn shown(call: &Call) -> String {
 }
 
 /// What there is to know about one call, or about all.
-fn help(calls: &[Call], name: Option<&String>) -> Result<String, String> {
+pub(crate) fn help(name: Option<&str>) -> Result<String, String> {
+    let calls = calls();
     let Some(name) = name else {
-        return Ok(format!("{USAGE}{}", list(calls)));
+        let example = "rusty-core call --token token create-run scenario=@my.yaml";
+        let see = [("rusty-core serve --help", "Starts a core")];
+        let ending = ending(example, EXITS, &see, "control-api.md");
+        return Ok(format!("{USAGE}{ending}{CALLS}{}", list(&calls)));
     };
-    let call = find(calls, name)?;
-    let mut help = vec![shown(call), wrapped(&call.comment(), 2)];
-    for field in call.fields() {
-        let mut notes = field.takes;
-        if field.is_list {
-            notes.push_str(", can be repeated");
-        }
-        if field.is_needed {
-            notes.push_str(", needed");
-        }
-        help.push(format!("\n  {}=...", field.name));
-        help.push(wrapped(&notes, 6));
-        if !field.comment.is_empty() {
-            help.push(wrapped(&field.comment, 6));
-        }
+    Ok(help_of(find(&calls, name)?))
+}
+
+fn help_of(call: &Call) -> String {
+    let name = shown(call);
+    let fields = call.fields().into_iter().map(|field| {
+        format!(
+            "\n  {}=...\n{}",
+            field.name,
+            about(&field, "can be repeated")
+        )
+    });
+    let fields: String = fields.collect();
+    let mut help = format!("{name}\n{}\n{fields}", wrapped(&call.comment(), 2));
+    let answer = call.answer();
+    help += if call.is_stream() {
+        "\nAnswers, one after the other, with these fields. Without --json, a line for each\n\
+         event, and one with the others:\n"
+    } else if answer.is_empty() {
+        "\nAnswer: empty\n"
+    } else {
+        "\nAnswer, without what is empty. With --json, 64-bit numbers are text:\n"
+    };
+    let answer = answer.into_iter().map(|field| {
+        let list = if field.is_list { "[]" } else { "" };
+        format!("\n  {}{list}\n{}", field.name, about(&field, "a list"))
+    });
+    help.extend(answer);
+    let example = EXAMPLES.iter().find(|(call, _)| *call == name);
+    if let Some((_, example)) = example {
+        help = format!("{help}\nExample:\n  rusty-core call {example}\n");
     }
-    Ok(help.join("\n") + "\n")
+    help += &section("Exit codes", EXITS);
+    help
+}
+
+/// What a field holds and what the definition says about it, below its name.
+fn about(field: &Field, list: &str) -> String {
+    let mut notes = field.takes.clone();
+    if field.is_list {
+        notes = format!("{notes}, {list}");
+    }
+    if field.is_needed {
+        notes.push_str(", needed");
+    }
+    let mut lines = vec![wrapped(&notes, 6)];
+    if !field.comment.is_empty() {
+        lines.push(wrapped(&field.comment, 6));
+    }
+    let values = field.values.iter();
+    lines.extend(values.map(|(name, comment)| wrapped(&format!("{name}: {comment}"), 8)));
+    lines.join("\n") + "\n"
 }
 
 /// All calls, each with the first sentence about it.
@@ -296,24 +394,6 @@ fn list(calls: &[Call]) -> String {
         format!("  {}\n{}\n", shown(call), wrapped(first, 6))
     });
     lines.collect()
-}
-
-/// Lines of at most 80 letters, each with so many spaces before it.
-fn wrapped(text: &str, spaces: usize) -> String {
-    let mut lines = Vec::new();
-    let mut line = String::new();
-    for word in text.split_whitespace() {
-        if !line.is_empty() && spaces + line.len() + 1 + word.len() > 80 {
-            lines.push(std::mem::take(&mut line));
-        }
-        if !line.is_empty() {
-            line.push(' ');
-        }
-        line.push_str(word);
-    }
-    lines.push(line);
-    let lines = lines.iter().map(|line| format!("{:spaces$}{line}", ""));
-    lines.collect::<Vec<_>>().join("\n")
 }
 
 struct Session {
@@ -471,7 +551,7 @@ impl Session {
 
     fn help(&self, name: Option<&String>) -> Result<(), String> {
         let help = match name {
-            Some(_) => help(&self.calls, name)?,
+            Some(name) => help(Some(name))?,
             None => format!(
                 "<call> [<field>=<value>...] [--to <file>]\n{}\n  help [<call>]\n  quit\n",
                 list(&self.calls)
@@ -654,6 +734,20 @@ fn write_error(text: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_call_has_an_example_that_it_understands() {
+        let calls = calls();
+        let names: Vec<_> = calls.iter().map(shown).collect();
+        let examples: Vec<_> = EXAMPLES.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, examples);
+        for (name, example) in EXAMPLES {
+            let words = split(example).unwrap();
+            let entered = Entered::parse(words, Some(&mut Options::default())).unwrap();
+            let (call, _) = entered.resolve(&calls).unwrap();
+            assert_eq!(shown(call), *name);
+        }
+    }
 
     #[test]
     fn nothing_from_a_core_steers_the_terminal() {

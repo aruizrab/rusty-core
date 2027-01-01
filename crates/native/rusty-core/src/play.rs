@@ -25,27 +25,12 @@ use rusty_core_setup::AnyNode;
 
 use crate::failure::Failure;
 use crate::{
-    cannot_write_output, identity, judge,
+    cannot_write_output, help, identity, judge,
     limits::{RunLimits, Stopped},
     load_within, note_nothing_is_recorded, print, print_recorded, read_input,
     record::{Options, Recording, complete, join},
     sim::{Printer, conclude},
 };
-
-const HELP: &str = "\
-step [n]        Make n steps, or 1. In a step, one node handles one input, or a fault acts
-message [n]     Go on until n messages have arrived, or 1
-event <number>  Go on until the event with this number, as `id` in the event table
-to <time>       Go on until everything up to this time has happened, such as 1.5, 1.5s or 1500ms
-play [speed]    Play in real time, or that many times as fast. The next line that you enter pauses it
-end             Go on until the scenario ends
-record <dir>    Record what happens from here on, in a new directory
-stop            End the recording. The run stays where it is
-save <file>     Save where the run is, for the commands `restore` and `fork` of the program
-where           Say where the run is
-help            Show this
-quit            Stop here
-An empty line repeats the last step or message.";
 
 /// Steps between two looks at what somebody enters.
 const SLICE: u32 = 1_000;
@@ -380,7 +365,7 @@ impl Session<'_> {
                 Command::Save(file) => self.save(Path::new(&file)),
                 Command::Where => {}
                 Command::Help => {
-                    tell(HELP);
+                    tell(help::section("Commands", help::PLAYING).trim());
                     continue;
                 }
                 Command::Quit => break,
