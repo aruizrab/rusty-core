@@ -287,6 +287,58 @@ fn a_phone_that_never_has_a_network_fails_the_run() {
     let ice = "  ice: {at: 5s, who: west, do: weaken, by: 1}\n";
     // Nobody can blame the run for it then, but its last line says it.
     assert_eq!(wrong(&format!("{far}{ice}")), failed);
+    for leaves in ["switch_off", "deregister", "vanish"] {
+        let off = format!("  off: {{at: 20s, who: one, do: {leaves}}}\n");
+        let expected = "one-1 never had a network, because it heard no gNB that it may use";
+        assert_eq!(wrong(&format!("{far}{off}")), [expected], "{leaves}");
+    }
+}
+
+/// Only one that never has a network is wrong.
+#[test]
+fn a_phone_may_leave_while_it_hears_no_gnb() {
+    let off = "off: {at: 20s, who: one, do: switch_off}";
+    let ice = "ice: {at: 10s, who: west, do: weaken, by: 80}";
+    run("[west]", &[ice, off]);
+    let late = [
+        "early: {at: 500ms, for: 30s, who: west, do: weaken, by: 80}",
+        off,
+        "again: {at: 40s, who: one, do: register}",
+        "end: {at: 50s, who: one, do: deregister}",
+    ];
+    run("[west]", &late);
+    // Nor one that the core would refuse.
+    let yaml = TWO.replacen("GNBS", "[west], subscription: unknown", 1);
+    run_all(&format!("{yaml}  {}\n  {off}\n", late[0]));
+}
+
+/// Its gNB called it while it was away, and releases its session in the moment in which it comes back with the ping.
+#[test]
+fn a_ping_shortly_after_an_absence_may_get_lost() {
+    let yaml = TWO.replacen("GNBS", "[west]", 1);
+    let yaml = yaml.replacen(
+        "slices: [\"1\"]",
+        "slices: [\"1\"], session_inactivity_timer: 2s",
+        1,
+    );
+    let yaml = yaml.replacen("{id: 000001/24", "{rest_after: 1s, id: 000001/24", 1);
+    let yaml = yaml.replacen("urban_macro", "urban_macro, lowest_level: -105", 1);
+    let yaml = yaml.replacen(
+        "x: 100, y: 0}, to: {x: 100,",
+        "x: 300, y: 0}, to: {x: 300,",
+        1,
+    );
+    let run = |at: &str| {
+        run_all(&format!(
+            "{yaml}  out: {{at: 3200ms, who: one, do: move, to: {{x: 500, y: 0}}, speed: 500km/h}}
+  back: {{at: 4300ms, who: one, do: move, to: {{x: 300, y: 0}}, speed: 500km/h}}
+  ping: {{at: {at}, who: one, do: ping}}\n"
+        ))
+    };
+    let (simulation, log) = run("6s");
+    assert!(log.said.iter().any(|(_, said)| *said == "no cell"));
+    assert!(!log.said.iter().any(|(_, said)| *said == "answered"));
+    assert!(simulation.expected().uncounted_pings.is_empty());
 }
 
 /// The phone rests and goes to a gNB without a link to the one before, which loses some answers. That fails the run, also

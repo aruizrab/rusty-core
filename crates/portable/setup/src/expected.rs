@@ -45,6 +45,9 @@ pub struct Expected {
     /// The phones that have been registered. If one of them hears no gNB later, nobody can say what the core
     /// knows about it.
     pub(crate) had_network: BTreeSet<NodeId>,
+    /// The phones that should have registered but heard no gNB when they were told to leave. That is wrong if they never
+    /// have a network.
+    pub(crate) left_unheard: BTreeSet<NodeId>,
     pub(crate) absences: Absences,
     /// The phones of which nobody can say how many pings are answered, because they sent some
     /// in such a state, because of their slices, while a gNB was off, or at the very moment when they started to misbehave.
@@ -320,6 +323,9 @@ impl Expected {
             Order::NetworkDeregister if is_registering => {}
             Order::Phone(Command::Deregister | Command::SwitchOff | Command::Vanish { .. })
             | Order::NetworkDeregister => {
+                if contact.reach == Reach::Away && self.registered.contains(&node) {
+                    self.left_unheard.insert(node);
+                }
                 self.expect_gone(node);
             }
             Order::Phone(Command::OpenSession { session, .. }) => {

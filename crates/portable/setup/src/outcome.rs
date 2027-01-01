@@ -124,6 +124,30 @@ fn is_predictable(simulation: &Simulation, (id, phone): (NodeId, &Phone)) -> boo
     !is_off && (phone.is_in_reach() || never_had_one) && !expected.unpredictable.contains(&id)
 }
 
+/// What is wrong if a phone is registered although it should not be, or the other way round.
+fn wrong_registration(
+    simulation: &Simulation,
+    (id, phone): (NodeId, &Phone),
+    is_registered: bool,
+) -> Option<String> {
+    let expected = simulation.expected();
+    let never_had_one =
+        || expected.left_unheard.contains(&id) && !expected.had_network.contains(&id);
+    let problem = match (is_registered, expected.registered.contains(&id)) {
+        (false, true) if phone.is_registered() => "is not registered in the core any more",
+        (false, true) if !phone.is_in_reach() => {
+            "is not registered, because it hears no gNB that it may use"
+        }
+        (false, true) => "is not registered",
+        (true, false) => "is registered",
+        (false, false) if never_had_one() => {
+            "never had a network, because it heard no gNB that it may use"
+        }
+        (true, true) | (false, false) => return None,
+    };
+    Some(format!("{} {problem}", name(&simulation.names, id)))
+}
+
 /// What is wrong if a phone has more or fewer answers to its pings than it should.
 fn wrong_answers(simulation: &Simulation, (id, phone): (NodeId, &Phone)) -> Option<String> {
     let expected = simulation.expected();
@@ -166,18 +190,8 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                 let is_settled = !expected.is_unsettled(id, now);
                 let is_counted = is_settled && !exchanging.contains(&id) && !expected.has_dropped;
                 let is_predictable = is_settled && is_predictable(simulation, (id, phone));
-                match (is_registered, expected.registered.contains(&id)) {
-                    _ if !is_predictable => {}
-                    (false, true) if phone.is_registered() => {
-                        failed.push(format!("{} is not registered in the core any more", name()));
-                    }
-                    (false, true) if !phone.is_in_reach() => failed.push(format!(
-                        "{} is not registered, because it hears no gNB that it may use",
-                        name()
-                    )),
-                    (false, true) => failed.push(format!("{} is not registered", name())),
-                    (true, false) => failed.push(format!("{} is registered", name())),
-                    (true, true) | (false, false) => {}
+                if is_predictable {
+                    failed.extend(wrong_registration(simulation, (id, phone), is_registered));
                 }
                 let open = phone.data_sessions().filter(|_| is_registered);
                 if !is_predictable {

@@ -83,10 +83,11 @@ impl Absences {
         excused + under_way as u64
     }
 
-    /// Whether the phone heard no gNB at some time while a ping was under way that is given up now.
+    /// Whether the phone heard no gNB at some time while a ping was under way that is given up now, or up to ten seconds
+    /// before it was sent. So long, its gNB and the core may still do what they could not do meanwhile.
     fn touches_ping(&self, phone: NodeId, now: Time) -> bool {
         self.until
             .get(&phone)
-            .is_some_and(|until| until.is_none_or(|until| until.after(PING_TIMEOUT) >= now))
+            .is_some_and(|until| until.is_none_or(|until| until.after(2 * PING_TIMEOUT) >= now))
     }
 }
