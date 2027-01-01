@@ -708,7 +708,7 @@ stop: {at: 20s}
         panic!("{:?}", changes.0);
     };
     assert!(
-        changed >= Time::ZERO.after(Duration::from_secs(13)),
-        "{changed:?}"
+        time >= Time::ZERO.after(Duration::from_secs(13)),
+        "{time:?}"
     );
 }
