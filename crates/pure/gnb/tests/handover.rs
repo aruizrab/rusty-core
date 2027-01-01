@@ -1022,6 +1022,7 @@ fn a_full_gnb_takes_no_phone() {
     let cause = failed(CauseRadioNetwork::NoRadioResourcesAvailableInTargetCell);
     let [
         Did::Reported(Event::Full),
+        Did::Reported(Event::Refused),
         Did::ToAmf(Ngap::HandoverFailure(failure)),
         Did::Reported(Event::PhoneNotTaken { .. }),
     ] = &done[..]
