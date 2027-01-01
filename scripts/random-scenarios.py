@@ -17,11 +17,13 @@ CI runs the first 500. It reports a run that
 Of other failures it only names the numbers:
 
 - Those that also happen without the delays come from known bugs. More than one in twenty of them is wrong too.
-- Those that do not happen if the run ends 7 s later come from #1154.
+- Those in which only packets of the traffic are missing, and not if the run ends 7 s later, come from #1154.
 - A phone that sleeps does not hear that the network removes it, so it is right that it registers again
   (docs/scenarios.md). Whether it sleeps at that moment can depend on a delay.
 
 For each kind of failure it prints the smallest scenario that it found. The same numbers give the same scenarios.
+
+A step that no scenario accepted is an error, for those of the script itself from 500 scenarios on.
 
 --step adds a step that may come in place of an order, for example a new one, and can be given several times. A run with a
 fault in it never fails, so then only the first point counts. Whoever adds an order for phones adds it to ORDERS.
@@ -97,17 +99,21 @@ def moments(printed):
 def slept(why, printed):
     """Whether the run only failed because the network removed a phone without a connection, which came back later.
 
-    The phone had none until 50 ms after that, and none began in the 50 ms before. If one did, the removal met something
-    that the phone did, which `sim` has to cope with.
+    The phone had none until 50 ms after that, and none began in the 50 ms before. Nor did one begin in the 50 ms before a
+    later order. Otherwise an order met something that the phone did, which `sim` has to cope with.
     """
     if "did not end as it should: g-1 is registered" not in why:
         return False
     happened = [(float(time), what) for time, what in re.findall(r"^([\d.]+) +\S+ +(.*)", printed, re.MULTILINE)]
+    changes = [(time, what.startswith("released")) for time, what in happened
+               if re.match(r"(connected|took over|released) g-1\b(?!: it is at another gNB)", what)]
+    began = [time for time, released in changes if not released]
     for removed in [time for time, what in happened if what.startswith("removed a phone from the network")]:
-        changes = [(time, what) for time, what in happened if time <= removed + 0.05
-                   and re.match(r"(connected|took over|released) g-1\b(?!: it is at another gNB)", what)]
-        began = [time for time, what in changes if not what.startswith("released")]
-        if changes and changes[-1][1].startswith("released") and began[-1] < removed - 0.05:
+        orders = [time for time, what in happened if time >= removed and re.match(r"step \w+ begins", what)]
+        ended = [released for time, released in changes if time <= removed + 0.05][-1:]
+        met = [time for time in began if removed <= time <= removed + 0.05
+               or any(order - 0.05 <= time < order for order in orders)]
+        if ended == [True] and not met:
             return True
     return False
 
@@ -140,9 +146,10 @@ def look(options, number):
     known = None
     if ended == 3 and slept(why, printed):
         known = "because the phone slept when the network removed it"
-    # A packet that is still on its way when the run ends counts as missing (#1154).
-    elif ended == 3 and run(options.program, write(lines, limits, steps).replace("at: 60s", "at: 67s"))[0] == 0:
-        known = "only if they end at that moment"
+    # A packet that waits for a sleeping phone when the run ends counts as missing (#1154).
+    elif (ended == 3 and re.search(r"should: g-1 got \d+ of \d+ packets of the traffic that it asked for$", why)
+          and run(options.program, write(lines, limits, steps).replace("at: 60s", "at: 67s"))[0] == 0):
+        known = "because a packet still waits when they end"
     elif ended == 3 and options.before:
         known = "also before" if run(options.before, write(lines, limits, steps))[0] == 3 else None
     elif ended == 3:
@@ -181,7 +188,9 @@ def main():
         _, number, why, scenario = min(same)
         print(f"\n{len(same)} like number {number}: {why}\n\n{scenario}")
     print(f"{len(new)} of {options.count} are wrong")
-    never = [step for step in options.step if step not in accepted]
+    # Whoever renames what the program prints, or an order, must not end up with a check that tries nothing.
+    orders = [f"who: g, do: {order}" for order in ORDERS] if options.count >= 500 else []
+    never = [step for step in orders + options.step if step not in accepted]
     for step in never:
         print(f"never tried: {step}: {refused.get(step, 'no scenario chose it, so raise --count')}")
     return 1 if new or never or many else 0
