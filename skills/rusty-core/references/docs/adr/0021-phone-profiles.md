@@ -300,10 +300,10 @@ These files are for after the milestone. Their numbers are our own assumptions i
 
 | File | Shows |
 |---|---|
-| [`city.yaml`](https://github.com/aruizrab/rusty-core/blob/v0.7.0/docs/adr/0021-examples/city.yaml) | A mixed group with a preset as it is, one with changed values and own profiles. A step makes the residents stream, then the server fails |
-| [`day.yaml`](https://github.com/aruizrab/rusty-core/blob/v0.7.0/docs/adr/0021-examples/day.yaml) | A day with habits by the time of day, a fixed schedule and early birds |
-| [`drone.yaml`](https://github.com/aruizrab/rusty-core/blob/v0.7.0/docs/adr/0021-examples/drone.yaml) | One phone without the section `profiles`, with several streams, and an infected camera |
-| [`traffic_camera.yaml`](https://github.com/aruizrab/rusty-core/blob/v0.7.0/docs/adr/0021-examples/traffic_camera.yaml) | How the file of a preset looks inside, with its sources |
+| [`city.yaml`](https://github.com/aruizrab/rusty-core/blob/v0.8.0/docs/adr/0021-examples/city.yaml) | A mixed group with a preset as it is, one with changed values and own profiles. A step makes the residents stream, then the server fails |
+| [`day.yaml`](https://github.com/aruizrab/rusty-core/blob/v0.8.0/docs/adr/0021-examples/day.yaml) | A day with habits by the time of day, a fixed schedule and early birds |
+| [`drone.yaml`](https://github.com/aruizrab/rusty-core/blob/v0.8.0/docs/adr/0021-examples/drone.yaml) | One phone without the section `profiles`, with several streams, and an infected camera |
+| [`traffic_camera.yaml`](https://github.com/aruizrab/rusty-core/blob/v0.8.0/docs/adr/0021-examples/traffic_camera.yaml) | How the file of a preset looks inside, with its sources |
 
 ## Changes to ADR 20
 

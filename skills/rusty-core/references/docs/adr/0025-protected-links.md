@@ -31,11 +31,11 @@ release 26.10, but [only between its own parts and to other gNBs](https://gitlab
 - **IPsec is the job of another program**, a gateway as the specification allows, not of ours. That meets what it asks of
   the core for IPsec on N2 and N3.
 - **We ship and test one setup**, with strongSwan and the algorithms of TS 33.210 §5.3 and §5.4. It is in
-  [`deploy/ipsec`](https://github.com/aruizrab/rusty-core/tree/v0.7.0/deploy/ipsec), and [the guide](../run.md#links-to-other-machines) explains it. For every pull
+  [`deploy/ipsec`](https://github.com/aruizrab/rusty-core/tree/v0.8.0/deploy/ipsec), and [the guide](../run.md#links-to-other-machines) explains it. For every pull
   request, `scripts/check-ipsec.sh` connects UERANSIM through it.
 - **`run` warns** if N2 or N3 leaves the machine, until the configuration says that something protects them. The core cannot
   see that itself.
-- **DTLS on N2 is missing**, which is a [deviation](https://github.com/aruizrab/rusty-core/blob/v0.7.0/docs/goals.md#where-the-plan-deviates) from TS 33.501 §9.2.
+- **DTLS on N2 is missing**, which is a [deviation](https://github.com/aruizrab/rusty-core/blob/v0.8.0/docs/goals.md#where-the-plan-deviates) from TS 33.501 §9.2.
   [#1034](https://github.com/aruizrab/rusty-core/issues/1034) takes it up when the successor is an RFC, or when somebody has
   a radio that needs DTLS.
 - **N4 and N9 need nothing yet**, because they stay inside of one process. Once they leave it, a gateway may protect them
