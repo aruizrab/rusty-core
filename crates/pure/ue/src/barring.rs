@@ -56,6 +56,8 @@ impl Phone {
     /// T3346 has expired.
     pub(crate) fn try_core_again(&mut self, ctx: &mut Ctx<'_>) {
         self.core_is_busy = None;
+        // If an app restarts the modem now, the phone need not connect before that.
+        self.follow_reactions(ctx);
         self.do_what_had_to_wait(ctx);
     }
 
@@ -152,6 +154,7 @@ impl Phone {
     /// The phone may connect again, or can, and does what it could not do before.
     pub(crate) fn try_again(&mut self, ctx: &mut Ctx<'_>) {
         self.stop_waiting_for_room(ctx);
+        self.follow_reactions(ctx);
         self.do_what_had_to_wait(ctx);
     }
 

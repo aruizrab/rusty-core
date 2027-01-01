@@ -320,6 +320,27 @@ fn an_app_can_reopen_its_session() {
     assert_eq!(all(bench.smf_says(1, 5, accept())), [""; 0]);
 }
 
+/// The app closes the session over a new connection, but the core has forgotten the phone. So the session ends in
+/// another way, and the phone gets it back all the same.
+#[test]
+fn a_session_that_ends_before_it_is_closed_comes_back() {
+    let reaction = each_minute(EachTry::ReopenSession, false);
+    let mut bench = Bench::busy(traffic(&[app(9, reaction)]));
+    watch(&mut bench, 20);
+    bench.radio(Downlink::Release);
+    expect(&watch(&mut bench, 69), &[(69, "connects")]);
+    bench.plain(ServiceReject {
+        cause: GmmCause::UeIdentityCannotBeDerived,
+        sessions: None,
+        wait: None,
+    });
+    bench.radio(Downlink::Release);
+    register_again(&mut bench, 2);
+    let mut did = all(bench.protected(registered()));
+    did.extend(watch(&mut bench, 90).into_iter().map(|(_, did)| did));
+    assert!(did.contains(&"opens".to_owned()), "{did:?}");
+}
+
 /// The next try comes at its time, and asks for the session at once and not when the phone would by itself.
 #[test]
 fn a_session_that_does_not_open_does_not_stop_the_tries() {
@@ -409,8 +430,10 @@ fn the_network_can_have_a_restart_wait() {
             );
         } else {
             expect(&found, &[(79, "waits 50 after 1")]);
-            let found = watch(&mut bench, 369);
-            assert!(found.contains(&(369, "connects".into())), "{found:?}");
+            expect(
+                &watch(&mut bench, 369),
+                &[(369, "RestartModem"), (369, "connects")],
+            );
         }
     }
 }

@@ -437,6 +437,8 @@ impl Phone {
             State::Registered(mut registered) if !registered.will_close(session) => {
                 if registered.sessions.open().any(|(open, _)| open == session) {
                     phone.close_session(&mut registered, session, ctx);
+                    // If it ends in another way, the phone still wants it.
+                    registered.sessions.want_again(session);
                 }
                 phone.stay(registered, ctx)
             }
@@ -470,6 +472,7 @@ impl Phone {
             if is_there {
                 continue;
             }
+            self.retries.withdraw(session, ctx);
             self.advance(ctx, |phone, state, ctx| match state {
                 State::Registered(mut registered) => {
                     phone.open_session(&mut registered, wanted, ctx);
