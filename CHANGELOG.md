@@ -8,6 +8,44 @@ says how a new section is made.
 
 ## [Unreleased]
 
+## [0.8.0-rc.1] - 2027-01-01
+
+- Some streams of a phone can have a [flow of their own](docs/scenarios.md#flows-of-their-own) in its data session, also
+  with a guaranteed rate, so that a call does not suffer from a download. `flows` in a contract says so from the start, and
+  `flows` in a step `change_policy` for a while.
+- A step can wait until a cell, a link or a core function is full, or loses something, or until
+  a phone uses more than its rate, that of a flow or the data of its contract, with [`when: {kind: limit, ...}`](docs/scenarios.md#waiting-for-something-to-happen).
+- A step that waits for `Full` or `Free` of the number of phones in a cell needs `kind: limit` now, because that is what the
+  event tables call these rows. `validate` refuses `kind: reported` for them, and says so.
+- So does a step that waits for `Dropped` because packets were above a rate or the data of a contract was used up. `validate`
+  says so for a gNB or a phone. At a UPF it cannot, because a UPF drops packets for other reasons too: there, a step with
+  `kind: reported` does not begin any more for these.
+- `validate` refuses a `queue` in a step that also takes away what makes messages wait, such as `at_once: none, queue: 5`,
+  unless another step sets it again.
+- **A run with only [short delays](docs/scenarios.md#runs-with-short-delays) is checked like one without**: if it does not end as it
+  should, `sim` fails and the dataset is invalid. Until now, any delay switched this check off.
+- The guide names [usual delays](docs/scenarios.md#usual-delays) for each kind of link, with their sources.
+- The [skill for AI agents](docs/ai-agents.md) teaches how to control a live core with `serve` and `call`, with every call and its
+  fields.
+- [Measurements](docs/datasets.md#measurements) of [limits](docs/scenarios.md#limits-of-the-network): how much of each cell, link and
+  function was used, how long its queue was, how long things waited there, and what found no room.
+- The core that a browser downloads is 8% smaller, and a run with 100,000 phones needs 7% less memory.
+
+### Breaking changes
+
+- let steps wait until something in the network is full ([#1142](https://github.com/aruizrab/rusty-core/pull/1142))
+
+### Features
+
+- teach the skill to control a live core, and keep it complete ([#1165](https://github.com/aruizrab/rusty-core/pull/1165))
+- **scenario:** check runs with short delays like those without ([#1155](https://github.com/aruizrab/rusty-core/pull/1155))
+- **dataset:** measure how busy limits are and how long things wait ([#1185](https://github.com/aruizrab/rusty-core/pull/1185))
+- **scenario:** give streams flows of their own, also with a guaranteed rate ([#1163](https://github.com/aruizrab/rusty-core/pull/1163))
+
+### Performance
+
+- use sorted maps with less code everywhere ([#1204](https://github.com/aruizrab/rusty-core/pull/1204))
+
 ## [0.7.0] - 2026-12-31
 
 Phones can use [two gNBs at once](docs/scenarios.md#two-gnbs-at-once): the second one carries data sessions, and the first one the
@@ -858,6 +896,7 @@ The [quick start](docs/quick-start.md) goes from here to a recorded run, and
 - halve the memory of a run with many phones ([#268](https://github.com/aruizrab/rusty-core/pull/268))
 
 [Unreleased]: https://github.com/aruizrab/rusty-core/commits/main
+[0.8.0-rc.1]: https://github.com/aruizrab/rusty-core/releases/tag/v0.8.0-rc.1
 [0.7.0]: https://github.com/aruizrab/rusty-core/releases/tag/v0.7.0
 [0.6.0]: https://github.com/aruizrab/rusty-core/releases/tag/v0.6.0
 [0.5.0]: https://github.com/aruizrab/rusty-core/releases/tag/v0.5.0

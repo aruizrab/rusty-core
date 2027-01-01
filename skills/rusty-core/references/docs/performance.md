@@ -25,7 +25,7 @@ soon as it can and does not wait for the 60 seconds of virtual time.
 
 ## Repeat it
 
-These measurements have a program of their own, which is not in the releases, so this needs [a clone](https://github.com/aruizrab/rusty-core/blob/v0.7.0/CONTRIBUTING.md#build-and-run):
+These measurements have a program of their own, which is not in the releases, so this needs [a clone](https://github.com/aruizrab/rusty-core/blob/v0.8.0-rc.1/CONTRIBUTING.md#build-and-run):
 
 ```sh
 cargo build --release --example measure
@@ -239,7 +239,7 @@ weekly trial, with faults and a restart of the AMF, took 4 to 5% less.
 
 Measured on 31 December 2026 with the downloaded v0.5.0 for x86-64, on a shared cloud machine with 4 processors, an Intel Xeon. For
 v0.4.0, phones, packets and movement cost the same within 10%. To measure another version or machine, in
-[a clone](https://github.com/aruizrab/rusty-core/blob/v0.7.0/CONTRIBUTING.md#build-and-run):
+[a clone](https://github.com/aruizrab/rusty-core/blob/v0.8.0-rc.1/CONTRIBUTING.md#build-and-run):
 
 ```sh
 scripts/measure-runs.py path/to/rusty-core --only batch,batch-events
@@ -331,12 +331,40 @@ One day later, less copying took another tenth off a recorded run, again for the
 captured packets is used again, hexadecimal digits are written many at a time, and a message
 on N2 is read once for the capture and the tables.
 
-A `BTreeMap` reserves room for eleven entries as soon as it has one. For the few things that
-each phone has, use `SmallMap` from the crate `types` instead. That took a run from 1.78 GiB
-to 0.92 GiB.
+The `BTreeMap` of the standard library reserves room for eleven entries as soon as it has one. A map with
+room for what it holds, for the few things that each phone has, took a run from 1.78 GiB to 0.92 GiB.
 
 An enum is as large as its largest variant. The one for all kinds of nodes was as large as the AMF,
 for each phone too. Now the large ones have memory of their own, which saves 0.9 KiB per phone.
+
+## A map of our own
+
+The compiler writes the code of a `BTreeMap` again for each pair of types, and the core has about 150. This was 27% of
+the code that everybody downloads who opens the core in a browser. So all code uses the `BTreeMap` and `BTreeSet` in
+[`collections`](https://github.com/aruizrab/rusty-core/blob/v0.8.0-rc.1/crates/pure/types/src/collections/mod.rs) of the crate `types`. They do the same with a third of the code:
+a vector of parts with up to 64 entries, and an index of where each part begins. On 31 December 2026 we compared them with
+those of the standard library, in the same code:
+
+| | Standard library | Ours |
+|---|---|---|
+| Download of the core for browsers, compressed | 1,640,012 octets | 1,502,236 octets |
+| Memory for each of 100,000 phones | 8.80 KiB | 8.16 KiB |
+| Time for each of 100,000 phones, median of 4 runs | 206 µs | 194 µs |
+| Instructions for each recorded phone, which CI limits | 5.046 million | 5.059 million |
+| Scheduler with 100,000 nodes | 5.5 million inputs per second | 5.3 million |
+| Scheduler with a million nodes | 5.2 million inputs per second | 4.7 to 5.0 million |
+| Scheduler with three million nodes | 4.9 million inputs per second | 3.2 million |
+| 1,500 recorded phones in Node.js, median of 5 runs | 7.72 s | 7.78 s |
+
+Three things helped the speed. The first part is in the map itself, so a small map needs one allocation. And the index has copies of
+the keys next to each other. Without them each step of a search read another place of the memory, and a run with 100,000
+phones took 12% longer. When a part becomes empty at the front, as in a queue, its place in the index stays until half of
+the index is like that. Otherwise each part that goes moves the whole index.
+
+With more entries it falls behind, because an entry in the middle of the index moves half of it.
+
+A map that shrinks gives its memory back: two parts next to each other are joined once both are less than a quarter full, and
+a vector with much more room than entries gets a smaller one.
 
 ## Packets of phones in real networks
 
@@ -364,7 +392,7 @@ allow more:
 sudo sysctl net.core.rmem_max=4194304
 ```
 
-This is one of our tests, so it needs [a clone](https://github.com/aruizrab/rusty-core/blob/v0.7.0/CONTRIBUTING.md#build-and-run). To repeat it on a machine whose kernel has no SCTP loaded:
+This is one of our tests, so it needs [a clone](https://github.com/aruizrab/rusty-core/blob/v0.8.0-rc.1/CONTRIBUTING.md#build-and-run). To repeat it on a machine whose kernel has no SCTP loaded:
 
 ```sh
 cargo test --release -p rusty-core --test speed --no-run     # Prints the name of the program.

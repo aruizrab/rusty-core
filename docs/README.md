@@ -1,6 +1,6 @@
 # Documentation
 
-If you installed a release, read [its own documentation](https://github.com/aruizrab/rusty-core/blob/v0.7.0/docs/README.md).
+If you installed a release, read [its own documentation](https://github.com/aruizrab/rusty-core/blob/v0.8.0-rc.1/docs/README.md).
 On the branch `main`, these pages describe what comes next, and that can differ. Scenario files are one example.
 What they describe and your release lacks comes with the next one. Only to use it before that, [build it from source](../CONTRIBUTING.md#build-and-run).
 
