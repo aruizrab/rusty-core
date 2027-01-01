@@ -845,7 +845,7 @@ fn a_phone_gets_an_ipv4_session_after_local_policy() {
     // Packets for the phone wait for the tunnel of the gNB.
     let rules = core.rules();
     assert_eq!(rules.fars[&FarId(1)].action, ApplyAction::FORW);
-    assert_eq!(rules.fars[&FarId(2)].action, ApplyAction::DROP);
+    assert_eq!(rules.fars[&FarId(2)].action, ApplyAction::BUFF);
     let network = NetworkInstance(b"internet".to_vec());
     assert_eq!(rules.pdrs[&PdrId(2)].detection.network, Some(network));
     assert_eq!(rules.pdrs[&PdrId(1)].detection.flows, [one]);

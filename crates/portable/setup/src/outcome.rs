@@ -18,7 +18,7 @@ impl Simulation {
     /// connected to the core, a phone or data session that is not registered or open and
     /// should be, or the other way around, a phone that got more or fewer answers to its
     /// pings than it should, or one that did not get all the traffic that it asked for, except
-    /// what was lost while it went to another gNB or slept, or was at one that its UPF does not reach. If
+    /// what was lost while it went to another gNB, slept or had just opened its data session, or was at one that its UPF does not reach. If
     /// the list is empty, the run was a success.
     #[must_use]
     pub fn outcome(&self) -> (Totals, Vec<String>) {
@@ -239,7 +239,7 @@ struct Explained {
     /// The phones that missed packets because they had just left for another gNB. These can be pings, but only with
     /// delays: without, none is on its way while a phone moves.
     between_gnbs: BTreeSet<NodeId>,
-    /// For phones that slept, by their address.
+    /// For phones that slept or had just opened their session, by their address.
     no_room: BTreeMap<Ipv4Addr, Amount>,
     /// The phones that were at a gNB that the UPF of their session does not reach.
     out_of_reach: BTreeSet<NodeId>,
@@ -372,7 +372,7 @@ pub struct Totals {
     lost: u64,
     /// Packets that waited at a gNB for phones that rested, or had no room there.
     lost_at_rest: u64,
-    /// Packets for phones that slept, when too many waited already.
+    /// Packets for phones that slept or had just opened their session, when too many waited already.
     no_room: u64,
     /// Phones that were at a gNB that the UPF of their session does not reach, and packets that they
     /// missed because of that.
@@ -445,7 +445,7 @@ impl fmt::Display for Totals {
         if *no_room > 0 {
             write!(
                 f,
-                ", {no_room} packets dropped because too many waited for phones that slept"
+                ", {no_room} packets dropped because too many waited for a phone in the UPF"
             )?;
         }
         if *out_of_reach > 0 {

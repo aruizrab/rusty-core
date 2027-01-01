@@ -3174,7 +3174,7 @@
         },
         "for": {
           "$ref": "#/$defs/TimeOrRange",
-          "description": "After how long it is undone: messages are safe again, a slice comes back, a policy ends. Each\nphone that vanished registers again or has the traffic of before, each gNB that failed or was\nswitched off starts again, each that was switched on is switched off, and each that lost its link\nto the AMF gets it back, counted from its own turn. It can be a range. Until the end of the run if absent."
+          "description": "After how long it is undone: messages are safe again, a slice comes back, a policy ends. Each\nphone that vanished registers again, each with other traffic goes on with what it had before, each\ngNB that failed or was switched off starts again, each that was switched on is switched off, and each\nthat lost its link to the AMF gets it back, counted from its own turn. It can be a range. Until the\nend of the run if absent."
         },
         "gap": {
           "$ref": "#/$defs/Time",

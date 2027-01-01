@@ -102,9 +102,10 @@ pub(super) struct StepFile {
     #[schemars(with = "ActionWord")]
     pub(super) action: Spanned<Word<ActionWord>>,
     /// After how long it is undone: messages are safe again, a slice comes back, a policy ends. Each
-    /// phone that vanished registers again or has the traffic of before, each gNB that failed or was
-    /// switched off starts again, each that was switched on is switched off, and each that lost its link
-    /// to the AMF gets it back, counted from its own turn. It can be a range. Until the end of the run if absent.
+    /// phone that vanished registers again, each with other traffic goes on with what it had before, each
+    /// gNB that failed or was switched off starts again, each that was switched on is switched off, and each
+    /// that lost its link to the AMF gets it back, counted from its own turn. It can be a range. Until the
+    /// end of the run if absent.
     #[serde(default, rename = "for", deserialize_with = "present")]
     #[schemars(with = "SpanFile", transform = without_default)]
     pub(super) lasts: Option<Spanned<SpanFile>>,
