@@ -30,6 +30,7 @@ cat >"$work/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" | sed -E 's/ --body-file [^ ]+//' >>"$CALLS"
 case "$1 $2" in
+  'api '*/pulls) jq -r "$4" "$CALLS.pulls" ;;
   api*) echo success ;;
   'pr list') cat "$CALLS.number" ;;
   'release list') cat "$CALLS.published" ;;
@@ -294,6 +295,110 @@ git fetch -q origin
 git show origin/automation/release:CHANGELOG.md >"$work/changelog"
 expect "with what was in it" "add d mend h mend g mend i mend c" "$(scripts/release-notes.sh 0.3.0 "$work/changelog" |
   sed -nE 's/^- ((add|mend) .) .*#(9|8|14|15|17)\].*/\1/p' | paste -sd ' ')"
+
+# A release from a branch of its own, while main goes on.
+git checkout -q main
+git push -q origin main:refs/heads/release/0.3.0
+before=$(git rev-parse HEAD)
+change() { # file, title
+  echo "$2" >>"$1"
+  git add "$1"
+  land "$2"
+}
+change later 'feat: add k (#20)'
+skipped=$(git rev-parse HEAD)
+change mended 'fix: mend l (#21)'
+on_branch() { # commit under it, title, and a command that changes something
+  git checkout -q --detach "$1"
+  "${@:3}"
+  git add .
+  git commit -q --allow-empty -m "$2"
+  git push -q --force origin HEAD:refs/heads/release/0.3.0
+  git rev-parse HEAD
+  git checkout -q main
+}
+merged() { # commits that came through pull requests into the branch
+  printf '%s\n' "$@" | jq -R '{merged_at: "now", merge_commit_sha: ., base: {ref: "release/0.3.0"}}' | jq -s . >"$CALLS.pulls"
+}
+prepare() { # commit, version
+  git checkout -q --detach "$1"
+  scripts/commit-release.sh "$2" >/dev/null
+  git rev-parse HEAD
+  git checkout -q main
+}
+try_branch() { # commit under a candidate
+  released v0.3.0-rc.1 "$(prepare "$1" 0.3.0-rc.1)" | tail -n 1
+}
+mend() { echo 'fix: mend l (#21)' >>mended; }
+pick=$(on_branch "$before" 'fix: mend l (#21) (#22)' mend)
+merged "$pick"
+expect "a candidate from a release branch can be released" pass "$(try_branch "$pick")"
+expect "it lists a pick once, with the number of the original" "- mend l ([#21](https://github.com/aruizrab/rusty-core/pull/21))" \
+  "$(git show "$(prepare "$pick" 0.3.0-rc.1):CHANGELOG.md" | grep 'mend l')"
+merged "$before"
+expect "a pick without a pull request is refused" "$pick did not come through a pull request into release/0.3.0" "$(try_branch "$pick")"
+merged "$pick"
+jq '.[0].base.ref = "other"' "$CALLS.pulls" >"$work/other" && cp "$work/other" "$CALLS.pulls"
+expect "so is one that went into another branch" "$pick did not come through a pull request into release/0.3.0" "$(try_branch "$pick")"
+merged "$pick"
+jq '.[0].merged_at = null' "$CALLS.pulls" >"$work/other" && cp "$work/other" "$CALLS.pulls"
+expect "or that was never merged" "$pick did not come through a pull request into release/0.3.0" "$(try_branch "$pick")"
+git push -q origin :refs/heads/release/0.3.0
+git fetch -q --prune origin
+expect "a pick needs its branch" "$pick is not on main" "$(try_branch "$pick")"
+git push -q origin "$before:refs/heads/release/0.3.0"
+expect "and has to be on it" "$pick is not on release/0.3.0" "$(try_branch "$pick")"
+
+# What else someone who can push could put on a release branch, even with a pull request. None of it may run.
+hide() {
+  mend
+  cp "$work/script" scripts/next-version.sh
+}
+bad() { # title, command
+  local commit
+  commit=$(on_branch "$before" "$1" "$2")
+  merged "$commit"
+  try_branch "$commit" | sed "s/$commit/it/"
+}
+needs='it needs the title of exactly one commit that landed on main after release/0.3.0 was cut'
+expect "a pick that hides something is refused" "it is not an exact pick of $(git rev-parse main)" "$(bad 'fix: mend l (#21) (#22)' hide)"
+expect "so is a pick without its change" "it is not an exact pick of $(git rev-parse main)" "$(bad 'fix: mend l (#21) (#22)' true)"
+expect "a commit that never landed is refused" "$needs: fix: hide it" "$(bad 'fix: hide it (#22)' hide)"
+expect "so is a pick under another title" "$needs: feat: mend l (#21)" "$(bad 'feat: mend l (#21) (#22)' mend)"
+expect "and one of a commit from before the cut" "$needs: fix: mend h (#15)" "$(bad 'fix: mend h (#15) (#22)' true)"
+merge=$(
+  tree=$(on_branch "$before" 'fix: mend l (#21) (#22)' mend)
+  git commit-tree -p "$before" -p "$skipped" -m 'fix: mend l (#21) (#22)' "$tree^{tree}"
+)
+git push -q --force origin "$merge:refs/heads/release/0.3.0"
+merged "$merge"
+expect "a merge on the branch is refused" "$merge needs exactly one parent" "$(try_branch "$merge")"
+expect "none of it ran" no "$([[ -e $work/ran ]] && echo yes || echo no)"
+
+pick=$(on_branch "$before" 'fix: mend l (#21) (#22)' mend)
+release=$(prepare "$pick" 0.3.0)
+git push -q origin "$release:refs/heads/release/0.3.0"
+merged "$pick"
+expect "a release without a pull request is refused" "$release did not come through a pull request into release/0.3.0" \
+  "$(released v0.3.0 "$release")"
+merged "$pick" "$release"
+expect "a release from its branch is not" pass "$(released v0.3.0 "$release")"
+git tag v0.3.0 "$release"
+expect "it can be checked again once it has its tag" pass "$(released v0.3.0 "$release")"
+expect "until it came back to main, main cannot be released" "$(git rev-parse main) was made before v0.3.0 came to main" \
+  "$(released v0.4.0-rc.1 "$(prepare main 0.4.0-rc.1)" | sed "s/^[0-9a-f]*/$(git rev-parse main)/")"
+git show "$release:CHANGELOG.md" >CHANGELOG.md
+sed -i 's/^version = .*/version = "0.3.0"/' Cargo.toml
+git add .
+land 'chore: bring 0.3.0 back (#23)'
+expect "the next release knows the last one" 0.3.0 "$(scripts/release-commits.sh --last)"
+expect "and has only what that one lacks" "feat	add k (#20)" "$(scripts/release-commits.sh)"
+expect "an older main is refused" "v0.3.0 is not older than v0.2.1-rc.1" \
+  "$(released v0.2.1-rc.1 "$(prepare "$skipped" 0.2.1-rc.1)" | tail -n 1)"
+expect "also with a higher version, because it lacks what was picked" "it was made before v0.3.0 came to main" \
+  "$(released v0.4.0-rc.1 "$(prepare "$skipped" 0.4.0-rc.1)" | sed 's/^[0-9a-f]* /it /')"
+expect "main can be released again" pass "$(released v0.4.0-rc.1 "$(prepare main 0.4.0-rc.1)")"
+
 git tag v1.0.0
 land 'feat!: change f (#11)'
 expect "a breaking change after 1.0 is a major version" 2.0.0 "$(scripts/next-version.sh)"

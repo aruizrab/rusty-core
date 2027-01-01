@@ -207,8 +207,9 @@ Nothing is planned against these, so far:
   and not everybody checks.
 - **An old release under a new name.** The check in the readme says that a file was made from `main`, not which release it
   is, so older files with known holes pass under a new name. `rusty-core --version` shows what they are. Someone with
-  write access can also tag a candidate on an old commit of `main`, and choose its number with other version tags.
-  Its code was reviewed and passed CI, but lacks later fixes, and it is signed as a candidate.
+  write access can also tag a candidate on any commit of `main` since the last release, and choose its number with other
+  version tags. Its code was reviewed and passed CI, but lacks later fixes, and it is signed as a candidate. An older
+  commit is refused.
 - **One person and one account.** No second person approves anything, and agents share the account. The
   account should have two-factor authentication with a passkey or hardware key.
 - **Reviewers of the same kind.** Agents can share a blind spot. No outside audit is planned.
