@@ -170,11 +170,12 @@ fn associations(simulation: &Simulation) -> usize {
     gnbs.count()
 }
 
-/// When phones sent something of their traffic, or dropped it, in milliseconds.
+/// When phones sent something of their traffic, dropped it, or told a host to begin with it, in milliseconds.
 #[derive(Default)]
 struct Bursts {
     sent: Vec<u128>,
     dropped: Vec<u128>,
+    ordered: Vec<u128>,
 }
 
 impl Observer<AnyNode> for Bursts {
@@ -182,6 +183,9 @@ impl Observer<AnyNode> for Bursts {
         let at = event.time.since(Time::ZERO).as_millis();
         match &event.kind {
             EventKind::Reported(Event::Phone(ue::Event::BurstSent { .. })) => self.sent.push(at),
+            EventKind::Reported(Event::Phone(ue::Event::TrafficOrdered { .. })) => {
+                self.ordered.push(at);
+            }
             EventKind::Reported(Event::Phone(ue::Event::BurstNotSent { reason, .. })) => {
                 assert_eq!(*reason, ue::SendFailure::NoCell);
                 self.dropped.push(at);
@@ -283,6 +287,48 @@ timeline:
     simulation.sim.run_until(end, &mut ());
     let totals = simulation.outcome().0.to_string();
     assert!(totals.contains("1 pings answered"), "{totals}");
+}
+
+/// The phone tells the host as soon as there is a gNB, and not only ten seconds after it first wanted to.
+#[test]
+fn what_tells_a_host_to_begin_waits_for_as_long_as_it_takes() {
+    let news = "news: {every: 1s, downlink: {packets: 1, octets: 300}}";
+    let fast = "fast: {every: 2ms, uplink: {packets: 1, octets: 100}}";
+    for (at, traffic) in [
+        ("15s", news.to_owned()),
+        // With more bursts than can wait.
+        ("15s", format!("{news}, {fast}")),
+        // Only the newest of many changes still counts, and the others take no place from the ping.
+        ("15s, every: 100ms, times: 40", news.to_owned()),
+    ] {
+        let yaml = format!(
+            r#"
+format: 2
+seed: 1
+network: {{plmn: 999-70, slices: ["1"]}}
+gnbs:
+  gnb-1: {{id: 000001/24, tracking_area: "000001"}}
+phones:
+  phone-1: {{supi: imsi-999700000000001, gnbs: [gnb-1]}}
+capture: {{interfaces: []}}
+stop: {{at: 30s}}
+timeline:
+  join: {{at: 1s, who: phone-1, do: register}}
+  open: {{at: 2s, who: phone-1, do: open_session}}
+  gone: {{at: 10s, for: 10s, who: gnb-1, do: fail}}
+  ping: {{at: 18950ms, who: phone-1, do: ping}}
+  change: {{at: {at}, who: phone-1, do: change_traffic, traffic: {{{traffic}}}}}
+"#
+        );
+        let mut simulation = ready(&yaml);
+        let mut bursts = Bursts::default();
+        let end = Time::ZERO.after(Duration::from_secs(30));
+        simulation.sim.run_until(end, &mut bursts);
+        assert_eq!(bursts.ordered, [20_000], "{at}");
+        let totals = simulation.outcome().0.to_string();
+        let is_answered = totals.contains("1 pings answered");
+        assert_eq!(is_answered, !traffic.contains("fast"), "{totals}");
+    }
 }
 
 /// However much else waits, the host still hears that it need not send any more, as soon as there is a gNB.

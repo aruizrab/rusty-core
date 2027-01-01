@@ -85,7 +85,8 @@ impl Phone {
             self.unsent.push(unsent);
         } else if self.reach == Reach::None {
             // Nobody knows for how long, so the newest ones count.
-            if let Some(oldest) = self.unsent.iter().position(|other| like_it(&other)) {
+            let mut may_go = self.unsent.iter().map(|other| !self.is_order(other));
+            if let Some(oldest) = may_go.position(|may_go| may_go) {
                 let oldest = self.unsent.remove(oldest);
                 self.not_sent(&oldest, SendFailure::NoCell, ctx);
             }
@@ -126,7 +127,8 @@ impl Phone {
     /// Without a gNB, what waits gets too old at some time.
     fn limit_patience(&mut self, ctx: &mut Ctx<'_>) {
         let has_cell = self.reach != Reach::None;
-        let oldest = self.unsent.first().map(|unsent| unsent.since);
+        let oldest = self.unsent.iter().find(|unsent| !self.is_order(unsent));
+        let oldest = oldest.map(|unsent| unsent.since);
         match (oldest.filter(|_| !has_cell), self.patience) {
             (Some(oldest), None) => {
                 let left = PATIENCE.saturating_sub(ctx.now().since(oldest));
@@ -144,12 +146,20 @@ impl Phone {
     pub(crate) fn drop_old(&mut self, ctx: &mut Ctx<'_>) {
         self.patience = None;
         for unsent in core::mem::take(&mut self.unsent) {
-            if ctx.now().since(unsent.since) >= PATIENCE {
+            let is_old = ctx.now().since(unsent.since) >= PATIENCE;
+            if is_old && !self.is_order(&unsent) {
                 self.not_sent(&unsent, SendFailure::NoCell, ctx);
             } else {
                 self.unsent.push(unsent);
             }
         }
+    }
+
+    /// Whether this tells a host to begin or to end a stream, and carries nothing of it. So it never gets too old: without it,
+    /// the host would go on with the wrong thing long after there is a gNB again.
+    fn is_order(&self, unsent: &Unsent) -> bool {
+        let own = self.traffic.as_ref();
+        matches!(unsent.what, What::Traffic(due) if own.is_some_and(|own| own.is_order(due)))
     }
 
     fn not_sent(&mut self, unsent: &Unsent, reason: SendFailure, ctx: &mut Ctx<'_>) {

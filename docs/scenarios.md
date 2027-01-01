@@ -1779,8 +1779,8 @@ So a study of which phone suffers needs `real_packets: "100%"`.
 A stream starts when the phone opens its data session, stops when the phone loses that, and starts over with the next
 one, with other random numbers. All end one second before the run, so that everything arrives. A phone that cannot send a
 burst, for example because the core does not answer, reports that and drops it. That is not a failure of the run, but its
-last line says how many there were. A phone that hears [no gNB](#gnbs-that-fail) keeps up to 32 bursts and
-pings instead, sends them once it hears one, and drops what is more. That begins when it notices: what it sends in the second before is lost.
+last line says how many there were. A phone that hears [no gNB](#gnbs-that-fail) keeps its
+newest bursts and pings for 1.5 seconds instead, and sends them if it hears one by then. That begins when it notices: what it sends in the second before is lost.
 
 For a stream that the host begins, the phone sends one packet when the stream starts, which tells the host what to
 send and when. That stands for signing in to a server that sends messages. The host goes on if the phone leaves without
@@ -2314,7 +2314,8 @@ reaches it.
   back or it comes to another one. In a scenario without `radio`, a phone knows no gNB but its own.
 - **What a phone wants to send then waits for 1.5 seconds at most.** After that it drops the ping or the burst, with
   `PingNotSent` or `BurstNotSent`, and the last line of the run counts them. At most 32 pings and bursts wait at a time, and a newer one takes the place of the oldest. So only the newest ones go out when a gNB is
-  back. The specifications do not say what a phone without a gNB does with them, and we found no public measurements of real
+  back. From then until the core has connected the session, nothing gets too old, but while 32 wait, the phone drops new ones. What tells a host to begin or end
+  [a stream](#traffic) waits for as long as it takes. The specifications do not say what a phone without a gNB does with them, and we found no public measurements of real
   phones. So this is our choice: the longest time that a network can name for a phone to drop a packet that it cannot send,
   without the extensions and `infinity` (`discardTimer`, TS 38.331 §6.3.2, TS 38.323 §5.3). An app that sends again what got lost is not simulated.
 - **A phone does not try to go on with its connection elsewhere**, as with an RRC re-establishment (TS 38.331 §5.3.7). It makes a
