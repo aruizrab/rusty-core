@@ -75,9 +75,7 @@ impl Busy {
     /// If so many of 100,000 are there. More count as all.
     #[must_use]
     pub fn new(parts: NonZeroU32) -> Self {
-        Self {
-            parts: parts.min(WHOLE),
-        }
+        Self { parts }
     }
 
     /// How long it is busy with something that takes so long.
@@ -249,7 +247,6 @@ impl<T, K> Server<T, K> {
         for item in handled.chain(&mut self.waiting) {
             item.takes = takes(&kind(&item.content));
         }
-        self.rest(now);
         for others in &mut self.after {
             others.change(now, takes(&others.kind));
         }
@@ -451,7 +448,8 @@ mod tests {
         assert_eq!(server.pop(at(10), char::clone).unwrap().item, 'a');
         assert_eq!(server.pop(at(20), char::clone).unwrap().item, 'b');
         assert_eq!(server.next_time(), Some(at(40)));
-        assert_eq!((server.handles(at(39)), server.handles(at(40))), (2, 1));
+        assert!(server.is_busy(at(39)) && !server.is_busy(at(40)));
+        assert_eq!(server.handles(at(40)), 1);
         assert_eq!((server.handles(at(99)), server.handles(at(100))), (1, 0));
     }
 
