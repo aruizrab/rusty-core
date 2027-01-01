@@ -8,6 +8,25 @@ says how a new section is made.
 
 ## [Unreleased]
 
+Phones can live a day: with [habits](docs/scenarios.md#habits) they rest, browse and stream in turns, also by the time of day, and five new
+[presets](docs/presets.md) of people, watches and cars already do. A gNB can [get weaker](docs/scenarios.md#gnbs-that-get-weaker) for a while, so that
+phones at its edge go to another one or lose their network. A [slice can be full](docs/scenarios.md#slices-that-are-full), and a contract can
+limit how fast a phone is [in each slice](docs/scenarios.md#contracts). With [`scale`](docs/scenarios.md#limits-of-the-network), a run with
+few phones shows what happens to a big place. And [every command explains itself](docs/command-line.md#what-each-command-says) with `--help`.
+
+**If you used 0.9.0:**
+
+- **Scenario files** stay in `format: 2`, but the same file can give another result than before. Above all, look at files with the section `radio`:
+  - A phone only uses a gNB now that it hears well enough. With the usual `power`, for example, a phone can be
+    too far away at 1.5 km in `urban_macro`, and at 800 m in `urban_micro`. It can also lose its network for a moment on its way from one gNB to the next.
+  - Run each of these files once, and look for `hears no gNB that it may use` and `lost its connection, because it hears nothing of`
+    in what `sim` prints. An exit code of 0 is not enough. Under **Changed** below is what else to look for, and what you can do.
+- **Programs that read the event tables:** the columns stay the same, but some events have other content in `data`, for example
+  `ChangeTraffic` and `FlowRefused`.
+- **Snapshots** that 0.9.0 saved cannot be restored.
+
+Everything that is new or different:
+
 ## [0.9.0] - 2027-01-01
 
 A full cell sends [what is more important first](docs/scenarios.md#who-goes-first-in-a-full-cell), such as calls before downloads, and
