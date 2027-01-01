@@ -1862,8 +1862,10 @@ of its own. A packet takes as long as the slower of `packets` and `rate` says:
   that needs several of them in a row, such as for a registration, waits longer. Messages about a gNB or a UPF itself
   and not about a phone, such as when a gNB starts, take only their own time. So keep all gNBs in the scenario. With few phones, chance matters more, and one
   phone alone can fill what is left. So that a function does not count as full only by chance, its `full_after` is divided by the
-  square root of the scale: with 5%, a message has to wait for 447 ms instead of 100. That fits big runs best,
-  both with little and with much to do, where we compared it.
+  square root of the scale: with 5%, a message has to wait for 447 ms instead of 100. That fits big runs
+  with little to do, and a rush. In between, a small run turns more phones away: with an SMF that needs `10ms` for a message,
+  97% of 1,000 phones that came within 100 seconds got a data session, but 73% of 100 phones with `10%`. Simulate more
+  phones if you study that.
 - **Core functions defend themselves.** The AMF [turns phones away](#phones-that-the-core-turns-away), the SMF
   [refuses data sessions](#data-sessions-that-the-core-refuses), and the others
   [ask these two to hold back](#functions-that-ask-others-to-hold-back). Traffic goes on as before, also if much
@@ -2110,7 +2112,8 @@ reduce their requests (TS 29.500 §6.4.3, and TS 29.244 §6.2.4 for UPFs). Funct
 - **Who holds back needs a `back_off`.** With `back_off: none`, the AMF or the SMF ignores what others ask for.
 - **What goes on is not held back**, such as handovers, updates and phones that leave. Neither are urgent requests.
 - **Another UPF takes the sessions** that a full one does not get, also if it is farther away or a [spare](#upfs-and-servers), because the
-  SMF considers the load (TS 23.501 §6.3.3.3). If there is none, the SMF refuses them.
+  SMF considers the load (TS 23.501 §6.3.3.3). If there is none, the SMF refuses them. If several are full, each gets
+  as much less as it asks for. If one that restarted is about to come back, the session waits for it.
 - **A UPF that is far too full is lost anyway.** If an answer takes longer than all tries of the SMF, the SMF takes the UPF
   for dead and ends its sessions ([#1104](https://github.com/aruizrab/rusty-core/issues/1104)).
 - **An AUSF asks the UDM as before**, because the AMF has already held back for both. An AMF asks nobody, because it has

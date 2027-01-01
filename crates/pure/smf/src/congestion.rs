@@ -36,13 +36,20 @@ impl Smf {
     }
 
     /// The UPFs that do not get a new session now, because they have too much to do. Another one can take it, because
-    /// the SMF considers their load (TS 23.501 §6.3.3.3).
+    /// the SMF considers their load (TS 23.501 §6.3.3.3). Chance decides once for all of them. So if each asks for half
+    /// as many, no UPF takes half of the sessions, however many UPFs there are.
     pub(crate) fn full_upfs(&self, ctx: &mut Ctx<'_, Self>) -> BTreeSet<NodeId> {
         if self.config.back_off.is_none() {
             return BTreeSet::new();
         }
+        let now = ctx.now();
         let upfs = self.config.upfs.iter().copied();
-        upfs.filter(|&upf| self.holds_back([upf], ctx)).gather()
+        if self.peers.highest(upfs.clone(), now) == 0 {
+            return BTreeSet::new();
+        }
+        let chance = ctx.random_below(100);
+        upfs.filter(|&upf| chance < u64::from(self.peers.highest([upf], now)))
+            .gather()
     }
 
     /// How to refuse a new session that no UPF takes, because all have too much to do.

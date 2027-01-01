@@ -334,7 +334,7 @@ fn a_step_that_ends_counts_for_phones_that_are_not_there() {
     for (scale, count) in [("100%", 400), ("10%", 40), ("5%", 20)] {
         let yaml = CROWD
             .replacen("{functions", &format!("{{scale: {scale}, functions"), 1)
-            .replacen("time: 5ms", "time: 1ms", 1)
+            .replacen("time: 5ms", "time: 1ms, back_off: none, ask_gnbs: none", 1)
             .replacen("count: 600", &format!("count: {count}"), 1)
             .replacen(
                 "timeline: {come: {at: 1s, who: people, do: register, over: 4s}}",
@@ -379,7 +379,8 @@ fn gnbs_take_no_longer_if_few_phones_are_there() {
             .find(|(_, node)| matches!(node, AnyNode::Amf(_)))
             .unwrap();
         let handled = &seen.handled[&amf];
-        assert_eq!(handled.len(), 40, "{scale}");
+        // It also hears that it is full.
+        assert!(handled.len() >= 40, "{scale}");
         assert!(
             handled
                 .iter()
@@ -551,6 +552,46 @@ fn others_take_the_sessions_of_a_busy_upf() {
         _ => None,
     });
     assert_eq!(phones.sum::<usize>(), 600);
+}
+
+/// If several are busy, each gets as much less as if it were alone. So none gets so much that the SMF takes it for dead.
+#[test]
+fn busy_upfs_that_share_their_phones_go_on() {
+    let upfs = "slices: [\"1\"], upfs: {one: {servers: [internet]}, other: {servers: [internet]}}";
+    for seed in 1..=3 {
+        let yaml = CROWD
+            .replacen("seed: 1", &format!("seed: {seed}"), 1)
+            .replacen("slices: [\"1\"]", upfs, 1)
+            .replacen(
+                "amf: {time: 5ms}",
+                "one: {time: 30ms}, other: {time: 30ms}",
+                1,
+            )
+            .replacen("count: 600", "count: 400", 1)
+            .replacen("gnbs: [town]", "gnbs: [town], open_session_after: 500ms", 1)
+            .replacen("over: 4s", "over: 2s", 1);
+        let mut simulation = simulation(&yaml);
+        let mut lost = Lost::default();
+        let end = Time::from_nanos(60_000_000_000);
+        simulation.sim.run_until(end, &mut lost);
+        assert_eq!(lost.0, 0, "with seed {seed}");
+    }
+}
+
+/// How often the SMF took a UPF for dead.
+#[derive(Default)]
+struct Lost(usize);
+
+impl Observer<AnyNode> for Lost {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        let EventKind::Reported(Event::Smf(said)) = &event.kind else {
+            return;
+        };
+        self.0 += usize::from(matches!(
+            said,
+            rusty_core_smf::Event::AssociationLost { .. }
+        ));
+    }
 }
 
 /// With a tenth of the phones, an AMF turns away as large a share of them as with all.

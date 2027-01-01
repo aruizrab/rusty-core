@@ -19,7 +19,7 @@ use rusty_core_codec::{
     },
 };
 use rusty_core_node::{Ctx, NodeId, Time};
-use rusty_core_types::{Dnn, PduSessionId, Supi};
+use rusty_core_types::{Dnn, PduSessionId, Supi, collections::BTreeSet};
 
 use super::{
     Asker, DataSession, End, Offer, Stage, UserPlane, Way, answer_other_session, answer_unreadable,
@@ -265,7 +265,8 @@ impl Smf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         let until = ctx.now().after(PATIENCE);
-        let stage = terms.and_then(|terms| self.create_or_wait(id, terms, until, ctx));
+        let full = self.full_upfs(ctx);
+        let stage = terms.and_then(|terms| self.create_or_wait(id, terms, until, &full, ctx));
         match stage {
             Ok(stage) => {
                 self.enter(id, stage, None, ctx);
@@ -282,10 +283,11 @@ impl Smf {
         id: SmContextRef,
         terms: Terms,
         until: Time,
+        full: &BTreeSet<NodeId>,
         ctx: &mut Ctx<'_, Self>,
     ) -> Result<Stage, Refusal> {
-        if !self.has_to_wait(id) {
-            return self.create_user_plane(id, terms, until, ctx);
+        if !self.has_to_wait(id, full) {
+            return self.create_user_plane(id, terms, until, full, ctx);
         }
         if let Some(session) = self.data_sessions.contexts.get(&id) {
             let (supi, session) = (session.supi, session.session);
@@ -299,6 +301,7 @@ impl Smf {
         id: SmContextRef,
         terms: Terms,
         until: Time,
+        full: &BTreeSet<NodeId>,
         ctx: &mut Ctx<'_, Self>,
     ) -> Result<Stage, Refusal> {
         let failure = Refusal::new(nsmf::Error::SystemFailure, SmCause::NetworkFailure);
@@ -317,9 +320,8 @@ impl Smf {
             SmCause::InsufficientSliceAndDnnResources,
         );
         let (network, sessions) = self.network_of(session).ok_or(failure)?;
-        let full = self.full_upfs(ctx);
         let works = |upf| self.is_associated(upf);
-        let chosen = network.anchor_for(session.gnb, works, &full, sessions);
+        let chosen = network.anchor_for(session.gnb, works, full, sessions);
         // Otherwise there is nothing to choose.
         if self.config.upfs.len() > 1 {
             let session = number;
@@ -408,7 +410,8 @@ impl Smf {
         if is_possible {
             let (terms, until) = (terms.clone(), *until);
             self.forget_counting(id);
-            self.create_again(id, terms, until, ctx);
+            let full = self.full_upfs(ctx);
+            self.create_again(id, terms, until, &full, ctx);
         }
         is_possible
     }
@@ -418,9 +421,10 @@ impl Smf {
         id: SmContextRef,
         terms: Terms,
         until: Time,
+        full: &BTreeSet<NodeId>,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        match self.create_or_wait(id, terms, until, ctx) {
+        match self.create_or_wait(id, terms, until, full, ctx) {
             Ok(stage) => self.enter(id, stage, None, ctx),
             Err(refusal) => self.reject_late(id, refusal.reject.cause, ctx),
         }
@@ -443,12 +447,13 @@ impl Smf {
         Some((network, sessions))
     }
 
-    fn has_to_wait(&self, id: SmContextRef) -> bool {
+    fn has_to_wait(&self, id: SmContextRef, full: &BTreeSet<NodeId>) -> bool {
         let session = self.data_sessions.contexts.get(&id);
         let network = session.and_then(|session| Some((session.gnb, self.network_of(session)?)));
         network.is_some_and(|(gnb, (network, sessions))| {
             let works = |upf| self.is_associated(upf);
-            network.has_to_wait(gnb, works, |upf| self.returning.contains(&upf), sessions)
+            let returns = |upf| self.returning.contains(&upf);
+            network.has_to_wait(gnb, works, returns, full, sessions)
         })
     }
 
@@ -461,9 +466,10 @@ impl Smf {
             _ => None,
         });
         for (id, terms, until) in waiting.collect::<Vec<_>>() {
-            if !self.has_to_wait(id) {
+            let full = self.full_upfs(ctx);
+            if !self.has_to_wait(id, &full) {
                 // It is refused if there is still no UPF.
-                self.create_again(id, terms, until, ctx);
+                self.create_again(id, terms, until, &full, ctx);
             }
         }
     }

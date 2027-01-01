@@ -185,11 +185,11 @@ impl DataNetwork {
         gnb: Option<GnbId>,
         works: impl Fn(NodeId) -> bool,
         returns: impl Fn(NodeId) -> bool,
+        full: &BTreeSet<NodeId>,
         sessions: impl Fn(NodeId) -> usize,
     ) -> bool {
-        let nobody = BTreeSet::new();
-        self.anchor_for(gnb, works, &nobody, &sessions).is_err()
-            && self.anchor_for(gnb, returns, &nobody, &sessions).is_ok()
+        self.anchor_for(gnb, works, full, &sessions).is_err()
+            && self.anchor_for(gnb, returns, full, &sessions).is_ok()
     }
 }
 
@@ -775,20 +775,24 @@ mod tests {
         let anchors = [anchor(1, Some(&[1]), 1), anchor(2, None, 1)];
         let two = network(UpfChoice::Nearest, &anchors);
         let full = usize::from(ADDRESSES);
-        for (gnb, works, returns, sessions, expected) in [
-            (1, &[1][..], &[2][..], [0, 0], false),
+        for (gnb, works, returns, sessions, busy, expected) in [
+            (1, &[1][..], &[2][..], [0, 0], &[][..], false),
             // It has no address left.
-            (1, &[1], &[2], [full, 0], true),
-            (1, &[1], &[2], [full, full], false),
-            (1, &[], &[1], [0, 0], true),
-            (1, &[], &[], [0, 0], false),
+            (1, &[1], &[2], [full, 0], &[], true),
+            (1, &[1], &[2], [full, full], &[], false),
+            // It has too much to do.
+            (1, &[1], &[2], [0, 0], &[1], true),
+            (1, &[1], &[2], [0, 0], &[1, 2], false),
+            (1, &[], &[1], [0, 0], &[], true),
+            (1, &[], &[], [0, 0], &[], false),
             // The one that comes back does not reach the gNB.
-            (2, &[], &[1], [0, 0], false),
+            (2, &[], &[1], [0, 0], &[], false),
         ] {
+            let busy = busy.iter().map(|&number| NodeId::new(5, number)).collect();
             let gnb = GnbId::new(gnb, 24).ok();
             let is_in = |list: &'static [u32]| move |upf: NodeId| list.contains(&upf.index());
             let sessions = |upf: NodeId| sessions[upf.index() as usize - 1];
-            let waits = two.has_to_wait(gnb, is_in(works), is_in(returns), sessions);
+            let waits = two.has_to_wait(gnb, is_in(works), is_in(returns), &busy, sessions);
             assert_eq!(waits, expected, "{gnb:?} {works:?} {returns:?}");
         }
     }
