@@ -243,7 +243,7 @@ impl Phone {
         &mut self,
         stream: u8,
         reaction: &Reaction,
-        mut failing: Failing,
+        failing: Failing,
         ctx: &mut Ctx<'_>,
     ) {
         let Some(own) = &self.traffic else { return };
@@ -254,7 +254,7 @@ impl Phone {
         if ctx.now() >= own.layer().traffic.until {
             return;
         }
-        let wanted = failing.away.take().or_else(|| match &self.state {
+        let wanted = failing.away.clone().or_else(|| match &self.state {
             State::Registered(registered) => registered.sessions.wanted(session).map(Box::new),
             State::Deregistered(_) | State::Registering(_) | State::Leaving(_) => None,
         });
