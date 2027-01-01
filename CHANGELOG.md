@@ -8,6 +8,51 @@ says how a new section is made.
 
 ## [Unreleased]
 
+## [0.9.0-rc.1] - 2027-01-01
+
+- Steps can change what phones send and get during a run: `change_traffic` gives them other streams or none, for a while with
+  `for`, and `resume_habits` lets them go on with their own, as if nothing had happened. Single phones in `phones` can
+  have traffic this way too. See [Other traffic during a run](docs/scenarios.md#other-traffic-during-a-run) and the
+  example `scenarios/show.yaml`.
+- A full cell sends what is more important first. `serving_priority` and `five_qi` in a contract, a flow or a step
+  `change_policy` say [what goes first](docs/scenarios.md#who-goes-first-in-a-full-cell), and flows with a guaranteed
+  rate go before everything else up to that rate. Phones that have used up their
+  [included data](docs/scenarios.md#included-data) can go last with `slow_down: {serving_priority: 100}`.
+- A cell guarantees no more than it carries. Without room for the guaranteed rate of a flow, the gNB
+  [refuses the flow](docs/scenarios.md#who-gets-in-when-a-cell-is-full), or ends less important ones for it. A contract
+  or a flow says with `admission_priority` who gets in first. Try `scenarios/emergency-crews.yaml`.
+- When a step `change_limits` makes a cell smaller, its gNB keeps to the more important guaranteed rates, and tells the
+  core which ones it cannot keep, and when it can again. The events are `RateNotKept` and `RateKeptAgain` of the gNB and
+  `GuaranteeChanged` of the SMF.
+- A gNB can tell the core that it released single flows of a data session (TS 38.413 §8.2.4.2). Until now, the AMF
+  refused the whole message as an error, also what it said about other data sessions.
+- A UPF can have [`limits`](docs/scenarios.md#limits-of-the-network) of its own for its links on N3, N4 and N6, such as a short `delay` for one
+  near the gNBs.
+- New [measurements](docs/datasets.md#measurements) of how long user packets take from each UPF to phones and back, by slice.
+- A `limit` row named `Refused` for each phone that finds [no room in a cell](docs/datasets.md#limits), with the steps that changed the limit. A step can wait for it, with
+  `when: {kind: limit, limit: phones, name: Refused}`.
+- A handover soon after a flow ended no longer loses packets if N3 is slow: the old gNB passes them on in another flow
+  of the data session. The same holds between the two gNBs of a phone that uses two at once.
+- A phone gets to its new gNB and gets its new policy also if both happen at the same moment in a handover through the AMF.
+  With delays of about 50 ms, the handover and the change could start each other over for ever: the phone never moved,
+  the policy never changed, and the run still counted as good.
+- A phone whose new cell is full asks for it less and less often, also after the rate, 5QI or flows of its
+  data session changed. Before, such a change had the gNB ask again at once.
+- The UPF keeps what comes for a phone until it knows the tunnel of the gNB. Before, answers to the first packets of a new
+  data session got lost if messages of the core took time.
+
+### Features
+
+- **scenario:** let steps change the traffic of phones ([#1117](https://github.com/aruizrab/rusty-core/pull/1117))
+- **dataset:** measure delays between UPF and phones, and name refused ones ([#1230](https://github.com/aruizrab/rusty-core/pull/1230))
+- **scenario:** let a UPF have limits of its own ([#1214](https://github.com/aruizrab/rusty-core/pull/1214))
+- **scenario:** let important flows go first in a full cell ([#1168](https://github.com/aruizrab/rusty-core/pull/1168))
+
+### Fixes
+
+- **core:** keep answers that arrive right after a data session opens ([#1245](https://github.com/aruizrab/rusty-core/pull/1245))
+- let a phone move and get its new policy at the same moment ([#1233](https://github.com/aruizrab/rusty-core/pull/1233))
+
 ## [0.8.0] - 2027-01-01
 
 Some streams of a phone can have [flows of their own](docs/scenarios.md#flows-of-their-own) in its data session, also with a guaranteed
@@ -921,6 +966,7 @@ The [quick start](docs/quick-start.md) goes from here to a recorded run, and
 - halve the memory of a run with many phones ([#268](https://github.com/aruizrab/rusty-core/pull/268))
 
 [Unreleased]: https://github.com/aruizrab/rusty-core/commits/main
+[0.9.0-rc.1]: https://github.com/aruizrab/rusty-core/releases/tag/v0.9.0-rc.1
 [0.8.0]: https://github.com/aruizrab/rusty-core/releases/tag/v0.8.0
 [0.7.0]: https://github.com/aruizrab/rusty-core/releases/tag/v0.7.0
 [0.6.0]: https://github.com/aruizrab/rusty-core/releases/tag/v0.6.0

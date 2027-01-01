@@ -14,7 +14,7 @@ are there since v0.4.0.
 
 ## A server
 
-[`rusty-core-batch@.service`](https://github.com/aruizrab/rusty-core/blob/v0.8.0/deploy/batch/rusty-core-batch@.service) is a service of systemd for a normal user, to
+[`rusty-core-batch@.service`](https://github.com/aruizrab/rusty-core/blob/v0.9.0-rc.1/deploy/batch/rusty-core-batch@.service) is a service of systemd for a normal user, to
 download and change. It goes on without you, also after it was killed or the server started again. It expects the
 program where [the install script](install.md) puts it, and a directory `batch` in your home directory, with the
 scenarios in `scenarios`:
@@ -43,7 +43,7 @@ that failed would fail again.
 
 ## Kubernetes
 
-[`job.yaml`](https://github.com/aruizrab/rusty-core/blob/v0.8.0/deploy/batch/job.yaml) is an ordinary [indexed
+[`job.yaml`](https://github.com/aruizrab/rusty-core/blob/v0.9.0-rc.1/deploy/batch/job.yaml) is an ordinary [indexed
 Job](https://kubernetes.io/docs/concepts/workloads/controllers/job/) with one pod for each part, and a volume for the
 datasets. It needs Kubernetes 1.33 or newer, no operator, no queue, no right beyond that to make a Job, a volume claim
 and a ConfigMap, and no setting on any machine. Its pods meet the strictest of the [Pod Security
@@ -169,6 +169,6 @@ prints one line, and writes down [how the run ended](scenarios.md#which-runs-the
 
 ## How it is tested
 
-[`scripts/check-cluster.sh`](https://github.com/aruizrab/rusty-core/blob/v0.8.0/scripts/check-cluster.sh) runs `job.yaml` as it is on a small cluster of
+[`scripts/check-cluster.sh`](https://github.com/aruizrab/rusty-core/blob/v0.9.0-rc.1/scripts/check-cluster.sh) runs `job.yaml` as it is on a small cluster of
 [kind](https://kind.sigs.k8s.io) with two workers, and stops one pod midway. All files have to be those of one
 machine. CI does that when something changes that it is about, and each week.

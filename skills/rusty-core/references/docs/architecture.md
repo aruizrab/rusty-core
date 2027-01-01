@@ -2,9 +2,9 @@
 
 Most of this design is built. The largest parts that are not are the mode `distributed` with HTTP/2 between functions, the
 NRF, the NWDAF subset, the MCP server, the profiles for Release 18 and 19, the control API for `run`, and the console for a
-core outside the page. The issues of the [milestones](https://github.com/aruizrab/rusty-core/blob/v0.8.0/docs/goals.md#milestones) say what else is missing.
+core outside the page. The issues of the [milestones](https://github.com/aruizrab/rusty-core/blob/v0.9.0-rc.1/docs/goals.md#milestones) say what else is missing.
 The reasons behind the main choices are in the [decision records](adr/).
-[ADR 6](adr/0006-crate-layers.md) and [CONTRIBUTING.md](https://github.com/aruizrab/rusty-core/blob/v0.8.0/CONTRIBUTING.md#where-code-goes) say which crate and layer code
+[ADR 6](adr/0006-crate-layers.md) and [CONTRIBUTING.md](https://github.com/aruizrab/rusty-core/blob/v0.9.0-rc.1/CONTRIBUTING.md#where-code-goes) say which crate and layer code
 belongs in.
 
 ## Overview
@@ -75,10 +75,10 @@ SMF apply local policy when there is no dynamic policy.
    [varying by platform](https://doc.rust-lang.org/nightly/std/primitive.f64.html). State machines use
    integers. The radio model uses one bundled math library on every platform.
 3. **Real bytes.** N1, N2, N3, N4 and Xn messages are always encoded and decoded, never passed as structures.
-   Calls between functions are passed directly by default. Once
-   `distributed` exists, a capture renders them as HTTP/2, a test
-   keeps that rendering equal to what `distributed` mode sends, and a setting makes `sim` and `run` exchange real
-   HTTP/2 instead.
+   Calls between functions are passed directly by default. Planned, and not waiting for `distributed`: a capture
+   renders them as HTTP/2, and a setting makes `sim` and `run` exchange real HTTP/2 instead. Once `distributed`
+   exists, a test keeps that rendering equal to what it sends. The signaling of the radio is not encoded, except for the
+   NAS messages in it. Real RRC is planned as a setting too.
 4. **State can be saved.** All state serializes, including random generators and pending timers. A run is copied to fork
    it, and hashed to check that a restored one is the same.
 5. **No required kernel features.** See
