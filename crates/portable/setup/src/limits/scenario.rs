@@ -3,6 +3,7 @@
 use std::num::{NonZeroU32, NonZeroU64};
 
 use rusty_core_codec::session::BitRate;
+use rusty_core_limits::Busy;
 use rusty_core_node::NodeId;
 use rusty_core_scenario::{self as scenario, FaultInterface, Limited, Name, Scenario};
 use rusty_core_types::{Gather as _, collections::BTreeMap};
@@ -48,6 +49,7 @@ pub(crate) fn network_limits(
         of_pairs: of_pairs.gather(),
         of_upfs: upfs.map(|(upf, own)| (upf, links(&own.links))).gather(),
         functions: functions.collect::<Result<_, _>>()?,
+        busy: NonZeroU32::new(scenario.limits.scale.parts()).map_or(Busy::ONCE, Busy::new),
     })
 }
 

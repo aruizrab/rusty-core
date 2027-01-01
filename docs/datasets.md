@@ -693,7 +693,7 @@ TS 28.552 has nothing for queues, so these names are our own. Every cell, link a
 
 | `name` | Counts |
 |---|---|
-| `Limit.Use` | How much of what the link or function can do it did, in percent. For a function, that is how many messages it handled at once. A cell has `RRU.PrbTotDl` and `RRU.PrbTotUl` instead |
+| `Limit.Use` | How much of what the link or function can do it did, in percent. For a function, that is how many messages it handled at once. With [`scale`](scenarios.md#limits-of-the-network), those of the phones that are not in the run count too. A cell has `RRU.PrbTotDl` and `RRU.PrbTotUl` instead |
 | `Limit.QueueMean`, `Limit.QueueMax` | Octets that were there and not completely through, with those that were being sent. In a function, messages that waited |
 | `Limit.WaitMean`, `Limit.WaitMax` | Microseconds that a packet or message lost to others, without what it takes alone. In a cell, only user packets count |
 | `Limit.Dropped` | Packets or messages that found no room and were lost. Signaling on N2 and Xn never is, it has rows [`SentAgain`](#limits) |
@@ -712,8 +712,8 @@ What differs from TS 28.552, or is easy to misread:
   as it stood, and then the mean is rounded.
 - **Times are virtual.** Nodes and messages take no time unless a [fault](scenarios.md#faults) or a [limit](#limits)
   delays them, so times are often 0.
-- **Not everything is split.** What the AMF, the UPF and gNBs do is not split by slice, handovers are
-  not split by the other gNB, and requests for sessions are not split by their type, because all of
+- **Not everything is split.** What the AMF, the UPF and gNBs do is not split by slice, except the delay between UPF and
+  phones. Handovers are not split by the other gNB, and requests for sessions are not split by their type, because all of
   them are initial ones. A slice is in `data` and not at the end of the name.
 - **A session can fail after it was created.** The SMF agrees before the UPF and the gNB are
   ready. If they fail, no measurement counts that as a failure, but the session is never open.
@@ -742,7 +742,7 @@ What differs from TS 28.552, or is easy to misread:
 - **The delay between UPF and phone** has everything on the way: links, queues, the radio and forwarding after a handover,
   but not what a packet for a phone waits in the UPF before that sends it. Each packet that arrives counts, in the interval in
   which it does, while the document takes samples. The simulator knows when each left, so no gNB has to say it. The document has a real number, and this is a
-  whole one. An interval without such packets has no row.
+  whole one. Packets that the UPF then drops, because it does not know the session any more, count too. An interval without packets has no row.
   In [real time](run.md) there are none, because real packets do not say when they left.
 - **Bursts** that [stand for many](scenarios.md#traffic) packets go through a limit in parts of 10 ms at most. For the
   times, each packet of them counts as if it had come and gone in its turn, but a queue holds a part until all of it is through.
