@@ -259,6 +259,9 @@ impl Phone {
             State::Deregistered(_) | State::Registering(_) | State::Leaving(_) => None,
         });
         let Some(wanted) = wanted else { return };
+        if failing.away.is_none() && self.is_closed_by_others(session) {
+            return self.keep_failing(stream, failing, Some(reaction.answer_within), ctx);
+        }
         if self.is_told_to_wait(reaction.each_try, &wanted, ctx.now()) {
             if !reaction.ignores_waits {
                 return self.wait_until_allowed(stream, failing, &wanted, ctx);
@@ -286,6 +289,17 @@ impl Phone {
             EachTry::ReopenSession => self.reopen(*wanted, ctx),
             EachTry::RestartModem => self.restart_modem(*wanted, ctx),
         }
+    }
+
+    /// Whether the phone is closing the data session, but not because an app opens it again. Then nobody wants it back, and
+    /// the stream ends with it.
+    fn is_closed_by_others(&self, session: PduSessionId) -> bool {
+        let State::Registered(registered) = &self.state else {
+            return false;
+        };
+        let own = self.traffic.as_ref();
+        let is_taken = own.is_some_and(|own| own.taken.contains(&session));
+        !is_taken && (registered.will_close(session) || registered.sessions.is_closing(session))
     }
 
     /// Remembers what a stream is doing that fails, and sets its timer.
@@ -496,12 +510,13 @@ impl Phone {
         let Some(own) = &mut self.traffic else {
             return false;
         };
+        let will_close = registered.will_close(session);
         let sessions = &mut registered.sessions;
         let is_open = sessions.open().any(|(open, _)| open == session);
-        if !own.taken.contains(&session) || !sessions.has(session) || is_open {
+        if !own.taken.contains(&session) || !sessions.has(session) || is_open && !will_close {
             return false;
         }
-        let is_closing = sessions.is_closing(session);
+        let is_closing = will_close || sessions.is_closing(session);
         sessions.stop_wanting(Some(session));
         if !is_closing {
             own.unwanted.push(session);

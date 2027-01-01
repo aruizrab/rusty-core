@@ -288,8 +288,8 @@ fn a_step_can_close_a_session_while_an_app_reopens_it() {
     let is_closed = |report: &ue::Event| matches!(report, ue::Event::SessionClosed { .. });
     let closed = log.all.iter().find(|(.., report)| is_closed(report));
     let (_, closed, _) = closed.unwrap();
-    for later in 0..40 {
-        let at = closed - 20 + later;
+    for later in 0..80 {
+        let at = closed - 50 + later;
         let step = format!("  close: {{at: {at}ms, who: a, do: close_session}}\n");
         let (log, simulation) = run(&scenario(&step));
         let fails = |report: &ue::Event| matches!(report, ue::Event::SessionNotClosed { .. });

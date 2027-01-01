@@ -72,9 +72,10 @@ Know this before you use them for a study:
   from the moment at which the first of them can have its data session. It does not count steps that end sessions early. Then
   make the run longer, or give the stream a shorter `every` on purpose.
 - **Pictures of a video all have the same size** here. Real ones have a large picture now and then, and small ones in between.
-- **Traffic is UDP**, so nothing slows down if the network is full, and what is lost is not sent again.
-- They do not [sleep](https://github.com/aruizrab/rusty-core/issues/721) to save power, or [try
-  again](https://github.com/aruizrab/rusty-core/issues/720) if nobody answers.
+- **Traffic is UDP**, so nothing slows down if the network is full, and what is lost is only sent again by apps that wait for an answer.
+- They do not [sleep](https://github.com/aruizrab/rusty-core/issues/721) to save power.
+- **Apps are patient if [nobody answers](scenarios.md#when-nobody-answers)**, which is partly our own assumption. Real ones can
+  be stubborn or broken: give such a stream `on_failure`.
 
 Phones of people, watches and cars change what they do over the day, by [habits](scenarios.md#habits). So the scenario needs
 `starts_at`, and the result depends on it: at 03:00, nearly everybody sleeps.

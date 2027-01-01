@@ -1980,8 +1980,8 @@ of its own. A packet takes as long as the slower of `packets` and `rate` says:
 - **Signaling goes before user packets** in cells and on links.
 - **`full_after`** in `limits` says after how long something that waits makes a limit [count as
   full](datasets.md#limits), `100ms` if absent.
-- **Phones and functions do not react yet.** Traffic goes on as before, also if much of it gets lost, and a function that
-  has too much to do turns nobody away ([#730](https://github.com/aruizrab/rusty-core/issues/730)).
+- **Only apps that [wait for an answer](#when-nobody-answers) react.** Other traffic goes on as before, also if much of it gets
+  lost, and a function that has too much to do turns nobody away ([#730](https://github.com/aruizrab/rusty-core/issues/730)).
 - **There is no measurement behind these numbers.** Choose what fits your study. For the reasons behind the model, see
   [ADR 22](adr/0022-limits-and-congestion.md).
 

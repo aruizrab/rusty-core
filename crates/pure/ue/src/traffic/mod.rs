@@ -995,7 +995,10 @@ impl Phone {
             }
         }
         let taken = core::mem::take(&mut own.taken);
-        let (back, away) = taken.into_iter().partition(|session| is_open(*session));
+        // One that an app only asks a connection for to close it is not back.
+        let goes = |session| own.reopening.iter().any(|wanted| wanted.session == session);
+        let is_back = |session: &PduSessionId| is_open(*session) && !goes(*session);
+        let (back, away) = taken.into_iter().partition(is_back);
         own.taken = away;
         for stream in started {
             self.start_again(stream, &back, ctx);
