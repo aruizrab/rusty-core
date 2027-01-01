@@ -105,6 +105,9 @@ struct Modification {
     /// The same for the gNB.
     gnb: bool,
     expiries: u8,
+    /// Why the gNB refused the last request, if it said that the phone goes to another one.
+    #[serde(default)]
+    refused: Option<Cause>,
 }
 
 impl Policy {
@@ -165,8 +168,10 @@ impl Policy {
     /// The same if the phone stays where it is. So it still answers the command.
     pub(super) fn abort_at_same_gnb(&mut self) {
         let change = self.modification.take();
-        let is_answered = change.is_none_or(|it| !it.phone || it.waits_for_upf);
-        self.outdated = self.outdated.saturating_add((!is_answered).into());
+        // The phone did not get a command that the gNB refused because of a handover.
+        let owes_nothing =
+            change.is_none_or(|it| !it.phone || it.waits_for_upf || it.refused.is_some());
+        self.outdated = self.outdated.saturating_add((!owes_nothing).into());
     }
 }
 
@@ -407,6 +412,7 @@ impl Smf {
             phone: true,
             gnb: true,
             expiries: 0,
+            refused: None,
         };
         let flows = AtUpf::between(&policy.terms.flows, &modification.terms.flows);
         // The command of a change that a handover ended can still arrive.
@@ -687,17 +693,27 @@ impl Smf {
         }
         let failure = SetupFailureTransfer::decode(&transfer.0).ok();
         let cause = failure.map(|failure| failure.cause);
-        let is_elsewhere = is_handover(cause)
-            || cause == Some(Cause::RadioNetwork(CauseRadioNetwork::UnknownPduSessionId));
+        let is_gone = cause == Some(Cause::RadioNetwork(CauseRadioNetwork::UnknownPduSessionId));
         let Some(modification) = self.modification(id) else {
             return;
         };
         // An earlier command may have reached the phone.
         let is_repeated = modification.expiries > 0;
-        if is_elsewhere {
-            // The change starts again at the new gNB, or once the phone stays or comes back. The
-            // AMF may have said already that this gNB does not have the session any more.
+        if is_gone {
+            // The change starts again when the phone comes back. The AMF may have said already that
+            // this gNB does not have the session any more.
             return self.stop_change(id, ctx);
+        }
+        if is_handover(cause) {
+            // The change starts again at the new gNB, or once the phone stays. If the SMF does not hear
+            // of either, for example because the AMF refused the handover at once, the timer has it try
+            // again a limited number of times (TS 23.502 §4.9.1.2.1, §4.9.1.3.1).
+            let session = self.data_sessions.contexts.get_mut(&id);
+            let policy = session.and_then(|session| session.policy.as_deref_mut());
+            if let Some(modification) = policy.and_then(|policy| policy.modification.as_mut()) {
+                modification.refused = cause;
+            }
+            return;
         }
         self.keep_terms(id, ChangeFailure::Gnb(cause), is_repeated, ctx);
     }
@@ -888,6 +904,7 @@ impl Smf {
             return;
         };
         modification.expiries += 1;
+        let refused = modification.refused.take();
         // If an earlier command got no answer either, none comes any more.
         if let Some(session) = self.data_sessions.contexts.get_mut(&id)
             && let Some(policy) = session.policy.as_deref_mut()
@@ -904,7 +921,9 @@ impl Smf {
             ctx.emit(|| Event::DataSessionNotChanged {
                 supi,
                 session,
-                reason: ChangeFailure::Silence,
+                reason: refused.map_or(ChangeFailure::Silence, |cause| {
+                    ChangeFailure::Gnb(Some(cause))
+                }),
             });
         }
     }

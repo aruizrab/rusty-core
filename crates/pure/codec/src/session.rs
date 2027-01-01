@@ -140,28 +140,18 @@ pub struct SliceRates(pub(crate) Box<[SliceRate]>);
 
 impl SliceRates {
     /// The most of them that fit into one message to a gNB (TS 38.413 §9.3.1.231, TS 38.423 §9.2.3.167).
-    pub(crate) const MOST: usize = 8;
+    pub const MOST: usize = 8;
 
-    /// `None` if there are none.
+    /// Takes [`Self::MOST`] of them. `None` if there are none.
     #[must_use]
     pub fn new(rates: impl IntoIterator<Item = SliceRate>) -> Option<Self> {
-        let rates: Box<[_]> = rates.into_iter().collect();
+        let rates: Box<[_]> = rates.into_iter().take(Self::MOST).collect();
         (!rates.is_empty()).then_some(Self(rates))
     }
 
     /// All of them.
     pub fn iter(&self) -> impl Iterator<Item = &SliceRate> {
         self.0.iter()
-    }
-
-    /// Those for a gNB. If they don't all fit into one message, it is those of these slices, and as many of the
-    /// others as there is room for.
-    #[must_use]
-    pub fn for_gnb(&self, allowed: &[Snssai]) -> Option<Self> {
-        let is_allowed = |rate: &&SliceRate| allowed.contains(&rate.slice);
-        let others = self.iter().filter(|rate| !is_allowed(rate));
-        let all = self.iter().filter(is_allowed).chain(others);
-        Self::new(all.copied().take(Self::MOST))
     }
 }
 

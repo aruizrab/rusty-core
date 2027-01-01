@@ -82,6 +82,11 @@ impl Placed {
     }
 }
 
+/// Whether a flow is not in this list, which is sorted.
+pub(crate) fn is_kept(not_kept: &[(Place, bool)], flow: Place) -> bool {
+    not_kept.binary_search_by_key(&flow, |it| it.0).is_err()
+}
+
 impl Gnb {
     /// Changes what the cell carries. Flows that have a place keep it.
     pub const fn set_capacity(&mut self, capacity: Capacity) {
@@ -105,12 +110,7 @@ impl Gnb {
     #[must_use]
     pub fn keeps_rate(&self, phone: NodeId, session: PduSessionId, flow: Qfi) -> bool {
         self.not_kept.is_empty()
-            || (self.id_of(phone)).is_none_or(|id| {
-                let place = (id, session, flow);
-                self.not_kept
-                    .binary_search_by_key(&place, |it| it.0)
-                    .is_err()
-            })
+            || (self.id_of(phone)).is_none_or(|id| is_kept(&self.not_kept, (id, session, flow)))
     }
 
     /// Looks which guaranteed rates the gNB can keep, if that can have changed, and tells the SMF.

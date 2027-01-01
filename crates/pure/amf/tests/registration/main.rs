@@ -554,8 +554,7 @@ fn a_phone_only_gets_slices_that_the_area_has() {
     }
 }
 
-/// The gNB learns how much the phone may use in a slice (TS 23.501 §5.15.13), those that it may use first if there
-/// are too many for one message (TS 38.413 §9.3.1.231).
+/// The gNB learns how much the phone may use in each slice (TS 23.501 §5.15.13), also in those that it may not use yet.
 #[test]
 fn the_gnb_learns_the_rates_of_slices() {
     let rate = |slice: u8| SliceRate {
@@ -567,10 +566,11 @@ fn the_gnb_learns_the_rates_of_slices() {
     };
     for (known, told) in [
         (vec![], None),
-        (vec![2, 1], Some(vec![1, 2])),
+        (vec![1, 2], Some(vec![1, 2])),
+        // As many as fit into a message (TS 38.413 §9.3.1.231).
         (
-            vec![9, 8, 7, 6, 5, 4, 3, 2, 1],
-            Some(vec![1, 9, 8, 7, 6, 5, 4, 3]),
+            vec![8, 7, 6, 5, 4, 3, 2, 1],
+            Some(vec![8, 7, 6, 5, 4, 3, 2, 1]),
         ),
     ] {
         let (mut network, mut phone) = Network::secured();

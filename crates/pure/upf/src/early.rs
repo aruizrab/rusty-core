@@ -74,6 +74,7 @@ impl Upf {
             packet: IpPacket {
                 octets: packet.octets.to_vec(),
                 stands_for: packet.stands_for.map(Example::at_once),
+                departure: None,
             },
         });
         let amount = packet.amount();

@@ -643,6 +643,23 @@ fn rejects_rates_of_slices_that_cannot_be() {
     ] {
         rejects(&with_slice_rate(rates), expected);
     }
+    // A gNB takes no more than eight, so it would not know what holds in the others.
+    let with_rates = |count: u32| {
+        let all: Vec<_> = (1..=count).map(|it| format!("\"{it}\"")).collect();
+        let rates: Vec<_> = (all
+            .iter()
+            .map(|slice| format!("{slice}: {{uplink: 1Mbps}}")))
+        .collect();
+        let yaml = with_slice_rate(&format!("{{{}}}", rates.join(", ")));
+        yaml.replace(
+            "slices: [\"1\", \"2\"]",
+            &format!("slices: [{}]", all.join(", ")),
+        )
+    };
+    parse(&with_rates(8));
+    let message =
+        "`slice_rate` has 9 slices, but a gNB takes the rates of at most 8 (TS 38.413 §9.3.1.231)";
+    rejects(&with_rates(9), &[("{\"1\": {uplink", message)]);
     // The flow gets 2 Mbit/s to the phone and 1 Mbit/s from it.
     let with_call = |rates: &str| {
         let yaml = with_flows(STREAMS, CALL, "");

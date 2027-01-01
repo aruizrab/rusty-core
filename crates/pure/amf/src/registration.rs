@@ -821,7 +821,7 @@ impl Amf {
             nas,
             assistance: self.assistance(Some(registration.guti), connection.tracking_area),
             reports: self.wanted_reports(),
-            slice_rates: self.slice_rates_of(id, &registration.allowed_slices),
+            slice_rates: self.slice_rates_of(id),
         };
         send_ngap(connection.gnb, &setup.into(), ctx);
         self.phones.use_key(id, k_gnb.clone());

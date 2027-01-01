@@ -2115,6 +2115,7 @@ mod second {
                 packet: IpPacket {
                     octets: vec![number],
                     stands_for: None,
+                    departure: None,
                 },
             };
             brief(&bench.send(PHONE, Message::NotSent(data)))

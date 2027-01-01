@@ -94,7 +94,7 @@ impl Passed {
 
     /// From when on this traffic counts. Its packets came one after the other until now.
     fn begin(self, now: Time, traffic: Example) -> Time {
-        let first = Time::from_nanos(now.as_nanos().saturating_sub(traffic.over_ns));
+        let first = Time::from_nanos(now.as_nanos().saturating_sub(traffic.over_ns.into()));
         self.0.max(first)
     }
 }

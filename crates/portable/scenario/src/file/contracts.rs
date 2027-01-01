@@ -1,6 +1,6 @@
 //! The section `contracts` as written, and who has which contract.
 
-use rusty_core_codec::session::{BitRate, FlowRates};
+use rusty_core_codec::session::{BitRate, FlowRates, SliceRates};
 use rusty_core_types::{
     Gather as _, Snssai,
     collections::{BTreeMap, BTreeSet},
@@ -37,9 +37,9 @@ pub(super) struct ContractFile {
     #[schemars(with = "RatesFile", transform = without_default)]
     phone_rate: Option<Spanned<RatesFile>>,
     /// The most that all data sessions of a phone in one slice may use together, by slice. Unlike the other two, it
-    /// includes flows with a guaranteed rate. If absent, there is no such limit.
+    /// includes flows with a guaranteed rate. At most eight slices. If absent, there is no such limit.
     #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "crate::file::SchemaMap<SliceText, RatesFile>", extend("minProperties" = 1), transform = without_default)]
+    #[schemars(with = "crate::file::SchemaMap<SliceText, RatesFile>", extend("minProperties" = 1, "maxProperties" = 8), transform = without_default)]
     slice_rate: Option<Spanned<BySlice<RatesFile>>>,
     /// The number that says how the ordinary flow of each data session is treated (5QI, TS 23.501 table
     /// 5.7.4-1). If absent, 9, for traffic without special needs.
@@ -181,6 +181,14 @@ impl File {
         };
         self.check_by_slice(rates, ("slice_rate", "rate"), problems);
         let BySlice(all) = &rates.value;
+        if all.len() > SliceRates::MOST {
+            let message = format!(
+                "`slice_rate` has {} slices, but a gNB takes the rates of at most {} (TS 38.413 §9.3.1.231)",
+                all.len(),
+                SliceRates::MOST
+            );
+            problems.add(rates.referenced, message);
+        }
         for (slice, rate) in all {
             if rate.value.is_empty() {
                 let message = format!(
