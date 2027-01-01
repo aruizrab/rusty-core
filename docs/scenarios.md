@@ -27,7 +27,7 @@ A run fails if, at the end:
 
 - a gNB is not connected to the core, or not over [Xn](#movement) to another gNB, although it should be;
 - a phone is not registered, although the timeline makes it register, does not make it
-  leave after that, and its `subscription` is `valid`. So it also fails if a phone never hears a gNB that it may use, also if it is told to leave later. But [one that connected to a gNB before](#phones-that-go-out-of-range) does not;
+  leave after that, and its `subscription` is `valid`. So it also fails if a phone never hears a gNB that it may use, also if it is told to leave later. But [one that reached a gNB before](#phones-that-go-out-of-range) does not;
 - a phone is registered, although the core should not know it or has a wrong key, or
   although the timeline makes it leave;
 - a phone with a `valid` subscription does not have a data session that the timeline
@@ -44,10 +44,10 @@ A run fails if, at the end:
 
 #### Phones that go out of range
 
-Nobody can say how it ends for a phone that connected to a gNB and then heard none that it may use. So this does not fail the
+Nobody can say how it ends for a phone that reached a gNB, even if that turned it away, and then heard none that it may use. So this does not fail the
 run:
 
-- that it is not registered or has no data session at the end, if it is out of range then, or if a step told it something else than a
+- that it is not registered or has no data session at the end, if it is out of range then, or was less than 20 seconds before and still has to register anew, or if a step told it something else than a
   ping while it was. That stays so if it was switched off and on again meanwhile, and
   until a step makes it `register` again. Until then, whatever later steps do to its sessions does not fail the run either;
 - that it did not hear what the network ended, if it was out of range some time before and had no active connection then;

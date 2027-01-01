@@ -42,10 +42,10 @@ pub struct Expected {
     /// The phones of which nobody can say in which state they are, because they
     /// misbehaved after they last registered or do so by themselves at times, or because all of their slices go away at times.
     pub unpredictable: BTreeSet<NodeId>,
-    /// The phones that ever connected to a gNB. If one of them hears none later, nobody can say what the core knows
+    /// The phones that ever asked a gNB for a connection, also if it turned them away. If one of them hears none later, nobody can say what the core knows
     /// about it.
     had_contact: BTreeSet<NodeId>,
-    /// The phones that should register but never connected to a gNB. If one still hears none at the end, that is wrong,
+    /// The phones that should register but never reached a gNB. If one still hears none at the end, that is wrong,
     /// however its orders met, also if it was told to leave. One that is off keeps what it heard last.
     awaited: BTreeSet<NodeId>,
     pub(crate) absences: Absences,
@@ -374,13 +374,13 @@ impl Expected {
         }
     }
 
-    /// The phone has connected to a gNB.
-    pub(crate) fn connects(&mut self, phone: NodeId) {
+    /// The phone has connected to a gNB, or was turned away.
+    pub(crate) fn reaches_gnb(&mut self, phone: NodeId) {
         self.had_contact.insert(phone);
         self.awaited.remove(&phone);
     }
 
-    /// Whether the phone should have registered, but never connected to a gNB.
+    /// Whether the phone should have registered, but never reached a gNB.
     pub(crate) fn is_awaited(&self, phone: NodeId) -> bool {
         self.awaited.contains(&phone)
     }

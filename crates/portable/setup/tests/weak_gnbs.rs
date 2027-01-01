@@ -325,15 +325,64 @@ fn a_phone_may_leave_while_it_hears_no_gnb() {
         let (_, log) = run_all(&format!("{yaml}  {}\n", steps.join("\n  ")));
         assert!(!log.said.iter().any(|(_, said)| *said == "registered"));
     }
+    // Nor one that its gNB turned away, because the core did not know the gNB yet.
+    let slow = TWO
+        .replacen("GNBS", "[west]", 1)
+        .replacen("\ngnbs:", SLOW, 1);
+    let yaml = slow.replacen("join: {at: 1s", "join: {at: 0s", 1);
+    assert_ne!(yaml, slow);
+    run_all(&format!(
+        "{yaml}  ice: {{at: 2s, who: west, do: weaken, by: 80}}\n"
+    ));
     // Nor one of which the gNB has heard nothing when the run ends.
-    let yaml = TWO.replacen("GNBS", "[west]", 1);
-    let (mut simulation, mut log) = start(&yaml.replacen("\ngnbs:", SLOW, 1));
+    let (mut simulation, mut log) = start(&slow);
     let end = Time::ZERO.after(Duration::from_millis(1050));
     simulation.sim.run_until(end, &mut log);
     assert_eq!(simulation.outcome().1, [""; 0]);
     // Nor one that the core would refuse.
     let yaml = TWO.replacen("GNBS", "[west], subscription: unknown", 1);
     run_all(&format!("{yaml}  {}\n  {off}\n", late[0]));
+}
+
+/// It lost its gNB while it registered, and may try again only ten seconds later, after the end.
+#[test]
+fn a_phone_that_still_waits_to_register_is_not_wrong() {
+    let yaml = TWO
+        .replacen("GNBS", "[west]", 1)
+        .replacen("\ngnbs:", SLOW, 1);
+    let yaml = yaml.replacen("urban_macro", "urban_macro, lowest_level: -95", 1);
+    let yaml = yaml.replacen(
+        "x: 100, y: 0}, to: {x: 100,",
+        "x: 3000, y: 0}, to: {x: 3000,",
+        1,
+    );
+    let home = "home: {at: 10s, who: one, do: move, to: {x: 100, y: 0}, speed: 500km/h}";
+    let (mut simulation, mut log) = start(&format!("{yaml}  {home}\n"));
+    let mut wrong_at = |second| {
+        let end = Time::ZERO.after(Duration::from_secs(second));
+        simulation.sim.run_until(end, &mut log);
+        let is_registered = log.said.iter().any(|(_, said)| *said == "registered");
+        (is_registered, simulation.outcome().1)
+    };
+    assert_eq!(wrong_at(39), (false, vec![]));
+    assert_eq!(wrong_at(60), (true, vec![]));
+}
+
+/// What is wrong with it then has nothing to do with its absence.
+#[test]
+fn a_phone_that_is_registered_again_is_judged_at_once() {
+    let yaml = TWO.replacen("GNBS", "[west]", 1);
+    let steps = "  ice: {at: 10s, for: 2s, who: west, do: weaken, by: 80}
+  core: {at: 20s, who: amf, do: restart}\n";
+    let (mut simulation, mut log) = start(&format!("{yaml}{steps}"));
+    let end = Time::ZERO.after(Duration::from_secs(22));
+    simulation.sim.run_until(end, &mut log);
+    assert!(log.said.iter().any(|(_, said)| *said == "cell found"));
+    let expected = [
+        "one-1 is not registered in the core any more",
+        "one-1 does not have data session 1",
+    ];
+    assert_eq!(simulation.outcome().1, expected);
 }
 
 /// Its gNB called it while it was away, and releases its session in the moment in which it comes back with the ping.
