@@ -569,13 +569,13 @@ impl StepFile {
                 "server",
                 place(self.server.as_ref()),
                 matches!(word, ActionWord::Ping | ActionWord::ChangeTraffic),
-                "`ping`, `change_traffic` and groups",
+                "`ping`, `change_traffic`, and the traffic of phones, groups and profiles",
             ),
             (
                 "traffic",
                 place(self.traffic.as_ref()),
                 word == ActionWord::ChangeTraffic,
-                "`change_traffic` and groups",
+                "`change_traffic`, phones, groups and profiles",
             ),
             (
                 "session_type",

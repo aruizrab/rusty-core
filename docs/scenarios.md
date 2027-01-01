@@ -766,6 +766,9 @@ timeline:
   group with [`real_packets`](#traffic) keep to what the seed chose for them.
 - **No packet is lost or counts twice** because of a change. What was asked for before still arrives and counts. If a host
   sends by itself, the phone tells it to stop, and what comes until then counts too.
+  One thing is different: a phone has 256 ports for all its streams. If so many changes come so quickly that there is no
+  free one left, for example every 100 ms with 32 streams each and a far server, late packets of the oldest ones are lost,
+  and the phone reports `PacketDropped`.
 - A phone without a connection asks for one to tell the host that. If it can't, or if what it says gets lost, it says it
   again when it still hears that stream more than a second later, or when it opens the session anew.
 - **If nothing comes of a stream that the server begins** within 10 s after its first burst was due, the phone orders it

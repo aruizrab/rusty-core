@@ -822,7 +822,7 @@ fn wrong_changes_of_traffic_are_refused() {
         ("who: gnb-1, do: change_traffic, traffic: none", "gnb-1"),
         (
             "who: meters, do: ping, traffic: none",
-            "`change_traffic` and groups",
+            "`change_traffic`, phones, groups and profiles",
         ),
         (
             "who: meters, do: resume_habits, for: 5s",

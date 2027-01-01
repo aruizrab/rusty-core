@@ -408,7 +408,7 @@ fn refuses_a_ping_to_a_server_without_a_way() {
         (
             "who: ann, do: register, server: cache",
             "cache",
-            "`server` only belongs to `ping`, `change_traffic` and groups",
+            "`server` only belongs to `ping`, `change_traffic`, and the traffic of phones, groups and profiles",
         ),
         (
             "who: [ann, bob], do: ping, server: cache",
