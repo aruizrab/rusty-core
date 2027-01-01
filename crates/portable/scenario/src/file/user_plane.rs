@@ -83,7 +83,15 @@ pub(super) type ServerFiles = BTreeMap<Name, Spanned<ServerFile>>;
 
 /// Some of the UPFs of a file, a bit for each in the order of their names.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-struct UpfSet([u64; MAX_UPFS.div_ceil(64)]);
+pub(super) struct UpfSet([u64; MAX_UPFS.div_ceil(64)]);
+
+impl FromIterator<usize> for UpfSet {
+    fn from_iter<I: IntoIterator<Item = usize>>(upfs: I) -> Self {
+        let mut set = Self::default();
+        upfs.into_iter().for_each(|upf| set.insert(upf));
+        set
+    }
+}
 
 impl UpfSet {
     fn insert(&mut self, upf: usize) {
@@ -92,7 +100,7 @@ impl UpfSet {
         }
     }
 
-    fn contains(self, upf: usize) -> bool {
+    pub(super) fn contains(self, upf: usize) -> bool {
         (self.0.get(upf / 64)).is_some_and(|bits| bits & (1 << (upf % 64)) != 0)
     }
 
@@ -103,14 +111,14 @@ impl UpfSet {
         self
     }
 
-    fn or(mut self, other: Self) -> Self {
+    pub(super) fn or(mut self, other: Self) -> Self {
         for (bits, other) in self.0.iter_mut().zip(other.0) {
             *bits |= other;
         }
         self
     }
 
-    fn is_empty(self) -> bool {
+    pub(super) fn is_empty(self) -> bool {
         self == Self::default()
     }
 
@@ -215,6 +223,14 @@ impl File {
             Some(upfs) => upfs.contains_key(name),
             None => name == UPF,
         }
+    }
+
+    /// The names of all servers.
+    pub(super) fn servers(&self) -> impl Iterator<Item = Name> {
+        let usual = Name(DATA_NETWORK.to_owned());
+        [usual]
+            .into_iter()
+            .chain(self.network.servers.keys().cloned())
     }
 
     pub(super) fn is_server(&self, name: &str) -> bool {

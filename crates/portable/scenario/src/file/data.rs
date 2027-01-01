@@ -165,6 +165,11 @@ impl SlowDownFile {
 }
 
 impl DataFile {
+    /// Whether nothing passes any more once it is used up.
+    pub(super) const fn stops(&self) -> bool {
+        matches!(self.then.value, ThenFile::Stop(_))
+    }
+
     pub(super) fn into_data(self) -> IncludedData {
         let rates = |rates: Option<Spanned<RatesFile>>| {
             rates.map_or_default(|rates| Rates::new(rates.value.into_rates()))

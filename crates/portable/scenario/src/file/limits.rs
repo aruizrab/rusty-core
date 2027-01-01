@@ -667,7 +667,7 @@ impl File {
             let (written, mut limits) = (gnb.limits.as_ref()?, gnb.limits(&usual));
             // What the gNB does not say itself, a UPF can say.
             if written.links.n3.queue.is_some()
-                && let Some(link) = self.n3_with_rate(name, gnb, &usual)
+                && let Some(link) = self.n3_to_upfs(name, gnb, &usual)
             {
                 limits.links.insert(FaultInterface::N3, link);
             }
@@ -699,14 +699,15 @@ impl File {
 }
 
 impl File {
-    /// What a gNB has on N3 to a UPF, if there is one to which it has a rate.
-    fn n3_with_rate(&self, name: &Name, gnb: &GnbFile, usual: &Limited) -> Option<LinkLimits> {
+    /// What a gNB has on N3 to one of the UPFs that reach it, with a rate if it has one to any of them. `None` if the
+    /// file says of none that it does.
+    fn n3_to_upfs(&self, name: &Name, gnb: &GnbFile, usual: &Limited) -> Option<LinkLimits> {
         let upfs = self.upfs().into_iter().flatten();
-        let mut links = upfs
+        let links = upfs
             .filter(|(upf, _)| self.is_connected(upf, name))
             .map(|(_, upf)| Self::usual_link(usual, FaultInterface::N3, Some(&upf.value)))
             .map(|of_upf| gnb.n3_limits(of_upf));
-        links.find(|link| link.rate.is_some())
+        links.max_by_key(|link| link.rate.is_some())
     }
 
     /// What the links of a UPF can carry, if that is not what holds for every UPF.
@@ -778,7 +779,7 @@ pub(super) struct ChangeFile<'a> {
 }
 
 /// What a step is about.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Place<'a> {
     Cell(&'a Name),
     Links {
@@ -794,18 +795,15 @@ pub(super) fn new<T: Value>(written: Option<&Spanned<Changed<T>>>) -> Option<New
 }
 
 impl Place<'_> {
-    /// Whether both are about the same cell or function, or about links of the same kind.
-    pub(super) fn is_like(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Cell(node), Self::Cell(other))
-            | (Self::Function(node), Self::Function(other)) => node == other,
-            (
-                Self::Links { interface, .. },
-                Self::Links {
-                    interface: other, ..
-                },
-            ) => interface == other,
-            _ => false,
+    /// The same cell or function, or all links of the same kind.
+    pub(super) const fn whole(self) -> Self {
+        match self {
+            Self::Links { interface, .. } => Self::Links {
+                interface,
+                from: None,
+                to: None,
+            },
+            _ => self,
         }
     }
 }

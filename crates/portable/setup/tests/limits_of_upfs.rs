@@ -291,6 +291,53 @@ fn a_single_link_among_many_is_checked() {
     );
 }
 
+/// A step can wait until a link is full that only has a rate because of its UPF, but for no other one.
+#[test]
+fn a_step_waits_until_a_link_of_a_upf_is_full() {
+    let edge = "      limits: {links: {n3: {rate: 3Mbps}, n4: {rate: 1Gbps}, n6: {rate: 1Gbps}}}\n";
+    let yaml = |wait: &str| {
+        let wait = format!("{{kind: limit, {wait}}}");
+        let step = format!("\ntimeline:\n  react: {{when: {wait}, who: viewers-1, do: ping}}\n");
+        EXAMPLE
+            .replacen("    central:\n", "    central:\n      gnbs: [east]\n", 1)
+            .replacen("    edge:\n", &format!("    edge:\n{edge}"), 1)
+            .replacen("\ntimeline:\n", &step, 1)
+    };
+    for (wait, can_come) in [
+        ("limit: n3", true),
+        ("limit: n3, node: edge", true),
+        ("limit: n3, node: west", true),
+        ("limit: n3, peer: edge", true),
+        ("limit: n3, node: edge, peer: west", true),
+        ("limit: n3, node: west, peer: edge", true),
+        ("limit: n3, node: central", false),
+        ("limit: n3, node: east", false),
+        ("limit: n3, node: central, peer: west", false),
+        ("limit: n4", true),
+        ("limit: n4, node: smf, peer: edge", true),
+        ("limit: n4, node: edge, peer: smf", true),
+        ("limit: n4, node: smf, peer: central", false),
+        ("limit: n6, node: cache", true),
+        ("limit: n6, node: edge, peer: internet", true),
+        ("limit: n6, node: central", false),
+        ("limit: n2", false),
+    ] {
+        let scenario = Scenario::parse(&yaml(&format!("{wait}, name: Full")));
+        assert_eq!(scenario.is_ok(), can_come, "{wait}: {:?}", scenario.err());
+    }
+
+    let scenario = Scenario::parse(&yaml("limit: n3, node: edge, name: Full")).unwrap();
+    let mut simulation = Simulation::new(&scenario).unwrap();
+    let mut log = Log {
+        names: simulation.names.clone(),
+        ..Log::default()
+    };
+    let end = Time::ZERO.after(scenario.stop.at);
+    simulation.sim.run_until(end, &mut log);
+    // Nobody else tells this phone to send a ping.
+    assert!(log.pings.contains_key("viewers-1"));
+}
+
 /// A gNB can leave the rate to its UPF, as it can leave it to the section.
 #[test]
 fn a_queue_of_a_gnb_can_go_with_the_rate_of_its_upf() {
@@ -308,6 +355,24 @@ fn a_queue_of_a_gnb_can_go_with_the_rate_of_its_upf() {
     let link = edge.n3_to.values().next().unwrap();
     assert!(link.rate.is_some());
     assert_eq!(link.queue, Some(1_000_000));
+
+    // A UPF can also take the rate of all links away, and then nothing waits.
+    let none = EXAMPLE
+        .replacen(
+            "\ngnbs:\n",
+            "\nlimits: {links: {n3: {rate: 1Gbps}}}\ngnbs:\n",
+            1,
+        )
+        .replacen("    central:\n", "    central:\n      gnbs: [east]\n", 1)
+        .replacen(
+            "  west:\n",
+            "  west:\n    limits: {links: {n3: {queue: 1MB}}}\n",
+            1,
+        );
+    Scenario::parse(&none).unwrap();
+    let edge = "    edge:\n      limits: {links: {n3: {rate: none}}}\n";
+    let problems = Scenario::parse(&none.replacen("    edge:\n", edge, 1)).unwrap_err();
+    assert!(problems[0].message.starts_with("nothing ever waits here"));
 
     // The other one does not reach it.
     let problems = parse("central").unwrap_err();

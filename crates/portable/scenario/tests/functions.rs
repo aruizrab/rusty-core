@@ -85,12 +85,14 @@ fn reads_changes() {
     assert_eq!(change.user_plane.packets, Some(NewLimit::Share(20)));
     assert_eq!((change.time, change.queue), (None, None));
 
-    let yaml = step("who: amf, at_once: none, time: \"500%\", queue: 7");
+    let yaml = step("who: amf, at_once: 2, time: \"500%\", queue: 7");
     let (function, change) = of(&yaml, "s");
     assert_eq!(function, "amf");
-    assert_eq!(change.at_once, Some(NewLimit::None));
+    assert_eq!(change.at_once, Some(NewLimit::Is(2)));
     assert_eq!(change.time, Some(NewLimit::Share(500)));
     assert_eq!(change.queue, Some(NewLimit::Is(7)));
+    let (_, change) = of(&step("who: amf, at_once: none"), "s");
+    assert_eq!(change.at_once, Some(NewLimit::None));
 
     // Also with a name of its own.
     let several = include_str!("../../../../scenarios/several-upfs.yaml");
@@ -252,6 +254,19 @@ fn a_queue_in_a_step_needs_something_that_waits_there() {
         "who: upf, user_plane: {queue: 5kB}",
         "who: upf, user_plane: {packets: 5}",
     ));
+    // Another step can set again what this one takes away.
+    parse(&with(
+        "who: amf, at_once: none, queue: 5",
+        "who: amf, at_once: 1",
+    ));
+    parse(&with(
+        "who: amf, time: none, queue: 5",
+        "who: amf, time: 1ms",
+    ));
+    parse(&with(
+        "who: upf, user_plane: {packets: none, rate: none, queue: 5kB}",
+        "who: upf, user_plane: {packets: 100}",
+    ));
 
     let useless =
         |needs| format!("nothing ever waits here without {needs}, so this queue does nothing");
@@ -262,6 +277,10 @@ fn a_queue_in_a_step_needs_something_that_waits_there() {
         step("who: ausf, at_once: 3, queue: 5"),
         with("who: smf, queue: 5", "who: smf, time: 0s"),
         with("who: smf, queue: 5", "who: ausf, time: 1ms"),
+        // The step takes away itself what makes them wait.
+        step("who: amf, at_once: none, queue: 5"),
+        step("who: amf, time: none, queue: 5"),
+        step("who: amf, time: 0s, queue: 5"),
         // A maximum speed is only for user packets.
         with("who: upf, queue: 5", "who: upf, user_plane: {packets: 5}")
             .replace("time: 1ms", "time: 0s"),
@@ -275,4 +294,10 @@ fn a_queue_in_a_step_needs_something_that_waits_there() {
     );
     let yaml = yaml.replace("\"20%\"", "none");
     rejects(&yaml, "5kB", &speed);
+    let one = "who: upf, user_plane: {packets: none, queue: 5kB}";
+    parse(&step(one));
+    let both = one.replace("none,", "none, rate: none,");
+    // The step of the example gives it a share of its usual speed again.
+    parse(&step(&both));
+    rejects(&step(&both).replace("\"20%\"", "none"), "5kB", &speed);
 }
