@@ -42,12 +42,12 @@ pub struct Expected {
     /// The phones of which nobody can say in which state they are, because they
     /// misbehaved after they last registered, or because all of their slices go away at times.
     pub unpredictable: BTreeSet<NodeId>,
-    /// The phones that have been registered. If one of them hears no gNB later, nobody can say what the core
-    /// knows about it.
-    pub(crate) had_network: BTreeSet<NodeId>,
-    /// The phones that should have registered but heard no gNB when they were told to leave. That is wrong if they never
-    /// have a network.
-    pub(crate) left_unheard: BTreeSet<NodeId>,
+    /// The phones that ever connected to a gNB. If one of them hears none later, nobody can say what the core knows
+    /// about it.
+    had_contact: BTreeSet<NodeId>,
+    /// The phones that should register but never connected to a gNB. If one still hears none at the end, that is wrong,
+    /// however its orders met, also if it was told to leave. One that is off keeps what it heard last.
+    awaited: BTreeSet<NodeId>,
     pub(crate) absences: Absences,
     /// The phones of which nobody can say how many pings are answered, because they sent some
     /// in such a state, because of their slices, while a gNB was off, or at the very moment when they started to misbehave.
@@ -255,6 +255,10 @@ impl Expected {
         if self.is_apart(node, order) {
             return;
         }
+        let is_new = self.refused.get(node).is_none() && !self.had_contact.contains(&node);
+        if is_new && matches!(order, Order::Phone(Command::Register)) {
+            self.awaited.insert(node);
+        }
         if time != self.now.time {
             self.now = Now {
                 time,
@@ -323,9 +327,6 @@ impl Expected {
             Order::NetworkDeregister if is_registering => {}
             Order::Phone(Command::Deregister | Command::SwitchOff | Command::Vanish { .. })
             | Order::NetworkDeregister => {
-                if contact.reach == Reach::Away && self.registered.contains(&node) {
-                    self.left_unheard.insert(node);
-                }
                 self.expect_gone(node);
             }
             Order::Phone(Command::OpenSession { session, .. }) => {
@@ -364,6 +365,17 @@ impl Expected {
         }
     }
 
+    /// The phone has connected to a gNB.
+    pub(crate) fn connects(&mut self, phone: NodeId) {
+        self.had_contact.insert(phone);
+        self.awaited.remove(&phone);
+    }
+
+    /// Whether the phone should have registered, but never connected to a gNB.
+    pub(crate) fn is_awaited(&self, phone: NodeId) -> bool {
+        self.awaited.contains(&phone)
+    }
+
     fn expect_registration(&mut self, phone: NodeId) {
         self.unpredictable.remove(&phone);
         if self.interrupted.remove(&phone) {
@@ -383,7 +395,7 @@ impl Expected {
             order,
             Order::NetworkDeregister | Order::NetworkCloseSession(_)
         );
-        let had_network = self.had_network.contains(&node);
+        let had_contact = self.had_contact.contains(&node);
         // After it was away, the core may still try to reach it where it was, or believe that it is connected.
         let is_called = contact.has_to_be_called && is_by_core;
         let may_miss = is_called && self.absences.had_one(node);
@@ -406,7 +418,7 @@ impl Expected {
         if contact.reach != Reach::Away && !may_miss {
             return false;
         }
-        if had_network {
+        if had_contact {
             // The core, the phone, or both hear of it only later, and what they had can be over by then.
             self.expect_anything(node);
             self.uncount(node);
@@ -524,9 +536,8 @@ impl Expected {
         self.absences.end(phone, now);
     }
 
-    /// The phone has registered, so it has a network.
+    /// The phone has registered.
     pub(crate) fn registered(&mut self, phone: NodeId, now: Time) {
-        self.had_network.insert(phone);
         let told = self.told_lately.get(&phone);
         let is_told = told.is_some_and(|told| self.settling.may_go_on(told.time, now));
         if !is_told && !self.settling.within().is_zero() {

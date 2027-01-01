@@ -113,36 +113,35 @@ fn missing_neighbors(simulation: &Simulation, id: NodeId, gnb: &Gnb) -> Option<S
     (!missing.is_empty()).then(|| missing.join(", "))
 }
 
-/// Whether it is clear if this phone should be registered.
-fn is_predictable(simulation: &Simulation, (id, phone): (NodeId, &Phone)) -> bool {
-    let expected = simulation.expected();
-    // Nobody can say when the core gives up a phone that hears no gNB.
+/// Whether nobody can say what is with a phone, because its gNB is off.
+fn is_cut_off(simulation: &Simulation, phone: &Phone) -> bool {
     let mut own = phone.noticed_gnbs();
-    let is_off = own.next().is_some_and(|gnb| simulation.sim.is_off(gnb));
-    // But one that never had a network should have had one.
-    let never_had_one = !expected.had_network.contains(&id);
-    !is_off && (phone.is_in_reach() || never_had_one) && !expected.unpredictable.contains(&id)
+    own.next().is_some_and(|gnb| simulation.sim.is_off(gnb))
+}
+
+/// Whether it is clear if this phone should be registered. Nobody can say when the core gives up one that hears no gNB.
+fn is_predictable(simulation: &Simulation, (id, phone): (NodeId, &Phone)) -> bool {
+    let is_certain = !simulation.expected().unpredictable.contains(&id);
+    is_certain && phone.is_in_reach() && !is_cut_off(simulation, phone)
 }
 
 /// What is wrong if a phone is registered although it should not be, or the other way round.
 fn wrong_registration(
     simulation: &Simulation,
     (id, phone): (NodeId, &Phone),
-    is_registered: bool,
+    (is_registered, is_predictable): (bool, bool),
 ) -> Option<String> {
     let expected = simulation.expected();
-    let never_had_one =
-        || expected.left_unheard.contains(&id) && !expected.had_network.contains(&id);
+    let is_unheard = !phone.is_in_reach();
     let problem = match (is_registered, expected.registered.contains(&id)) {
-        (false, true) if phone.is_registered() => "is not registered in the core any more",
-        (false, true) if !phone.is_in_reach() => {
-            "is not registered, because it hears no gNB that it may use"
-        }
-        (false, true) => "is not registered",
-        (true, false) => "is registered",
-        (false, false) if never_had_one() => {
+        // That is certain, whatever else it was told, and also if its gNB is off.
+        _ if is_unheard && expected.is_awaited(id) => {
             "never had a network, because it heard no gNB that it may use"
         }
+        _ if !is_predictable => return None,
+        (false, true) if phone.is_registered() => "is not registered in the core any more",
+        (false, true) => "is not registered",
+        (true, false) => "is registered",
         (true, true) | (false, false) => return None,
     };
     Some(format!("{} {problem}", name(&simulation.names, id)))
@@ -190,9 +189,8 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                 let is_settled = !expected.is_unsettled(id, now);
                 let is_counted = is_settled && !exchanging.contains(&id) && !expected.has_dropped;
                 let is_predictable = is_settled && is_predictable(simulation, (id, phone));
-                if is_predictable {
-                    failed.extend(wrong_registration(simulation, (id, phone), is_registered));
-                }
+                let state = (is_registered, is_predictable);
+                failed.extend(wrong_registration(simulation, (id, phone), state));
                 let open = phone.data_sessions().filter(|_| is_registered);
                 if !is_predictable {
                     sessions.extend(expected.sessions_of(id));

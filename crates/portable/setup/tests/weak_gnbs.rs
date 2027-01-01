@@ -282,15 +282,18 @@ fn a_phone_that_never_has_a_network_fails_the_run() {
         simulation.outcome().1
     };
     let failed = wrong(&far);
-    let why = "is not registered, because it hears no gNB that it may use";
-    assert!(failed.iter().any(|it| it.ends_with(why)), "{failed:?}");
+    let expected = ["one-1 never had a network, because it heard no gNB that it may use"];
+    assert_eq!(failed, expected);
     let ice = "  ice: {at: 5s, who: west, do: weaken, by: 1}\n";
     // Nobody can blame the run for it then, but its last line says it.
     assert_eq!(wrong(&format!("{far}{ice}")), failed);
     for leaves in ["switch_off", "deregister", "vanish"] {
         let off = format!("  off: {{at: 20s, who: one, do: {leaves}}}\n");
-        let expected = "one-1 never had a network, because it heard no gNB that it may use";
-        assert_eq!(wrong(&format!("{far}{off}")), [expected], "{leaves}");
+        assert_eq!(wrong(&format!("{far}{off}")), expected, "{leaves}");
+        // Also if the orders meet.
+        let off = off.replacen("20s", "7s", 1);
+        let slow = far.replacen("\ngnbs:", SLOW, 1);
+        assert_eq!(wrong(&format!("{slow}{off}")), expected, "{leaves}");
     }
 }
 
@@ -307,6 +310,27 @@ fn a_phone_may_leave_while_it_hears_no_gnb() {
         "end: {at: 50s, who: one, do: deregister}",
     ];
     run("[west]", &late);
+    // Nor one that hears a gNB, but leaves before it can use it.
+    let left = [
+        "off: {at: 1s, who: one, do: switch_off}",
+        "ice: {at: 5s, who: west, do: weaken, by: 80}",
+    ];
+    run("[west]", &left[..1]);
+    run("[west]", &left);
+    // Nor one that loses the gNB while it registers.
+    let cut = ["ice: {at: 1500ms, who: west, do: weaken, by: 80}", off];
+    for steps in [&cut[..1], &cut[..]] {
+        let yaml = TWO.replacen("GNBS", "[west]", 1);
+        let yaml = yaml.replacen("\ngnbs:", SLOW, 1);
+        let (_, log) = run_all(&format!("{yaml}  {}\n", steps.join("\n  ")));
+        assert!(!log.said.iter().any(|(_, said)| *said == "registered"));
+    }
+    // Nor one of which the gNB has heard nothing when the run ends.
+    let yaml = TWO.replacen("GNBS", "[west]", 1);
+    let (mut simulation, mut log) = start(&yaml.replacen("\ngnbs:", SLOW, 1));
+    let end = Time::ZERO.after(Duration::from_millis(1050));
+    simulation.sim.run_until(end, &mut log);
+    assert_eq!(simulation.outcome().1, [""; 0]);
     // Nor one that the core would refuse.
     let yaml = TWO.replacen("GNBS", "[west], subscription: unknown", 1);
     run_all(&format!("{yaml}  {}\n  {off}\n", late[0]));
@@ -360,7 +384,10 @@ fn being_away_excuses_only_the_pings_of_that_time() {
             "  away: {{at: {at}s, who: one, do: move, to: {{x: 9000, y: 0}}, speed: 500km/h}}\n"
         )
     };
-    let pings = |at| format!("  pings: {{at: {at}s, who: one, do: ping, every: 1s, times: 20}}\n");
+    let some = |at, times| {
+        format!("  pings: {{at: {at}s, who: one, do: ping, every: 1s, times: {times}}}\n")
+    };
+    let pings = |at| some(at, 20);
     let home = format!("  home: {{at: 100s, who: one, do: move, {walk}}}\n");
     let outcome = |steps: &str| {
         let (mut simulation, mut log) = start(&format!("{yaml}{steps}"));
@@ -374,8 +401,9 @@ fn being_away_excuses_only_the_pings_of_that_time() {
     assert_eq!(lost.len(), 1, "{lost:?}");
     assert!(lost[0].ends_with("of 20 answers to its pings"), "{lost:?}");
     assert_eq!(outcome(&format!("{}{}", pings(4), away(40))), lost);
-    let after = outcome(&format!("{}{home}{}", away(30), pings(200)));
-    assert_eq!(after.len(), 1, "{after:?}");
+    // It last heard no gNB at 190.6 s. Ten seconds later, a lost ping counts again.
+    let after = outcome(&format!("{}{home}{}", away(30), some(201, 3)));
+    assert_eq!(after, ["one-1 has 2 of 3 answers to its pings"]);
     // What was under way while it was away is another matter.
     let meanwhile = outcome(&format!("{}{home}{}", away(30), pings(60)));
     assert_eq!(meanwhile, [""; 0]);
