@@ -5,7 +5,7 @@
 //! [order](rusty_core_codec::stream) a stream, which the host then begins by itself. It sends
 //! everything through the UPF from which it heard of the phone, and does not check whether a phone has
 //! the address that a packet comes from. Nobody tells it that a phone has left, so it sends until the
-//! end of the stream.
+//! end of the stream, or until the phone orders the same one again, such as with an earlier end.
 
 #![no_std]
 
@@ -16,7 +16,7 @@ use core::net::{Ipv4Addr, SocketAddrV4};
 use rusty_core_codec::{
     icmp::{Echo, EchoKind},
     load::{self, Burst, LoadPacket},
-    stream::{ORDER_PORT, Order, Schedule},
+    stream::{ORDER_PORT, Order, Place, Schedule},
     traffic::{Amount, IpPacket},
 };
 use rusty_core_node::{Ctx, Input, Node, NodeId, Time, TimerId};
@@ -84,6 +84,11 @@ pub enum Event {
     },
     /// A phone told the host to begin a stream.
     TrafficOrdered {
+        /// The phone.
+        by: Ipv4Addr,
+    },
+    /// A phone told the host that a stream has ended.
+    TrafficEnded {
         /// The phone.
         by: Ipv4Addr,
     },
@@ -196,10 +201,18 @@ impl DataNetwork {
 
     fn receive_order(&mut self, order: &Order, upf: NodeId, ctx: &mut Ctx<'_, Self>) {
         let phone = order.source;
-        ctx.emit(|| Event::TrafficOrdered { by: *phone.ip() });
-        let Schedule { key, start, .. } = order.schedule;
+        let by = *phone.ip();
+        let has_ended = order.schedule.until <= order.schedule.start;
+        ctx.emit(|| {
+            if has_ended {
+                Event::TrafficEnded { by }
+            } else {
+                Event::TrafficOrdered { by }
+            }
+        });
+        let Schedule { key, revision, .. } = order.schedule;
         if let Some(known) = self.pushes.get(&key.stream) {
-            if known.schedule.key.turn >= key.turn {
+            if (known.schedule.key.turn, known.schedule.revision) >= (key.turn, revision) {
                 // It came twice, or late.
                 return;
             }
@@ -207,10 +220,11 @@ impl DataNetwork {
                 ctx.cancel_timer(due);
             }
         }
+        let Place { burst, at } = order.schedule.beginning();
         self.plan(
             (upf, phone),
             order.schedule,
-            (0, Time::ZERO.after(start)),
+            (burst, Time::ZERO.after(at)),
             ctx,
         );
     }

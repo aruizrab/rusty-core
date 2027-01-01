@@ -224,6 +224,8 @@ fn order(phone: Ipv4Addr) -> Order {
             until: Duration::from_secs(21),
             real: true,
             number: 100,
+            burst: 0,
+            revision: 0,
         },
     }
 }

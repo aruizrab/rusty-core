@@ -408,7 +408,7 @@ fn refuses_a_ping_to_a_server_without_a_way() {
         (
             "who: ann, do: register, server: cache",
             "cache",
-            "`server` only belongs to `ping`, and to groups",
+            "`server` only belongs to `ping`, `change_traffic`, and the traffic of phones, groups and profiles",
         ),
         (
             "who: [ann, bob], do: ping, server: cache",
@@ -435,6 +435,15 @@ fn refuses_a_ping_to_a_server_without_a_way() {
         let step = format!("p: {{at: 2s, {step}}}");
         rejects(&network(TWO, &[&step]), &[(at, message)]);
     }
+    // The same for traffic.
+    let steps = [
+        "o: {at: 1s, who: bob, do: register}",
+        "o2: {at: 2s, who: bob, do: open_session}",
+        "p: {at: 3s, who: {at_gnb: east}, do: change_traffic, server: cache, \
+         traffic: {a: {every: 1s, uplink: {packets: 1, octets: 90}}}}",
+    ];
+    let message = "no UPF reaches both cache and a gNB of these phones";
+    rejects(&network(TWO, &steps), &[("cache", message)]);
     // Those who are chosen may be the others.
     for who in [
         "{of: [ann, bob], count: 1}",

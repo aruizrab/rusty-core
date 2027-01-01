@@ -579,7 +579,7 @@ timeline:
 | `at`, `after`, `with`, `each_after`, `when` | [When it begins](#when-a-step-begins) | One of them is required |
 | `who` | Who does it, or to whom it happens: a name, a list, or [some of many](#who-does-a-step) | Required, except with `each_after`: then it is everybody who did that step |
 | `do` | What happens | Required |
-| `for` | After how long it is undone: a time, or a range such as `{from: 1s, to: 5s}`. Only for messages, slices, policies, limits and phones that [vanish](#phones-that-vanish) | At the end of the run, except that a phone stays away |
+| `for` | After how long it is undone: a time, or a range such as `{from: 1s, to: 5s}`. Only for messages, slices, policies, limits, phones that [vanish](#phones-that-vanish) and those with [other traffic](#other-traffic-during-a-run) | At the end of the run, except that a phone stays away |
 | `over`, `gap`, `stages` | How the step [spreads](#many-phones-in-one-step) over many phones or gNBs | All at once |
 | `every`, `times` | How often it [repeats](#steps-that-repeat) | It happens once |
 | `fault` | Whether it is a fault, which the [labels](datasets.md#labels) of the event tables mark | `true` for what goes [wrong](#faults) and for phones that [misbehave](#misbehaving-phones), otherwise `false` |
@@ -695,6 +695,7 @@ fault of messages, it counts its rounds. A phone that misbehaves repeats that by
 | `ping` | sends one ping to a [server](#upfs-and-servers) in the data network |
 | `move` | goes to another place, or moves in another way. See [Moving phones during a run](#moving-phones-during-a-run) |
 | `hand_over` | is handed over to another gNB, whatever it hears |
+| `change_traffic`, `resume_habits` | sends and gets something else, or goes on with its own traffic. See [Other traffic during a run](#other-traffic-during-a-run) |
 | `add_data`, `use_up_data`, `renew_data` | gets or loses [included data](#included-data) |
 | `add_second_gnb`, `release_second_gnb` | uses another gNB too from now on, or only one again. See [Two gNBs at once](#two-gnbs-at-once) |
 | `replay`, `flood`, `malformed`, `wrong_keys`, `take_over` | [misbehaves](#misbehaving-phones) |
@@ -706,7 +707,7 @@ A step about a data session has more keys, all optional:
 | `session` | Number of the data session, from 1 to 15 | 1 |
 | `session_type` | What it carries: `ipv4`, `ipv6`, `ipv4v6`, `ethernet` or `unstructured`. Only for `open_session` | `ipv4` |
 | `dnn` | Name of the data network, such as `internet`. Only for `open_session` | The core chooses |
-| `server` | The [server](#upfs-and-servers) that has to answer. Only for `ping` | `internet` |
+| `server` | The [server](#upfs-and-servers) that has to answer. Only for `ping`, and for `change_traffic`, whose traffic is with it | `internet` |
 
 ```yaml
 timeline:
@@ -740,6 +741,63 @@ waits until the core has connected the session again. If a step is not possible,
 that it could not. The same happens if the session is in use already, or if the network told
 the phone to wait before it asks again. A phone that a step registers again starts without data
 sessions.
+
+### Other traffic during a run
+
+With `change_traffic`, phones have other [traffic](#traffic) from one moment on, and with `resume_habits`, they go on with
+their own. Their data sessions stay open. Try [`show.yaml`](../scenarios/show.yaml), in which most guests start to
+stream at the same moment.
+
+```yaml
+timeline:
+  goal:
+    at: 10min
+    who: {of: visitors, share: "80%"}
+    do: change_traffic
+    for: 2min
+    traffic:
+      replay: {every: 1s, first: random, uplink: {packets: 1, octets: 100}, downlink: {rate: 5Mbps}}
+  pause: {at: 20min, who: visitors, do: change_traffic, traffic: none}
+  over: {at: 25min, who: visitors, do: resume_habits}
+```
+
+| Key | Says | If absent |
+|---|---|---|
+| `traffic` | What the phones send and get from then on, written as for a [group](#traffic), or `none` | Required |
+| `server` | The [server](#upfs-and-servers) that they exchange it with | `internet` |
+| `for` | After how long each phone goes on with what it had before, counted from its own turn | Until another step says so |
+
+- **It replaces all of the traffic**, not single streams. To keep one, write it again. It then draws other random numbers.
+- **What is hidden goes on.** Afterwards, a phone is where it would be without the step: its next burst comes at the same
+  time and with the same size as in a run without it. What it did not send or get meanwhile is not made up for.
+- **The newest change counts.** If it ends, the one before shows again, if that still lasts. `resume_habits` ends all of
+  them, and nothing is left for `for` to undo.
+- **It belongs to the phone**, not to its registration. So it can come before the phone registers, and stays if the phone
+  leaves, vanishes or loses its session. Like all traffic, it only flows while the phone has the `session` that the
+  stream uses. `validate` refuses a stream whose session nobody ever opens.
+- **A phone without traffic of its own** can get some in this way, also one in `phones`. That sends every packet. Phones of a
+  group with [`real_packets`](#traffic) keep to what the seed chose for them.
+- **No packet is lost or counts twice** because of a change. What was asked for before still arrives and counts. If a host
+  sends by itself, the phone tells it to stop, and what comes until then counts too.
+  One thing is different: a phone has 256 ports for all its streams. If so many changes come so quickly that there is no
+  free one left, for example every 100 ms with 32 streams each and a far server, late packets of the oldest ones are lost,
+  and the phone reports `PacketDropped`.
+- A phone without a connection asks for one to tell the host that. If it can't, or if what it says gets lost, it says it
+  again when it still hears that stream more than a second later, or when it opens the session anew.
+- **If nothing comes of a stream that the server begins** within 10 s after its first burst was due, the phone orders it
+  again. That can be because the order got lost, the phone could not send it, or its [included data](#included-data) had
+  run out. What was due until then is lost. If the way there and back takes longer than that, it orders a few times
+  too often, and some bursts come twice.
+- **A stream that a step gives has no [flow of its own](#flows-of-their-own) yet**, also if it has the name of one that has.
+  It shares the rest of the session ([#1183](https://github.com/aruizrab/rusty-core/issues/1183)). The phone's own streams
+  are in their flows again afterwards.
+- **At the very moment of a change**, what is due then in the traffic of before may still be sent. What a host is late
+  with then, because the phone had no connection to order it, is not. What the phone was about to send while it had no
+  connection goes out as soon as it has one, but no more than 32 bursts. It reports the others as not sent. If a change
+  of a host's stream is shorter than the way to that host, a burst in between can come twice.
+- **`validate` does not check whether each of these phones opens the session.** Those without
+  `open_session_after` only do so if a step says so.
+- The [event tables](datasets.md#traffic-that-changes) say when each phone changed.
 
 #### Sessions that a phone asks for again
 
@@ -1613,7 +1671,8 @@ If a gNB has an [`inactivity_timer`](#quiet-phones), that one of the second gNB 
 A phone with `traffic` exchanges bursts of UDP packets with a host in the data network, through the
 gNB and its UPF. The key `server` of the group says with [which one](#upfs-and-servers). There can be up to 32
 streams at the same time, each with a name of your choice, such as one for each app. Try
-[`traffic.yaml`](../scenarios/traffic.yaml) and [`apps.yaml`](../scenarios/apps.yaml).
+[`traffic.yaml`](../scenarios/traffic.yaml) and [`apps.yaml`](../scenarios/apps.yaml). Steps can
+[change it](#other-traffic-during-a-run) during the run.
 
 ```yaml
 groups:
@@ -1701,7 +1760,8 @@ nobody knows whether it is new or a copy, so it counts as neither. The phone rep
 says how many packets that were.
 
 In a capture, each stream has its own port: the phone uses 50000 for the first one in the order of the names, 50001 for the
-second, and so on. The host has port 50000, and 49999 for the packets that order a stream. The [events](datasets.md#events)
+second, and so on. It keeps these for its own streams during the whole run. Streams that a step
+[gives it](#other-traffic-during-a-run) have other ports, up to 50255, because packets for those of before may still come. The host has port 50000, and 49999 for the packets that order a stream. The [events](datasets.md#events)
 of the phones have the name of the stream.
 
 ## Limits of the network
