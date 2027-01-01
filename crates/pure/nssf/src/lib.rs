@@ -50,10 +50,7 @@
 
 extern crate alloc;
 
-use alloc::{
-    collections::{BTreeMap, BTreeSet},
-    vec::Vec,
-};
+use alloc::vec::Vec;
 use core::{fmt, time::Duration};
 
 use rusty_core_codec::sbi::{
@@ -64,7 +61,10 @@ use rusty_core_codec::sbi::{
     },
 };
 use rusty_core_node::{Ctx, HideKeys, Input, Node, NodeId};
-use rusty_core_types::{AmfSet, Plmn, Snssai, Tac, Tai};
+use rusty_core_types::{
+    AmfSet, Plmn, Snssai, Tac, Tai,
+    collections::{BTreeMap, BTreeSet},
+};
 use serde::{Deserialize, Serialize};
 
 /// What an operator decides about an NSSF.

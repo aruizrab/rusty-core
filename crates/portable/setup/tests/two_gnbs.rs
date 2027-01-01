@@ -1,6 +1,5 @@
 //! Phones that move and use two gNBs, through the whole core.
 
-use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
@@ -9,7 +8,7 @@ use rusty_core_node::{EventKind, NodeId, Observer, RunEvent};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer, UPF};
 use rusty_core_sim::RandomStream;
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{PduSessionId, collections::BTreeSet};
 use rusty_core_ue::{self as ue, Phone};
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/moving-phones.yaml");

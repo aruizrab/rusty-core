@@ -7,7 +7,7 @@
 
 mod common;
 
-use std::{collections::BTreeSet, time::Duration};
+use std::time::Duration;
 
 use common::{
     Bench, Did, GNB, KEY_SET, UPDATED, USER, accept as registration_accept, accept_update, guti,
@@ -32,7 +32,7 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_sim::Sim;
-use rusty_core_types::{Dnn, PduSessionId, Qfi};
+use rusty_core_types::{Dnn, PduSessionId, Qfi, collections::BTreeSet};
 use rusty_core_ue::{
     Command, DataSession, Departure, Downlink, Event, Failure, Message, Phone, SessionEnd,
     SessionFailure,

@@ -8,7 +8,7 @@
 //!
 //! A phone has to come back at the gNB that let it rest. Anywhere else, it connects anew.
 
-use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
+use alloc::{boxed::Box, vec::Vec};
 use core::time::Duration;
 
 use rusty_core_codec::{
@@ -22,7 +22,7 @@ use rusty_core_codec::{
     xnap::CauseRadioNetwork as OnXnCause,
 };
 use rusty_core_node::{NodeId, Time, TimerId};
-use rusty_core_types::Teid;
+use rusty_core_types::{Teid, collections::BTreeMap};
 use serde::{Deserialize, Serialize};
 
 use crate::{

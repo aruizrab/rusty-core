@@ -1,9 +1,9 @@
 //! When a step begins, as written.
 
-use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
 
+use rusty_core_types::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{MapAccess, Visitor};

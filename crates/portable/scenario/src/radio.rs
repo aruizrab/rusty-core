@@ -1,11 +1,10 @@
 //! Radio conditions, where the gNBs are, and how phones move.
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
 use rusty_core_radio::{A3Event, Cell, Environment, InvalidCell, Position, RadioMap, Route};
-use rusty_core_types::GnbId;
+use rusty_core_types::{GnbId, collections::BTreeSet};
 use serde::{Serialize, Serializer};
 
 use crate::{Gnb, Name, Scenario, as_nanos};

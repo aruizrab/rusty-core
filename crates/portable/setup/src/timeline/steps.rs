@@ -1,6 +1,6 @@
 //! The steps of a scenario in the form in which a run keeps them.
 
-use std::{collections::BTreeMap, net::Ipv4Addr, time::Duration};
+use std::{net::Ipv4Addr, time::Duration};
 
 use rusty_core_node::{NodeId, Time};
 use rusty_core_pcf as pcf;
@@ -10,7 +10,7 @@ use rusty_core_scenario::{
     PolicyChange, Repeat, Source, Span, Spread, Step, What, Withdrawal, chance, traffic_end,
     traffic_key,
 };
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{PduSessionId, collections::BTreeMap};
 use rusty_core_ue::{self as ue, Command, NewTraffic};
 use serde::{Deserialize, Serialize};
 

@@ -1,6 +1,7 @@
 //! How much there is in a scenario, also once something was added to it.
 
-use std::collections::BTreeMap;
+use rusty_core_types::collections::BTreeMap;
+
 use std::sync::Arc;
 use std::time::Duration;
 

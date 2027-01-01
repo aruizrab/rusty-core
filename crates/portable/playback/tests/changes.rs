@@ -6,7 +6,6 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use rusty_core_dataset::Rows;
@@ -15,6 +14,7 @@ use rusty_core_playback::{
     ChangeError, Playback, Progress, RestoreError, Restoring, Snapshot, Until,
 };
 use rusty_core_setup::{AnyNode, Event, Message, TIMELINE, TIMELINE_NAME, Timer, antennas};
+use rusty_core_types::collections::{BTreeMap, BTreeSet};
 use serde_json::{Value, json};
 
 const REGISTRATION: &str = include_str!("../../../../scenarios/one-registration.yaml");

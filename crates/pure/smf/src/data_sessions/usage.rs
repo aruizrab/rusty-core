@@ -11,8 +11,6 @@
 //!
 //! The rule for this does not name the gNB. So a handover or a sleep changes nothing about it.
 
-use alloc::collections::BTreeMap;
-
 use rusty_core_codec::{
     pfcp::{Seid, UrrId, VolumeMeasurement},
     sbi::{
@@ -22,6 +20,7 @@ use rusty_core_codec::{
     },
 };
 use rusty_core_node::{Ctx, NodeId};
+use rusty_core_types::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{

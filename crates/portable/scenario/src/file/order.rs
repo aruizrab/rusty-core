@@ -1,10 +1,12 @@
 //! Whether the steps of one phone make sense one after the other.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::slice;
 use std::time::Duration;
 
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{
+    PduSessionId,
+    collections::{BTreeMap, BTreeSet},
+};
 use serde_saphyr::Location;
 
 use super::start::Window;

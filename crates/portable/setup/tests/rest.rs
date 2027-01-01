@@ -1,7 +1,6 @@
 //! Phones that rest while the core takes them for connected, through the whole core (TS 23.501
 //! §5.3.3.2.5, TS 38.300 §9.2.2).
 
-use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
@@ -10,7 +9,7 @@ use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{PduSessionId, collections::BTreeMap};
 use rusty_core_ue as ue;
 
 /// Five sensors that say and get something every ten seconds.

@@ -9,7 +9,7 @@
 #[expect(dead_code, reason = "other tests use the rest")]
 mod common;
 
-use std::{cell::RefCell, collections::BTreeMap, net::Ipv4Addr, rc::Rc, time::Duration};
+use std::{cell::RefCell, net::Ipv4Addr, rc::Rc, time::Duration};
 
 use common::{INTERNET, Network, UDM, UPF, deliver, smf_config};
 use rusty_core_codec::{
@@ -55,7 +55,7 @@ use rusty_core_node::NodeId;
 use rusty_core_smf::{
     self as smf, AddressRange, Anchor, Command, DataNetwork, Event, Message, NotForwarded, Smf,
 };
-use rusty_core_types::{Dnn, PduSessionId, Qfi, Supi, Teid};
+use rusty_core_types::{Dnn, PduSessionId, Qfi, Supi, Teid, collections::BTreeMap};
 use rusty_core_upf as upf;
 
 /// The PCF decides what a session may do, and changes that.

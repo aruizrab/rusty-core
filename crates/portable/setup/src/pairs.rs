@@ -1,7 +1,6 @@
 //! Saves a map as a list of pairs, because JSON has no keys with several parts.
 
-use std::collections::BTreeMap;
-
+use rusty_core_types::collections::BTreeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 pub(crate) fn serialize<K: Serialize, V: Serialize, S: Serializer>(

@@ -1,7 +1,6 @@
 //! How steps of a scenario change limits during a run.
 
 use std::{
-    collections::BTreeMap,
     num::{NonZeroU32, NonZeroU64},
     time::Duration,
 };
@@ -12,6 +11,7 @@ use rusty_core_scenario::{
     CellChange, FaultInterface, FunctionChange, LimitChange, LinkChange, Name, NewLimit, Quantity,
     Scenario, What,
 };
+use rusty_core_types::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::{CellLimits, FunctionLimits, LinkKind, LinkLimits, links::Place};

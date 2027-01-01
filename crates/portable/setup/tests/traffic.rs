@@ -1,13 +1,12 @@
 //! The traffic of groups of phones through the whole core, against `scenarios/traffic.yaml`.
 
-use std::collections::BTreeMap;
-
 use rusty_core_codec::traffic::Amount;
 use rusty_core_gnb::Downlink;
 use rusty_core_node::{EventKind, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Between, Event, Message, Simulation, Timer};
 use rusty_core_sim::Sim;
+use rusty_core_types::collections::BTreeMap;
 use rusty_core_ue::{self as ue, TrafficCounts};
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/traffic.yaml");

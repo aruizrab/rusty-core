@@ -1,9 +1,6 @@
 //! The data sessions of the connected phones (TS 38.413 §8.2.1 and §8.2.2).
 
-use alloc::{
-    collections::{BTreeMap, BTreeSet},
-    vec::Vec,
-};
+use alloc::vec::Vec;
 use core::net::Ipv4Addr;
 
 use rusty_core_codec::{
@@ -19,7 +16,10 @@ use rusty_core_codec::{
     xnap,
 };
 use rusty_core_node::NodeId;
-use rusty_core_types::{PduSessionId, Qfi, SmallMap, Snssai, Teid};
+use rusty_core_types::{
+    PduSessionId, Qfi, SmallMap, Snssai, Teid,
+    collections::{BTreeMap, BTreeSet},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{Ctx, Downlink, Event, Gnb, Message, connections::Connection, forwarding::Forwards};

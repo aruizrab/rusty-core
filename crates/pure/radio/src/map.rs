@@ -1,7 +1,8 @@
-use alloc::{collections::BTreeSet, sync::Arc, vec::Vec};
+use alloc::{sync::Arc, vec::Vec};
 use core::fmt;
 
 use libm::{exp10, log10, sqrt};
+use rusty_core_types::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::{

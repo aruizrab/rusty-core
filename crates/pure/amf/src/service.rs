@@ -1,14 +1,14 @@
 //! Service request (TS 24.501 §5.6.1): a registered phone that lost its connection gets a new
 //! one without registering again.
 
-use alloc::{collections::BTreeSet, vec::Vec};
+use alloc::vec::Vec;
 
 use rusty_core_codec::{
     nas::{GmmCause, InitialMessage, ServiceAccept, ServiceReject, ServiceRequest},
     ngap::{AmfUeNgapId, Cause, CauseNas},
 };
 use rusty_core_node::Ctx;
-use rusty_core_types::{Guti, PduSessionId, Supi, Tmsi};
+use rusty_core_types::{Guti, PduSessionId, Supi, Tmsi, collections::BTreeSet};
 
 use crate::{
     Amf, Event,

@@ -1,9 +1,8 @@
-use std::collections::BTreeMap;
 use std::slice;
 
 use rusty_core_codec::session::{Ambr, BitRate};
 use rusty_core_scenario::{self as scenario, Phone, Scenario, Subscription};
-use rusty_core_types::Supi;
+use rusty_core_types::{Supi, collections::BTreeMap};
 use rusty_core_udm::{
     Authentication, InvalidSlices, Method, SequenceNumber, SubscribedSlices, Subscriber,
 };

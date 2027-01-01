@@ -1,12 +1,13 @@
 //! Tests of limits against `scenarios/crowded-cell.yaml`.
 
-use std::{collections::BTreeMap, time::Duration};
+use std::time::Duration;
 
 use rusty_core_codec::session::BitRate;
 use rusty_core_scenario::{
     CellLimits, FaultInterface, LimitChange, LinkLimits, Name, NewLimit, Problem, Scenario, Span,
     What,
 };
+use rusty_core_types::collections::BTreeMap;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/crowded-cell.yaml");
 /// A scenario without limits.

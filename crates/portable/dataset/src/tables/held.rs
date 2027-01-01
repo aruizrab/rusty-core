@@ -1,10 +1,9 @@
 //! Which steps of the scenario hold for a limit.
 
-use std::collections::BTreeMap;
-
 use rusty_core_node::{EventId, EventKind, NodeId, RunEvent};
 use rusty_core_scenario::{FaultInterface, LimitChange, Name, NamedStep};
 use rusty_core_setup::{Event, Limit, Message, StepEvent, Timer};
+use rusty_core_types::collections::BTreeMap;
 
 /// A limit as rows name it.
 #[derive(Clone, Copy)]

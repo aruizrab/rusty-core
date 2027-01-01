@@ -1,6 +1,5 @@
 //! N6: the way from phones to real networks (ADR 16).
 
-use std::collections::BTreeSet;
 use std::io;
 use std::net::Ipv4Addr;
 use std::time::Duration;
@@ -9,7 +8,7 @@ use rustix::event::Timespec;
 use rusty_core_codec::traffic::Ipv4Header;
 use rusty_core_codec::udp;
 use rusty_core_scenario::Block;
-use rusty_core_types::{PduSessionId, Supi};
+use rusty_core_types::{PduSessionId, Supi, collections::BTreeSet};
 
 use super::inbox::Inbox;
 use super::n3;

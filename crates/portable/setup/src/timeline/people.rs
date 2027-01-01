@@ -1,12 +1,12 @@
 //! Who does a step.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::net::Ipv4Addr;
 
 use rusty_core_node::{NodeId, Time};
 use rusty_core_scenario::{Mix, Name, Part, ProfileName, chance};
 use rusty_core_sim::Nodes;
+use rusty_core_types::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{AnyNode, SetupError, simulation::Identity, user_plane::HOST};

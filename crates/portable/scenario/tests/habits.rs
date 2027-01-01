@@ -5,10 +5,10 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::collections::BTreeMap;
 use std::time::Duration;
 
 use rusty_core_scenario::{Action, GroupHabits, MisbehaviorKind, Problem, Scenario, Value, What};
+use rusty_core_types::collections::BTreeMap;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/day.yaml");
 

@@ -1,13 +1,10 @@
 //! The links between gNBs, core and data networks.
 
-use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
-    num::NonZeroU64,
-    time::Duration,
-};
+use std::{collections::VecDeque, num::NonZeroU64, time::Duration};
 
 use rusty_core_node::{NodeId, Time};
 use rusty_core_sim::{Carried, Report, Reports, pairs};
+use rusty_core_types::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::{

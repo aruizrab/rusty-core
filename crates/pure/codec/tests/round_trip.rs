@@ -7,13 +7,12 @@
 
 mod common;
 
-use std::collections::BTreeSet;
-
 use proptest::{prelude::*, strategy::ValueTree, test_runner::TestRunner};
 use rusty_core_codec::{
     nas::{self, sm},
     ngap,
 };
+use rusty_core_types::collections::BTreeSet;
 
 /// Decodes any octets. What was accepted has to survive a round trip.
 #[expect(

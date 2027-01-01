@@ -1,10 +1,12 @@
 //! What phones do one after the other by themselves, and at which time of day, as written.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use rusty_core_codec::stream::MAX_STREAMS;
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{
+    PduSessionId,
+    collections::{BTreeMap, BTreeSet},
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, de::Error};
 use serde_json::Value as Json;

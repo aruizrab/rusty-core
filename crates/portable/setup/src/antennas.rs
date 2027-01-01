@@ -1,10 +1,9 @@
 //! Where the gNBs of a scenario are, and how far they reach.
 
-use std::collections::BTreeMap;
-
 use rusty_core_node::NodeId;
 use rusty_core_radio::{Level, Position};
 use rusty_core_scenario::Scenario;
+use rusty_core_types::collections::BTreeMap;
 use serde::Serialize;
 
 use crate::simulation::gnb_node;

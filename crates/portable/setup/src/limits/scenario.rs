@@ -1,13 +1,11 @@
 //! The limits that a scenario has without its steps.
 
-use std::{
-    collections::BTreeMap,
-    num::{NonZeroU32, NonZeroU64},
-};
+use std::num::{NonZeroU32, NonZeroU64};
 
 use rusty_core_codec::session::BitRate;
 use rusty_core_node::NodeId;
 use rusty_core_scenario::{self as scenario, FaultInterface, Limited, Name, Scenario};
+use rusty_core_types::collections::BTreeMap;
 
 use super::{CellLimits, FunctionLimits, LinkKind, LinkLimits, NetworkLimits, UserPlaneLimits};
 use crate::{SetupError, simulation::gnb_node};

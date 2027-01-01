@@ -5,7 +5,6 @@
     reason = "a test may panic, also in its helper functions"
 )]
 
-use std::collections::BTreeMap;
 use std::io;
 use std::time::Duration;
 
@@ -15,6 +14,7 @@ use rusty_core_dataset::Recorder;
 use rusty_core_node::Time;
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::Simulation;
+use rusty_core_types::collections::BTreeMap;
 use serde_json::{Value, json};
 
 const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");

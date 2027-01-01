@@ -1,13 +1,15 @@
 //! Groups of phones, and the phones that they stand for.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use rusty_core_node::Time;
 use rusty_core_radio::{Mobility, Position, Route};
-use rusty_core_types::Supi;
+use rusty_core_types::{
+    Supi,
+    collections::{BTreeMap, BTreeSet},
+};
 use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
 

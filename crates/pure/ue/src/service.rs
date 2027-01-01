@@ -1,7 +1,7 @@
 //! Service request (TS 24.501 §5.6.1): how a registered phone without a connection gets one
 //! when it has something to say about a data session, or to send in one.
 
-use alloc::{boxed::Box, collections::BTreeSet, vec::Vec};
+use alloc::{boxed::Box, vec::Vec};
 use core::{ops::ControlFlow, time::Duration};
 
 use rusty_core_codec::{
@@ -9,7 +9,7 @@ use rusty_core_codec::{
     ngap::RrcEstablishmentCause,
 };
 use rusty_core_node::TimerId;
-use rusty_core_types::{PduSessionId, STmsi};
+use rusty_core_types::{PduSessionId, STmsi, collections::BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{

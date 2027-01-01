@@ -1,10 +1,10 @@
 //! The section `limits`, the key of a gNB with the same name, and the step `change_limits`.
 
-use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
 
 use rusty_core_codec::session::BitRate;
+use rusty_core_types::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::de::{Error as _, Visitor};
 use serde::{Deserialize, Deserializer};

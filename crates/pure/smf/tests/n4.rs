@@ -714,7 +714,7 @@ proptest! {
             let delays = fates.next().unwrap_or_default();
             delays.into_iter().map(Duration::from_millis).collect()
         }));
-        let mut wanted = std::collections::BTreeMap::new();
+        let mut wanted = rusty_core_types::collections::BTreeMap::new();
         for step in steps {
             let sessions = network.sessions_of_smf();
             let pick = |index: prop::sample::Index| {

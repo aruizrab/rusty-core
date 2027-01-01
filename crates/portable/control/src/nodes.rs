@@ -1,10 +1,9 @@
 //! The state of the nodes of a run.
 
-use std::collections::BTreeSet;
-
 use rusty_core_codec::nas::sm::PduAddress;
 use rusty_core_node::NodeId;
 use rusty_core_setup::{AnyNode, Simulation};
+use rusty_core_types::collections::BTreeSet;
 use rusty_core_ue::{DataSession, Phone};
 
 use crate::words::Words;

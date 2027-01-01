@@ -1,12 +1,13 @@
 //! What a recording of phones outside leaves out, so that it can be given away.
 
-use std::collections::{BTreeMap, BTreeSet};
-
 use rusty_core_codec::gtpu;
 use rusty_core_codec::ngap;
 use rusty_core_scenario::LiveCapture;
 use rusty_core_setup::Message;
-use rusty_core_types::{Imsi, Msin, Plmn, SchemeOutput, Suci, Supi};
+use rusty_core_types::{
+    Imsi, Msin, Plmn, SchemeOutput, Suci, Supi,
+    collections::{BTreeMap, BTreeSet},
+};
 
 /// Decides what somebody may read about phones.
 #[derive(Default)]

@@ -1,9 +1,9 @@
 //! Tests of slices that go away against `scenarios/slice-outages.yaml`.
 
-use std::collections::BTreeSet;
 use std::time::Duration;
 
 use rusty_core_scenario::{Anchor, Problem, Scenario, Span, Step, What, Withdrawal};
+use rusty_core_types::collections::BTreeSet;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/slice-outages.yaml");
 

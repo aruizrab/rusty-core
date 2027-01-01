@@ -8,10 +8,7 @@
 //! one asks for, but not that it wants to stop. What the second one does is in
 //! [`guests`](crate::guests).
 
-use alloc::{
-    collections::{BTreeMap, BTreeSet},
-    vec::Vec,
-};
+use alloc::vec::Vec;
 use core::time::Duration;
 
 use rusty_core_codec::{
@@ -30,7 +27,10 @@ use rusty_core_codec::{
     },
 };
 use rusty_core_node::{NodeId, TimerId};
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{
+    PduSessionId,
+    collections::{BTreeMap, BTreeSet},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{

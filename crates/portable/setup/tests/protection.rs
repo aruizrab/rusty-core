@@ -1,7 +1,6 @@
 //! Whether the radio protects the packets of phones (TS 33.501 §6.6.1), through the whole core. The
 //! simulated radio only signals it.
 
-use std::collections::BTreeMap;
 use std::time::Duration;
 
 use rusty_core_codec::{
@@ -13,7 +12,7 @@ use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
 use rusty_core_smf as smf;
-use rusty_core_types::{PduSessionId, Supi};
+use rusty_core_types::{PduSessionId, Supi, collections::BTreeMap};
 use rusty_core_ue as ue;
 use serde_json::{Value, json};
 

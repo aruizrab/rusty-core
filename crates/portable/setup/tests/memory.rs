@@ -5,7 +5,6 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 use std::time::Duration;
 
@@ -16,6 +15,7 @@ use rusty_core_setup::{
     AnyNode, CellLimits, Message, NetworkLimits, Simulation, Timer, describe_size, memory,
     memory_besides, memory_of, named_phones,
 };
+use rusty_core_types::collections::BTreeMap;
 
 const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
 const TRAFFIC: &str = include_str!("../../../../scenarios/traffic.yaml");

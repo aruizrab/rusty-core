@@ -6,10 +6,7 @@
 //! comes there first, and only then what comes from the UPF, so that all packets stay in order.
 //! An end marker says that no more come from the old gNB.
 
-use alloc::{
-    collections::{BTreeMap, VecDeque},
-    vec::Vec,
-};
+use alloc::{collections::VecDeque, vec::Vec};
 use core::time::Duration;
 
 use rusty_core_codec::{
@@ -19,7 +16,7 @@ use rusty_core_codec::{
     xnap::{AdmittedSession, Forwarding},
 };
 use rusty_core_node::{NodeId, TimerId};
-use rusty_core_types::{PduSessionId, Qfi, Teid};
+use rusty_core_types::{PduSessionId, Qfi, Teid, collections::BTreeMap};
 use serde::{Deserialize, Serialize};
 
 use crate::{

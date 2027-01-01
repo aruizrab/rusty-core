@@ -1,6 +1,5 @@
 //! What there is when a recording starts in the middle of a run.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 
 use rusty_core_amf::OnN2;
@@ -11,7 +10,10 @@ use rusty_core_node::NodeId;
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{Antenna, AnyNode, Simulation, antennas};
 use rusty_core_smf::InUpf;
-use rusty_core_types::{PduSessionId, Supi, Teid};
+use rusty_core_types::{
+    PduSessionId, Supi, Teid,
+    collections::{BTreeMap, BTreeSet},
+};
 use rusty_core_ue::Phone;
 use serde::Serialize;
 

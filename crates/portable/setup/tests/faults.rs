@@ -6,11 +6,7 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fmt::Write,
-    time::Duration,
-};
+use std::{fmt::Write, time::Duration};
 
 use rusty_core_amf as amf;
 use rusty_core_codec::traffic::TunnelDatagram;
@@ -18,6 +14,7 @@ use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observer, 
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Between, Event, Message, Simulation, Timer};
 use rusty_core_sim::{Hook, Interference, Sending, Sim, Tampering};
+use rusty_core_types::collections::{BTreeMap, BTreeSet};
 
 const NODES: [&str; 6] = ["amf", "ausf", "udm", "smf", "upf", "gnb-1"];
 const INTERFACES: [&str; 6] = ["radio", "n2", "n3", "n4", "n6", "sbi"];

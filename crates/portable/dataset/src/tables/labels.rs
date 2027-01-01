@@ -1,10 +1,9 @@
 //! Which fault or misbehavior each event goes back to.
 
-use std::collections::{BTreeMap, BTreeSet};
-
 use rusty_core_node::{EventId, EventKind, FaultEffect, NodeId, RunEvent};
 use rusty_core_scenario::NamedStep;
 use rusty_core_setup::{Event, LimitEvent, Message, StepEvent, Timer};
+use rusty_core_types::collections::{BTreeMap, BTreeSet};
 use rusty_core_ue as ue;
 
 /// Follows the causes of a run while it goes on.

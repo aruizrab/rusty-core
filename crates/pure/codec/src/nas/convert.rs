@@ -3,13 +3,17 @@
 //! Everything here is fallible in both directions, because the two sides do not
 //! check the same things.
 
-use alloc::{collections::BTreeSet, string::String, string::ToString, vec::Vec};
+use alloc::{
+    string::{String, ToString},
+    vec::Vec,
+};
 use core::num::{NonZeroU8, NonZeroU16};
 
 use oxirush_nas::{identity as wire_id, nas_5gs as wire};
 use rusty_core_types::{
     AmfId, ConcealedMsin, Dnn, Guami, Guti, Imeisv, Mcc, Mnc, Msin, PduSessionId, Plmn,
     ProtectionScheme, RoutingIndicator, STmsi, SchemeOutput, Sd, Snssai, Suci, Tac, Tai, Tmsi,
+    collections::BTreeSet,
 };
 
 use super::{

@@ -1,9 +1,8 @@
 //! What phones do one after the other by themselves, and at which time of day.
 
-use std::collections::BTreeMap;
 use std::time::Duration;
 
-use rusty_core_types::{Supi, below};
+use rusty_core_types::{Supi, below, collections::BTreeMap};
 use serde::{Serialize, Serializer};
 use serde_json::Value as Json;
 

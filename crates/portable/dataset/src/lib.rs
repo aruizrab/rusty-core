@@ -25,7 +25,6 @@ mod validation;
 mod version;
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::net::Ipv4Addr;
 
@@ -34,7 +33,7 @@ use rusty_core_scenario::{Configuration, Interface, Preset, Scenario, TableForma
 use rusty_core_setup::{
     AnyNode, Event, Message, Simulation, Timer, antennas, nas_ciphering, outside_name,
 };
-use rusty_core_types::Supi;
+use rusty_core_types::{Supi, collections::BTreeMap};
 use serde::Serialize;
 
 use capture::{N1Capture, SctpCapture, UdpCapture};

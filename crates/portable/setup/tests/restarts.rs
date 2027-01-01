@@ -7,17 +7,16 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    net::Ipv4Addr,
-    time::Duration,
-};
+use std::{net::Ipv4Addr, time::Duration};
 
 use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
-use rusty_core_types::{PduSessionId, Supi};
+use rusty_core_types::{
+    PduSessionId, Supi,
+    collections::{BTreeMap, BTreeSet},
+};
 
 const FUNCTIONS: [&str; 7] = ["amf", "ausf", "udm", "nssf", "pcf", "smf", "upf"];
 

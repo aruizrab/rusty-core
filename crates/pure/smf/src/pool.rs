@@ -1,8 +1,8 @@
 //! The addresses that phones get.
 
-use alloc::collections::BTreeSet;
 use core::{fmt, net::Ipv4Addr};
 
+use rusty_core_types::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 /// A range of IPv4 addresses, with both ends.

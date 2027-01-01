@@ -1,10 +1,8 @@
 //! Settings that steps change for a while, also several at the same time.
 
-use std::collections::BTreeSet;
-
 use rusty_core_nssf as nssf;
 use rusty_core_pcf as pcf;
-use rusty_core_types::{Snssai, Tac};
+use rusty_core_types::{Snssai, Tac, collections::BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::Message;

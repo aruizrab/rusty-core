@@ -9,7 +9,7 @@
 //! TS 38.423 has no time limit for the answer. This gNB asks again, because either message may be
 //! lost, and does not give up, not even if it is refused. Until then, phones move with the help of the AMF.
 
-use alloc::{collections::BTreeMap, vec, vec::Vec};
+use alloc::{vec, vec::Vec};
 use core::time::Duration;
 
 use rusty_core_codec::{
@@ -20,7 +20,7 @@ use rusty_core_codec::{
     },
 };
 use rusty_core_node::{NodeId, TimerId};
-use rusty_core_types::Guami;
+use rusty_core_types::{Guami, collections::BTreeMap};
 use serde::{Deserialize, Serialize};
 
 use crate::{Config, Ctx, Event, Gnb, HandoverCause, Message, Neighbor, Timer, n2::duration};

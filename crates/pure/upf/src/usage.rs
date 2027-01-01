@@ -1,7 +1,7 @@
 //! Measures the traffic of sessions, and reports it (TS 29.244 §5.2.2). Also notices sessions
 //! without packets (TS 29.244 §5.11.2).
 
-use alloc::{boxed::Box, collections::BTreeSet, vec::Vec};
+use alloc::{boxed::Box, vec::Vec};
 use core::time::Duration;
 
 use rusty_core_codec::{
@@ -15,7 +15,7 @@ use rusty_core_codec::{
     traffic::Amount,
 };
 use rusty_core_node::{Ctx, Time, TimerId};
-use rusty_core_types::SmallMap;
+use rusty_core_types::{SmallMap, collections::BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{

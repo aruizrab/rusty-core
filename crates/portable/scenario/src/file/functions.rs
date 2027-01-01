@@ -1,8 +1,8 @@
 //! What core functions can do: `functions` in the section `limits`, and the step `change_limits` for one of them.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use rusty_core_types::collections::{BTreeMap, BTreeSet};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_saphyr::Location;

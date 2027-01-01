@@ -1,12 +1,12 @@
 //! Which slices a phone may use.
 
-use alloc::{collections::BTreeSet, vec::Vec};
+use alloc::vec::Vec;
 
 use rusty_core_codec::{
     nas::{RefusedSlice, SliceRefusal},
     sbi::nudm::SubscribedSlices,
 };
-use rusty_core_types::Snssai;
+use rusty_core_types::{Snssai, collections::BTreeSet};
 
 /// The slices that a phone asked for and may not use (TS 24.501 §4.6.2.2). `in_network` are
 /// those that it may use somewhere in the network, and `available` those that there are where

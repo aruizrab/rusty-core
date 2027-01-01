@@ -9,7 +9,6 @@
     reason = "a test fails if anything goes wrong, also in its helpers"
 )]
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write as _;
 use std::path::Path;
@@ -18,6 +17,7 @@ use live::{Core, TOKEN};
 use prost::Message;
 use prost::bytes::{Buf as _, BufMut as _, Bytes};
 use rusty_core_control::v1alpha1 as api;
+use rusty_core_types::collections::{BTreeMap, BTreeSet};
 use tonic::client::Grpc;
 use tonic::codec::{Codec, DecodeBuf, Decoder, EncodeBuf, Encoder};
 use tonic::transport::{Channel, Endpoint};

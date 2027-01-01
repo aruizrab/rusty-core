@@ -1,6 +1,6 @@
 //! Which SMF serves which session.
 
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::vec::Vec;
 
 use rusty_core_codec::sbi::{
     AnsweredRequests, RequestId,
@@ -8,7 +8,7 @@ use rusty_core_codec::sbi::{
     nsmf::{self, SmContextRef},
 };
 use rusty_core_node::{NodeId, TimerId};
-use rusty_core_types::{PduSessionId, SmallMap, Snssai, Supi};
+use rusty_core_types::{PduSessionId, SmallMap, Snssai, Supi, collections::BTreeMap};
 use serde::{Deserialize, Serialize};
 
 /// Names a session at the SMF that serves it. A phone can use a number again for another

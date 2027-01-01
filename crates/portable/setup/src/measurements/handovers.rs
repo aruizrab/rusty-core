@@ -1,11 +1,10 @@
 //! The handovers of each gNB to and from others, over Xn or through the AMF.
 
-use std::collections::{BTreeMap, BTreeSet};
-
 use rusty_core_codec::ngap::{Cause, CauseRadioNetwork};
 use rusty_core_gnb::{self as gnb, HandoverCause, ReleaseReason};
 use rusty_core_node::{EventId, NodeId};
 use rusty_core_sim::pairs;
+use rusty_core_types::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::{
