@@ -27,7 +27,8 @@ An agent may merge a pull request, its own included, when all of this is true:
 - once the repository is public, every CodeQL job ran on that commit and the
   pull request adds no code scanning alert that `main` does not have;
 - the latest [independent review](docs/review.md) is a `PASS` that covers that
-  commit and was posted by the maintainer's account, which agents use. Anyone can
+  commit, as is the other one if [two reviewed it](docs/review.md#two-reviewers-for-a-large-change) at the same time, and was
+  posted by the maintainer's account, which agents use. Anyone can
   post a review on a public repository, so one from another account never counts;
 - every review comment is resolved.
 
