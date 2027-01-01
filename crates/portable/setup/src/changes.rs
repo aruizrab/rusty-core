@@ -142,6 +142,7 @@ impl Changes {
             uplink: new.uplink.or(before.uplink),
             downlink: new.downlink.or(before.downlink),
             five_qi: new.five_qi.or(before.five_qi),
+            priority: new.priority.or(before.priority),
         })
     }
 
@@ -251,6 +252,7 @@ mod tests {
         let slice = "1".parse().unwrap();
         let rate = |kilobits| BitRate::new(kilobits * 1000).unwrap();
         let policy = |uplink: Option<u64>, downlink: Option<u64>| pcf::Change {
+            priority: None,
             uplink: uplink.map(rate),
             downlink: downlink.map(rate),
             five_qi: None,

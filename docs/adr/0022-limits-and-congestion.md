@@ -102,13 +102,19 @@ A cell is a gNB, and its two directions do not disturb each other.
   the `sinr` that the phone measured last, for a phone with [two gNBs](0024-two-gnbs.md) that of the gNB whose cell has
   the message. What counts is the signal when the turn of a message begins. Without the
   section `radio`, or for a phone without `mobility`, the signal is the best.
-- **The queue belongs to a phone and direction.** It counts what would not be sent yet if [all who wait sent at
+- **The queue belongs to a phone, a direction and a step of the list below**, each priority level being a step. So a
+  download that waits leaves the room for a call alone, as the queue of each flow in a real gNB does. It counts what would not be sent yet if [all who wait sent at
   once](#one-message-for-many-packets), as real packets nearly do. What finds no room is dropped.
 - **Who goes first:**
   1. signaling, which is never dropped, and takes time only for the octets of NAS messages, because the rest has no
      encoding here
   2. flows with a guaranteed rate, up to that rate
-  3. all else by the priority level of its flow, the lowest number first (TS 23.501 §5.7.3.3)
+  3. all else by the priority level of its flow, the lowest number first (TS 23.501 §5.7.3.3). That includes what a
+     flow sends above its guaranteed rate, so what comes later within the rate can overtake it
+- **A cell guarantees no more than its `downlink` and `uplink`.** The gNB adds up the guaranteed rates, not what they
+  take on air: the signal changes all the time, and a flow that got in should not end because its phone walks away.
+  If a step makes the cell smaller, the gNB keeps to the more important ones that still fit, and treats the others as if
+  they had none, instead of giving everybody too little. Who gets in is in [ADR 23](0023-contracts.md#keys-of-a-contract).
 - **Within a step of this list, all who wait get the same time on air, one after the other.** Whose next message, or
   [part of a burst](#one-message-for-many-packets), would be done first if all were sent at once, each with the same
   time on air, goes first. This is fair queueing, and works as real schedulers do, which hand out slots. So a small

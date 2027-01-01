@@ -141,6 +141,12 @@ fn flows_with_a_guaranteed_rate() {
     };
     for five_qi in 1..=254 {
         let number = FiveQi::new(five_qi).unwrap();
+        // The last number is for those that the table does not have, or has no values for.
+        let is_known = number.has_guaranteed_rate() || number.has_no_guaranteed_rate();
+        assert_eq!(
+            number.priority_level().get() < 127,
+            is_known && five_qi != 75
+        );
         let is = |description| Ok(flows(&[FlowChange::Create(description)]));
         let (without, with) = (description(5, five_qi), guaranteed(5, five_qi));
         for some in 1..0b1111 {

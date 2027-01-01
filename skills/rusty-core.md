@@ -110,7 +110,8 @@ stop:
   sessions, and `ipv4v6` gives an IPv4 session with exit code 0.
 - **Phones, gNBs and the UPF keep to limits of rates only if the file has `contracts` or a step that sets `session_rate`, `phone_rate` or
   `flows`**, then in the whole run and for all phones. What is more is dropped.
-- **A guaranteed rate, from `flows` with `guaranteed`, only keeps a flow out of the other rates.** A full cell does not prefer it.
+- **A guaranteed rate, from `flows` with `guaranteed`, needs `limits` for the cell to matter.** Without them, it only
+  keeps a flow out of the other rates. With them, the cell keeps room for it and refuses flows for which it has none.
 - Phones of a group do nothing until a step tells them to `register`. Then they open a data session after `open_session_after`. If they lose
   it, for example because the AMF restarts, they open it again by themselves some seconds after they learned that, usually when they
   next send something. If that fails, they wait longer each time, up to 10 minutes. A session that a step closed stays closed.

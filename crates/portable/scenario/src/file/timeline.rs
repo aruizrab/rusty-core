@@ -21,7 +21,7 @@ use super::spread::{StageFile, check_more_than_zero};
 use super::start::{SpanFile, WhenFile, Window, Windows};
 use super::traffic::{self, NewTrafficFile, TrafficFile};
 use super::user_plane::{Gnbs, chosen_server};
-use super::values::{FiveQiNumber, Rate, Size, TacText};
+use super::values::{FiveQiNumber, Rate, ServingPriority, Size, TacText};
 use super::who::{Filter, Known, Link, Members, Names, WhoFile};
 use super::{
     DEFAULT_SESSION, DnnText, File, NO_XN, Percent, Problems, SliceText, TIMELINE, Time, Word,
@@ -258,6 +258,11 @@ pub(super) struct StepFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "FiveQiNumber", transform = without_default)]
     five_qi: Option<Spanned<FiveQiNumber>>,
+    /// When it is the turn of that traffic in a full cell after `change_policy`. The lowest number goes first. As
+    /// before if absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "ServingPriority", transform = without_default)]
+    serving_priority: Option<Spanned<ServingPriority>>,
     /// The most that each data session of the slice may use after `change_policy`.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "RatesFile", transform = without_default)]
@@ -390,7 +395,7 @@ pub(super) enum ActionWord {
     /// The NSSF says that a slice is not there.
     WithdrawSlice,
     /// The PCF lets the data sessions of a slice do more or less, or treats them in another way.
-    /// Needs `session_rate`, `five_qi` or both. Or it lets whole phones do more
+    /// Needs at least one of `session_rate`, `five_qi` and `serving_priority`. Or it lets whole phones do more
     /// or less, with `phone_rate`, or gives some streams flows of their own, with `flows`.
     ChangePolicy,
     /// A cell or link carries more or less, or a core function is slower or faster. Needs at least one of `downlink`,
@@ -559,7 +564,7 @@ impl StepFile {
         let of_links = "`drop`, `delay`, `change` and `duplicate`";
         let of_sessions = "`open_session`, `close_session`, `network_close_session` and `ping`";
         let slices = "`withdraw_slice` and `change_policy`";
-        for (key, found, allowed, only) in [
+        let keys = [
             ("for", place(self.lasts.as_ref()), word.can_end(), ENDING),
             ("gap", place(self.gap.as_ref()), many, of_many),
             ("over", place(self.over.as_ref()), many, of_many),
@@ -622,38 +627,36 @@ impl StepFile {
                 matches!(word, ActionWord::AddData | ActionWord::UseUpData),
                 "`add_data` and `use_up_data`",
             ),
-        ] {
+        ];
+        let of_policy = self.policy_keys();
+        let of_policy = of_policy.map(|(key, found, only)| (key, found, changes, only));
+        for (key, found, allowed, only) in keys.into_iter().chain(of_policy) {
             if let Some(at) = found
                 && !allowed
             {
                 problems.add(at, format!("`{key}` only belongs to {only}"));
             }
         }
-        self.check_policy_keys(problems);
         self.check_combinations(problems);
         self.check_amount(problems);
     }
 
-    /// Reports keys that only a changed policy has.
-    fn check_policy_keys(&self, problems: &mut Problems) {
-        if self.word() == ActionWord::ChangePolicy {
-            return;
-        }
+    /// The keys that only `change_policy` has, where they are, and what they belong to.
+    fn policy_keys(&self) -> [(&'static str, Option<Location>, &'static str); 5] {
         let policy = "`change_policy`";
-        for (key, found, only) in [
+        let of_priorities = "`change_policy`, to contracts and to `flows`";
+        let of_flows = "`change_policy` and to contracts";
+        [
             ("session_rate", place(self.session_rate.as_ref()), policy),
             ("five_qi", place(self.five_qi.as_ref()), policy),
-            ("phone_rate", place(self.phone_rate.as_ref()), policy),
             (
-                "flows",
-                place(self.flows.as_ref()),
-                "`change_policy` and to contracts",
+                "serving_priority",
+                place(self.serving_priority.as_ref()),
+                of_priorities,
             ),
-        ] {
-            if let Some(at) = found {
-                problems.add(at, format!("`{key}` only belongs to {only}"));
-            }
-        }
+            ("phone_rate", place(self.phone_rate.as_ref()), policy),
+            ("flows", place(self.flows.as_ref()), of_flows),
+        ]
     }
 
     /// Reports keys that only a changed limit has.
@@ -695,11 +698,13 @@ impl StepFile {
         }
         // Whoever wrote these has been told where they belong.
         let is_moved = self.uplink.is_some() || self.downlink.is_some();
-        let for_sessions = self.session_rate.is_some() || self.five_qi.is_some();
+        let for_sessions = self.session_rate.is_some()
+            || self.five_qi.is_some()
+            || self.serving_priority.is_some();
         if let Some(rate) = self.phone_rate.as_ref().filter(|_| changes) {
             if self.slice.is_some() || for_sessions || self.flows.is_some() {
                 let message = "`phone_rate` is about all data sessions of a phone, so it needs a \
-                               step without `slice`, `session_rate`, `five_qi` and `flows`";
+                               step without `slice`, `session_rate`, `five_qi`, `serving_priority` and `flows`";
                 problems.add(rate.referenced, message.to_owned());
             }
             return;
@@ -707,7 +712,7 @@ impl StepFile {
         if let Some(flows) = self.flows.as_ref().filter(|_| changes) {
             if for_sessions {
                 let message = "`flows` leaves the ordinary flow of data sessions as it is, so it needs a \
-                               step without `session_rate` and `five_qi`";
+                               step without `session_rate`, `five_qi` and `serving_priority`";
                 problems.add(flows.referenced, message.to_owned());
             }
             return;
@@ -721,7 +726,8 @@ impl StepFile {
             problems.add(at, message.to_owned());
         }
         if changes && !for_sessions && !is_moved {
-            let message = "this changes nothing, so add `session_rate`, `five_qi` or `flows`";
+            let message = "this changes nothing, so add `session_rate`, `five_qi`, `serving_priority` or \
+                           `flows`";
             problems.add(at, message.to_owned());
         }
     }
@@ -893,6 +899,11 @@ impl StepFile {
         })
     }
 
+    /// What it says about who goes first in a full cell.
+    pub(super) const fn serving_priority(&self) -> Option<&Spanned<ServingPriority>> {
+        self.serving_priority.as_ref()
+    }
+
     /// The slice that it is about.
     pub(super) fn slice(&self) -> Option<Snssai> {
         self.slice.as_ref().map(|slice| slice.value)
@@ -1017,6 +1028,7 @@ impl StepFile {
                         uplink,
                         downlink,
                         five_qi: self.five_qi.map(|number| number.value.0),
+                        serving_priority: self.serving_priority.map(|it| it.value.0),
                     })
                 }
             }
