@@ -37,7 +37,7 @@ service ControlService {
   }
 
   // Lets the time of a run go on, until it is paused or ends. A run that plays already goes on
-  // as this call says.
+  // as this call says. It answers at once, and GetRun says when the run is paused or has ended.
   rpc Play(PlayRequest) returns (Run) {
     option (google.api.http) = {post: "/v1alpha1/runs/{run}:play" body: "*"};
   }
@@ -446,7 +446,8 @@ message Node {
 }
 
 message AmfState {
-  // Phones that are registered, whether they have a connection or not.
+  // Phones that are registered for the AMF, whether they have a connection or not. The count of
+  // the run has only those that know it too.
   uint32 registered_phones = 1;
   // Phones that have a connection, whether they are registered or not.
   uint32 connected_phones = 2;
@@ -489,7 +490,7 @@ message DataSession {
 message StreamEventsRequest {
   string run = 1;
   // `cursor` of the last answer that you got, to go on from there. If 0, from the start. It
-  // means the same in every repetition of a run.
+  // means the same in every repetition of a run. It cannot be beyond the newest event.
   uint64 after = 2;
   EventFilter filter = 3;
   // End the stream when there is no newer event at the moment, instead of waiting for more.

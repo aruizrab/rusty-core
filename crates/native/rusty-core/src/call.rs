@@ -50,7 +50,8 @@ Repeat a field that takes a list.
 
 Output:
   standard output  The answer: a field on each line without the empty ones, and
-                   of a stream an event on each line, then one with `cursor`
+                   of a stream an event on each line, then one with `cursor`.
+                   With --json, one object on each line with all fields
   standard error   Why a call failed, and the prompt
 
 With a terminal, `quit` or Ctrl+D ends the prompt. From a file or another
@@ -352,7 +353,7 @@ fn help_of(call: &Call) -> String {
     } else if answer.is_empty() {
         "\nAnswer: empty\n"
     } else {
-        "\nAnswer, without what is empty. With --json, 64-bit numbers are text:\n"
+        "\nAnswer. Only --json has what is empty too, and 64-bit numbers as text:\n"
     };
     let answer = answer.into_iter().map(|field| {
         let list = if field.is_list { "[]" } else { "" };

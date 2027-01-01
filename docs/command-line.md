@@ -134,11 +134,13 @@ Output:
                    thing that happens, with its time in seconds, and a summary
                    at the end. With many phones, these are very many lines
   standard error   What is wrong, and notes
-  <directory>      events.parquet with all that happened, phones.parquet, a
-                   pcapng file for each interface in `capture` of the scenario,
-                   metrics.txt, scenario.yaml, manifest.json with the checksums,
-                   and validation.json, which says whether the recording is
-                   valid
+  <directory>      events.parquet with all that happened, where each row of the
+                   kind `fault` is something that a fault struck,
+                   phones.parquet, a pcapng file for each interface in `capture`
+                   of the scenario, metrics.txt, scenario.yaml, host.json,
+                   manifest.json with the checksums, and validation.json, whose
+                   `valid` says whether the recording is valid. One that a limit
+                   ended is not
 
 A scenario to start from:
   format: 2
@@ -157,7 +159,10 @@ A scenario to start from:
     all: {at: 1s, who: meters, do: register, over: 5s}
     connect: {at: 2s, who: phone-1, do: open_session}
     check: {at: 4s, who: phone-1, do: ping}
+    # Faults. Interfaces are radio, n2 (gNB to AMF), n3 (gNB to UPF), n4, xn,
+    # sbi and n6. Others are drop, duplicate, change, restart, fail, disconnect.
     slow: {at: 3s, for: 3s, who: {interface: n3, to: upf}, do: delay, by: 20ms}
+    late: {at: 1s, for: 5s, who: {interface: n2}, do: delay, by: 50ms}
   capture: {interfaces: [n1, n2, n3, n4]}
   stop: {at: 30s}
 
@@ -190,6 +195,7 @@ Usage: rusty-core batch [<option>...] <file>...
 
 Runs many scenarios side by side, each with every seed, and prints a line for
 each run. Started again with the same directory, it does only what is missing.
+Runs that ended there by themselves count, also if the limits are others now.
 
 Arguments:
   <file>...  The scenarios, in YAML
@@ -231,8 +237,12 @@ Output:
   standard error                         What is wrong, and notes
   <directory>/<file>-seed-<number>       The recording of a run, as `sim` makes
                                          it
-  <directory>/<file>-seed-<number>.json  A line of JSON about it: `succeeded`,
-                                         `valid`, `result`, `sha256` and more
+  <directory>/<file>-seed-<number>.json  A line of JSON about it: `name`,
+                                         `scenario`, `seed`, `version`,
+                                         `succeeded`, `valid`, `result`,
+                                         `sha256`, `handed_over` and `deleted`
+                                         if there was a program, and `cut_by` if
+                                         a limit ended it
 
 Example:
   rusty-core batch --seeds 1-3 --record runs/many my.yaml
@@ -260,7 +270,8 @@ Usage: rusty-core run <configuration> <keys> [<directory>]
 
 Runs a core in real time, with real sockets, for radios and phones outside,
 until it is interrupted with Ctrl+C or the signal TERM. Only the program for
-Linux can do this.
+Linux can do this. If the kernel has no SCTP, the program needs root or the
+right cap_net_raw, and says so.
 
 Arguments:
   <configuration>  The network, its addresses and who may attach, in YAML
@@ -281,9 +292,23 @@ Output:
 
 A configuration:
   format: 1
-  network: {plmn: 999-70, slices: [1]}
-  n2: {addresses: [127.0.0.5]}    # For gNBs, on SCTP port 38412
-  n3: {address: 127.0.0.5}        # For packets of phones, on UDP port 2152
+  network:
+    plmn: 999-70               # The same as in the SIMs and the gNBs
+    slices: [1, 2-0000FF]      # Type, and a differentiator if there is one
+    ciphering: nea2            # Of the signaling of phones, or nea0 for none
+  n2:
+    addresses: [127.0.0.5]     # Of this machine, for gNBs, on SCTP port 38412
+    sctp: auto                 # Or user_space or kernel
+  n3: {address: 127.0.0.5}     # For the packets of phones, on UDP port 2152
+  # Only format, plmn and slices are needed, and the link below has more keys.
+  # By default, every gNB may attach, and phones reach only a simulated host,
+  # 198.51.100.1, which answers pings.
+  # To let them reach real networks:
+  #   n6: {access: sockets, allow: [192.168.1.0/24]}
+  # To let only some gNBs attach:
+  #   gnbs: [{id: 000001/24, addresses: [127.0.0.1]}]
+  capture:                     # For a recording
+    interfaces: [n2, n3, n4]
 
 Keys:
   format: 1
@@ -358,11 +383,13 @@ Output:
                    thing that happens, as with `sim`
   standard error   Answers to commands, such as where the run is, and what is
                    wrong
-  <directory>      events.parquet with all that happened, phones.parquet, a
-                   pcapng file for each interface in `capture` of the scenario,
-                   metrics.txt, scenario.yaml, manifest.json with the checksums,
-                   and validation.json, which says whether the recording is
-                   valid
+  <directory>      events.parquet with all that happened, where each row of the
+                   kind `fault` is something that a fault struck,
+                   phones.parquet, a pcapng file for each interface in `capture`
+                   of the scenario, metrics.txt, scenario.yaml, host.json,
+                   manifest.json with the checksums, and validation.json, whose
+                   `valid` says whether the recording is valid. One that a limit
+                   ended is not
 
 Example:
   printf 'to 1.5\nsave saved.json\nend\n' | rusty-core play my.yaml
@@ -389,7 +416,8 @@ More:
 Usage: rusty-core restore [<option>...] <snapshot> [<directory>]
 
 Goes on from where a run was saved, with the commands of `play` from standard
-input. Only the same version of the program can do that.
+input. A recording has everything from the start of the run, also what was
+before it was saved. Only the same version of the program can do that.
 
 Arguments:
   <snapshot>   The file that `save` in `play` or the call `save-run` wrote
@@ -436,11 +464,13 @@ Output:
                    thing that happens, as with `sim`
   standard error   Answers to commands, such as where the run is, and what is
                    wrong
-  <directory>      events.parquet with all that happened, phones.parquet, a
-                   pcapng file for each interface in `capture` of the scenario,
-                   metrics.txt, scenario.yaml, manifest.json with the checksums,
-                   and validation.json, which says whether the recording is
-                   valid
+  <directory>      events.parquet with all that happened, where each row of the
+                   kind `fault` is something that a fault struck,
+                   phones.parquet, a pcapng file for each interface in `capture`
+                   of the scenario, metrics.txt, scenario.yaml, host.json,
+                   manifest.json with the checksums, and validation.json, whose
+                   `valid` says whether the recording is valid. One that a limit
+                   ended is not
 
 Example:
   echo end | rusty-core restore saved.json runs/restored
@@ -465,8 +495,8 @@ More:
 ```text
 Usage: rusty-core fork [<option>...] <snapshot> [<directory>]
 
-Goes on from where a run was saved, like `restore`, but as a new run whose
-recording names the saved one.
+Goes on from where a run was saved, like `restore`, but as a new run. `parent`
+in the manifest.json of its recording has the SHA-256 of the snapshot.
 
 Arguments:
   <snapshot>   The file that `save` in `play` or the call `save-run` wrote
@@ -513,11 +543,13 @@ Output:
                    thing that happens, as with `sim`
   standard error   Answers to commands, such as where the run is, and what is
                    wrong
-  <directory>      events.parquet with all that happened, phones.parquet, a
-                   pcapng file for each interface in `capture` of the scenario,
-                   metrics.txt, scenario.yaml, manifest.json with the checksums,
-                   and validation.json, which says whether the recording is
-                   valid
+  <directory>      events.parquet with all that happened, where each row of the
+                   kind `fault` is something that a fault struck,
+                   phones.parquet, a pcapng file for each interface in `capture`
+                   of the scenario, metrics.txt, scenario.yaml, host.json,
+                   manifest.json with the checksums, and validation.json, whose
+                   `valid` says whether the recording is valid. One that a limit
+                   ended is not
 
 Example:
   echo end | rusty-core fork saved.json runs/forked
@@ -558,12 +590,13 @@ Output:
                    in <file>`, and where recordings go
   standard error   What is wrong, and notes
   recordings       A directory for each recording, `recording-1` and so on, with
-                   the same files as with `sim`
+                   the same files as with `sim`, and snapshot.json if somebody
+                   changed the run
 
 A configuration:
   format: 1
   listen: 127.0.0.1:5117
-  # Make one with: openssl rand -hex 32 >token
+  # To make a token: (umask 077; openssl rand -hex 32 >token)
   token_file: token               # By default, a new token for each start
   recordings: {directory: runs}   # By default, nothing can be recorded
 
@@ -605,7 +638,8 @@ Repeat a field that takes a list.
 
 Output:
   standard output  The answer: a field on each line without the empty ones, and
-                   of a stream an event on each line, then one with `cursor`
+                   of a stream an event on each line, then one with `cursor`.
+                   With --json, one object on each line with all fields
   standard error   Why a call failed, and the prompt
 
 With a terminal, `quit` or Ctrl+D ends the prompt. From a file or another
