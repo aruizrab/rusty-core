@@ -10,8 +10,8 @@ use rusty_core_types::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Action, Flow, FunctionLimits, LimitChange, Limited, MessageFault, Name, ProfileName, Scenario,
-    Span, Start, as_nanos, is_off, limits,
+    Action, Flow, FunctionLimits, LimitChange, Limited, LinkLimits, MessageFault, Name,
+    ProfileName, Scenario, Span, Start, as_nanos, is_off, limits,
 };
 
 /// Something that happens, under its name in [`Scenario::timeline`].
@@ -345,7 +345,15 @@ impl Scenario {
         let own = self.gnbs.values().filter_map(|gnb| gnb.limits.as_ref());
         let mut limits = own.chain([&self.limits.all]);
         limits.any(Limited::limits_something)
+            || self.links_of_upfs().any(LinkLimits::limits_something)
             || (self.limits.functions.values()).any(FunctionLimits::limits_something)
+    }
+
+    /// What the links of UPFs with limits of their own can carry. What a gNB says about them is among its own limits.
+    fn links_of_upfs(&self) -> impl Iterator<Item = &LinkLimits> {
+        let upfs = self.network.upfs.values();
+        let own = upfs.filter_map(|upf| upf.limits.as_ref());
+        own.flat_map(|own| own.links.values())
     }
 
     /// How long it can take, because of short [delays](crate::LinkLimits::delay), until everything is done that follows
@@ -363,7 +371,8 @@ impl Scenario {
             What::ChangeLimits(change) => change.new_delay(),
             _ => None,
         });
-        limits::settles_within(usual.chain(new))
+        let of_upfs = self.links_of_upfs().filter_map(|link| link.delay);
+        limits::settles_within(usual.chain(of_upfs).chain(new))
     }
 
     /// How the recording calls each step, at the place of its number.

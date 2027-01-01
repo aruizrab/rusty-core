@@ -19,9 +19,9 @@ use rusty_core_codec::{
         RequestId,
         nsmf::{self, CreateSmContext, SmContextRef},
     },
-    traffic::{TunnelDatagram, amount_of},
+    traffic::{Departure, Example, TunnelDatagram, amount_of},
 };
-use rusty_core_gnb::{HandoverCause, ReleaseReason};
+use rusty_core_gnb::{Downlink, HandoverCause, ReleaseReason};
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, RunEvent, Time};
 use rusty_core_sim::{Report, pairs};
 use rusty_core_smf as smf;
@@ -35,9 +35,10 @@ use crate::{
     Event, Limit, LimitEvent, Message, Timer,
     core::{AMF, SMF},
     limits::Limits,
+    simulation::phone_node,
 };
 use cells::{Cells, LastSent, packets_in};
-use count::{Counter, Gauge, Now, Times};
+use count::{Counter, Gauge, Now, Times, rounded};
 use handovers::Handovers;
 
 /// The value of one measurement for one interval. The time of the event is the end of the interval.
@@ -114,6 +115,10 @@ pub enum Measurement {
     PacketsLostToUpf,
     /// User packets from the UPF that were lost on N3 (TS 28.552 §5.4.1.8).
     PacketsLostFromUpf,
+    /// How long user packets took from a UPF to phones, as the mean, in tenths of a millisecond (TS 28.552 §5.4.9.1.1).
+    DelayToPhones,
+    /// The same from phones to a UPF (TS 28.552 §5.4.9.2.1).
+    DelayFromPhones,
     /// The mean number of phones that are connected to a gNB (TS 28.552 §5.1.1.4.1).
     ConnectionsMean,
     /// The largest number of them (TS 28.552 §5.1.1.4.2).
@@ -192,6 +197,8 @@ impl Measurement {
             Self::OctetsOut => "GTP.OutDataOctN3UPF",
             Self::PacketsLostToUpf => "GTP.InDataPktPacketLossN3UPF",
             Self::PacketsLostFromUpf => "GTP.OutDataPktPacketLossN3UPF",
+            Self::DelayToPhones => "GTP.DelayDlPsaUpfUeMean",
+            Self::DelayFromPhones => "GTP.DelayUlPsaUpfUeMean",
             Self::ConnectionsMean => "RRC.ConnMean",
             Self::ConnectionsMax => "RRC.ConnMax",
             Self::ConnectionsRejected => "RRC.ConnEstabFailCause.NetworkReject",
@@ -256,6 +263,8 @@ impl Measurement {
             | Self::SessionsMax
             | Self::SessionTimeMean
             | Self::SessionTimeMax
+            | Self::DelayToPhones
+            | Self::DelayFromPhones
             | Self::ConnectionsMean
             | Self::ConnectionsMax
             | Self::ExecutionTimeMean
@@ -445,8 +454,25 @@ impl Measurements {
             (EventKind::Input(Input::Message { message, .. }), node)
                 if let Some(upf) = self.upfs.get_mut(&node) =>
             {
-                if let Message::N3(datagram) = message.without_keys() {
-                    upf.received.add(&datagram, now);
+                if let Message::N3(datagram) = message.with_keys() {
+                    upf.received.add(datagram, now);
+                    if let Some(departure) = &datagram.departure {
+                        let phone = (departure.from, departure.session);
+                        let slice = phone.1.and_then(|session| self.smf.slice(phone.0, session));
+                        upf.received
+                            .arrived(departure, datagram.stands_for, slice, now);
+                    }
+                }
+            }
+            (EventKind::Input(Input::Message { message, .. }), phone) => {
+                if let Message::Downlink(Downlink::Data {
+                    session, packet, ..
+                }) = message.with_keys()
+                    && let Some(departure) = &packet.departure
+                    && let Some(upf) = self.upfs.get_mut(&departure.from)
+                {
+                    let slice = self.smf.slice(phone, *session);
+                    upf.sent.arrived(departure, packet.stands_for, slice, now);
                 }
             }
             (EventKind::Fault { effect, .. }, node) => self.struck(node, effect, now),
@@ -609,9 +635,10 @@ struct Sessions {
     /// The names of the contexts in `opening`.
     #[serde(with = "pairs")]
     contexts: BTreeMap<(Supi, PduSessionId), SmContextRef>,
-    /// Those that are open, and their slice.
+    /// The slice of each session that the SMF ever agreed to, and whether it is open. Phones send before the SMF hears
+    /// that it is, and the UPF goes on for a moment after the SMF closed it or restarted.
     #[serde(with = "pairs")]
-    open: BTreeMap<(Supi, PduSessionId), Snssai>,
+    known: BTreeMap<(NodeId, PduSessionId), (Snssai, bool)>,
 }
 
 /// What the SMF does for one slice.
@@ -635,6 +662,11 @@ struct Session {
 }
 
 impl Sessions {
+    /// The slice of a session, also if it is not open yet or not any more.
+    fn slice(&self, phone: NodeId, session: PduSessionId) -> Option<Snssai> {
+        self.known.get(&(phone, session)).map(|(slice, _)| *slice)
+    }
+
     /// The AMF sent a request.
     fn asked(&mut self, id: RequestId, request: &CreateSmContext, now: Now) {
         let session = Session {
@@ -672,6 +704,11 @@ impl Sessions {
             Ok(context) => {
                 let slice = self.slices.entry(session.slice).or_default();
                 slice.creations.add(1, now);
+                let key = (phone_node(session.key.0), session.key.1);
+                let known = self.known.entry(key).or_insert((session.slice, false));
+                if !known.1 {
+                    known.0 = session.slice;
+                }
                 self.opening.insert(context, session);
                 if let Some(old) = self.contexts.insert(session.key, context) {
                     self.opening.remove(&old);
@@ -692,7 +729,9 @@ impl Sessions {
                 if let Some(ready) = session.ready {
                     slice.times.add(ready.saturating_sub(session.asked), now);
                 }
-                if self.open.insert(key, session.slice).is_none() {
+                let key = (phone_node(key.0), key.1);
+                let before = self.known.insert(key, (session.slice, true));
+                if before.is_none_or(|(_, was_open)| !was_open) {
                     slice.open.set(slice.open.value() + 1, now);
                 }
             }
@@ -702,8 +741,11 @@ impl Sessions {
             smf::Event::DataSessionReleased { supi, session } => {
                 let key = (*supi, *session);
                 self.forget(key);
-                if let Some(slice) = self.open.remove(&key) {
-                    let open = &mut self.slices.entry(slice).or_default().open;
+                let known = self.known.get_mut(&(phone_node(key.0), key.1));
+                if let Some((slice, is_open)) = known
+                    && core::mem::take(is_open)
+                {
+                    let open = &mut self.slices.entry(*slice).or_default().open;
                     open.set(open.value().saturating_sub(1), now);
                 }
             }
@@ -723,7 +765,9 @@ impl Sessions {
         self.asked.clear();
         self.opening.clear();
         self.contexts.clear();
-        self.open.clear();
+        for (_, is_open) in self.known.values_mut() {
+            *is_open = false;
+        }
     }
 
     fn close(&mut self, start: u64, end: u64, add: Add<'_>) {
@@ -746,6 +790,8 @@ impl Sessions {
     }
 }
 
+const TENTH_OF_MILLISECOND: u128 = 100_000;
+
 /// What the UPF receives from and sends to gNBs.
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Traffic {
@@ -759,6 +805,17 @@ struct Volume {
     octets: Counter,
     /// How many packets were lost on the way. Those that the UPF sent are in `packets` too.
     lost: Counter,
+    /// How long they took between the UPF and phones, by slice.
+    #[serde(with = "pairs")]
+    delays: BTreeMap<Snssai, Delays>,
+}
+
+/// How long packets took all together, in nanoseconds, and how many there were.
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct Delays {
+    sum: u128,
+    packets: u64,
+    last: Option<EventId>,
 }
 
 impl Volume {
@@ -780,18 +837,35 @@ impl Volume {
         self.packets.add(amount.packets, now);
         self.octets.add(amount.octets.saturating_add(headers), now);
     }
+
+    /// Something came to its end that began its way like this. A session that nobody knows any more has no slice.
+    fn arrived(
+        &mut self,
+        departure: &Departure,
+        stands_for: Option<Example>,
+        slice: Option<Snssai>,
+        now: Now,
+    ) {
+        let Some(slice) = slice else { return };
+        let (packets, mean) = departure.on_the_way(Time::from_nanos(now.time), stands_for);
+        let delays = self.delays.entry(slice).or_default();
+        delays.sum += mean.as_nanos() * u128::from(packets);
+        delays.packets = delays.packets.saturating_add(packets);
+        delays.last = Some(now.event);
+    }
 }
 
 impl Traffic {
     fn close(&mut self, add: Add<'_>) {
         let Self { received, sent } = self;
-        for (volume, [packets, octets, lost]) in [
+        for (volume, [packets, octets, lost, delay]) in [
             (
                 received,
                 [
                     Measurement::PacketsIn,
                     Measurement::OctetsIn,
                     Measurement::PacketsLostToUpf,
+                    Measurement::DelayFromPhones,
                 ],
             ),
             (
@@ -800,12 +874,20 @@ impl Traffic {
                     Measurement::PacketsOut,
                     Measurement::OctetsOut,
                     Measurement::PacketsLostFromUpf,
+                    Measurement::DelayToPhones,
                 ],
             ),
         ] {
             add(packets, Part::Whole, volume.packets.close());
             add(octets, Part::Whole, volume.octets.close());
             add(lost, Part::Whole, volume.lost.close());
+            for (slice, delays) in mem::take(&mut volume.delays) {
+                if delays.packets > 0 {
+                    let by = u128::from(delays.packets) * TENTH_OF_MILLISECOND;
+                    let value = (rounded(delays.sum, by), delays.last);
+                    add(delay, Part::Slice(slice), value);
+                }
+            }
         }
     }
 }

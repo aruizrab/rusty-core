@@ -9,6 +9,7 @@ use rusty_core_node::{EventKind, Input, NodeId, Observer, RunEvent, Time};
 use rusty_core_radio::Position;
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AMF, AnyNode, Event, INTERNET, Message, Simulation, Timer, UPF};
+use rusty_core_smf as smf;
 use rusty_core_types::{
     PduSessionId,
     collections::{BTreeMap, BTreeSet},
@@ -322,12 +323,17 @@ struct Handovers {
     /// Packets and end markers that went from one gNB to another.
     forwarded: u32,
     answers: u32,
+    /// How often the SMF changed a data session.
+    changed: u32,
 }
 
 impl Observer<AnyNode> for Handovers {
     fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
         let success = Cause::RadioNetwork(CauseRadioNetwork::SuccessfulHandover);
         match event.kind {
+            EventKind::Reported(Event::Smf(smf::Event::DataSessionChanged { .. })) => {
+                self.changed += 1;
+            }
             EventKind::Reported(Event::Gnb(report)) => match report {
                 gnb::Event::HandoverRequested { path, .. } => {
                     self.paths[usize::from(*path == gnb::HandoverPath::Xn)] += 1;
@@ -1184,6 +1190,80 @@ stop: {{at: 100s}}
     assert_eq!((home.len(), both.len()), (4, 7));
     assert_eq!(BTreeSet::from_iter(&both).len(), 7);
     assert!(both.iter().step_by(2).eq(&home));
+}
+
+/// A change reaches the phone when it is about to go to `east`, which can have a limit.
+fn change_at_handover(delay: u32, at: u32, change: &str, limits: &str) -> String {
+    format!(
+        "
+format: 2
+seed: 1
+network: {{plmn: 999-70, slices: [\"1\"], pcf: {{}}}}
+limits:
+  links: {{n2: {{delay: {delay}ms}}, n4: {{delay: {delay}ms}}, sbi: {{delay: {delay}ms}}}}
+radio: {{environment: urban_macro}}
+gnbs:
+  west: {{id: 000001/24, tracking_area: \"000001\", position: {{x: 0, y: 0}}, xn: []}}
+  east: {{id: 000002/24, tracking_area: \"000001\", position: {{x: 500, y: 0}}, xn: []{limits}}}
+contracts:
+  month: {{data: {{included: 1GB, then: {{slow_down: {{session_rate: {{downlink: 1Mbps}}}}}}}}}}
+phones:
+  other: {{supi: imsi-999700000000002, gnbs: [east], position: {{x: 490, y: 10}}}}
+  bus:
+    supi: imsi-999700000000001
+    contract: month
+    gnbs: [west, east]
+    position: {{x: 50, y: 20}}
+    traffic: {{game: {{every: 1s, downlink: {{size: 100B}}}}}}
+timeline:
+  join: {{at: 1s, who: [bus, other], do: register}}
+  open: {{at: 3s, who: bus, do: open_session}}
+  drive: {{at: 5s, who: bus, do: move, to: {{x: 450, y: 20}}, speed: 90km/h}}
+  change: {{at: {at}ms, {change}}}
+capture: {{interfaces: []}}
+stop: {{at: 25s}}
+"
+    )
+}
+
+/// Issue #1217. The gNB gave the handover up for the change, and the SMF the change for the handover,
+/// so that with some delays both started over for ever.
+#[test]
+fn a_change_of_the_policy_and_a_handover_both_end() {
+    let changes = [
+        "who: pcf, do: change_policy, slice: \"1\", session_rate: {downlink: 5Mbps}",
+        "who: pcf, do: change_policy, slice: \"1\", five_qi: 8",
+        "who: pcf, do: change_policy, slice: \"1\", flows: {game: {streams: [game], five_qi: 80}}",
+        "who: bus, do: use_up_data",
+    ];
+    for delay in [5, 50, 100] {
+        for at in (14_600..15_300).step_by(20) {
+            let change = changes[at as usize / 20 % changes.len()];
+            let yaml = change_at_handover(delay, at, change, "");
+            let (simulation, log) = run_moves(&yaml);
+            let phones = ["bus", "east"].map(|name| node(&simulation, name));
+            assert_eq!(log.done, [(phones[0], phones[1])], "{yaml}");
+            assert_eq!((log.paths, log.changed), ([1, 0], 1), "{yaml}");
+        }
+    }
+}
+
+/// The same if the other gNB refuses the phone each time. Then a change is no reason to ask it sooner.
+#[test]
+fn a_change_of_the_policy_ends_at_a_phone_that_cannot_move() {
+    let change = "who: pcf, do: change_policy, slice: \"1\", session_rate: {downlink: 5Mbps}";
+    for delay in [25, 50, 100] {
+        for at in (14_600..15_300).step_by(50) {
+            let full = ", limits: {cell: {phones: 1}}";
+            let yaml = change_at_handover(delay, at, change, full);
+            let mut simulation = Simulation::new(&Scenario::parse(&yaml).unwrap()).unwrap();
+            let mut log = Handovers::default();
+            let end = Time::ZERO.after(Duration::from_secs(25));
+            simulation.sim.run_until(end, &mut log);
+            assert_eq!((&log.done[..], log.changed), (&[][..], 1), "{yaml}");
+            assert!((3..6).contains(&log.paths[0]), "{:?} {yaml}", log.paths);
+        }
+    }
 }
 
 /// `at_gnb` finds phones that `validate` would refuse by their names.

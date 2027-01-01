@@ -598,6 +598,9 @@ pub enum Event {
     },
     /// The gNB begins to turn phones away, because it has as many as it takes.
     Full,
+    /// The gNB has no room for a phone that wants to come, whether from another gNB or not. What it answers comes
+    /// after this.
+    Refused,
     /// It takes phones again.
     Free,
     /// There is no room for the guaranteed rate of a flow, also not in place of less important ones. The

@@ -271,9 +271,9 @@ fn place_of<'a>(
         EventKind::Reported(Event::Limit(limit)) => {
             Some(Place::Between(limit.limit(), event.node, limit.peer()))
         }
-        EventKind::Reported(Event::Gnb(gnb::Event::Full | gnb::Event::Free)) => {
-            Some(Place::Phones(event.node))
-        }
+        EventKind::Reported(Event::Gnb(
+            gnb::Event::Full | gnb::Event::Refused | gnb::Event::Free,
+        )) => Some(Place::Phones(event.node)),
         EventKind::Reported(report) => {
             AboveRate::new(report, places, flows).and_then(|dropped| dropped.place())
         }
@@ -538,7 +538,7 @@ impl Rows {
             })) => {
                 let packets = amount.packets;
                 let lost = Example {
-                    before: *before,
+                    before: u32::try_from(*before).unwrap_or(u32::MAX),
                     ..Example::from(*amount)
                 };
                 let lost = (rest.is_some() || *before > 0 || packets > 1).then_some(lost);
@@ -719,8 +719,8 @@ fn overlap(one: Option<Example>, other: Option<Example>) -> bool {
     let (Some(one), Some(other)) = (one, other) else {
         return true;
     };
-    let end = |part: Example| part.before.saturating_add(part.amount.packets);
-    one.before < end(other) && other.before < end(one)
+    let end = |part: Example| u64::from(part.before).saturating_add(part.amount.packets);
+    u64::from(one.before) < end(other) && u64::from(other.before) < end(one)
 }
 
 /// The packets that a message stands for.
@@ -871,6 +871,7 @@ impl<'a> Row<'a> {
                         self.peer = limit.peer().map(|peer| node_name(names, peer));
                         "limit"
                     }
+                    Event::Gnb(gnb::Event::Refused) => "limit",
                     Event::Gnb(gnb::Event::Full | gnb::Event::Free) => {
                         // As for other limits, not only the last phone is behind it.
                         self.cause = None;
@@ -1063,7 +1064,9 @@ impl Sent {
                     pfcp::Message::decode(octets).map(|received| received.message.body.name());
                 on_wire("n4", name.ok(), mem::take(octets))
             }
-            Message::N6(IpPacket { octets, stands_for }) => {
+            Message::N6(IpPacket {
+                octets, stands_for, ..
+            }) => {
                 let mut content = on_wire("n6", None, mem::take(octets));
                 content.data = present([("stands_for", json!(stands_for))])?;
                 content
@@ -1087,7 +1090,10 @@ impl Sent {
                 Downlink::Data {
                     session,
                     flow: _,
-                    packet: IpPacket { octets, stands_for },
+                    packet:
+                        IpPacket {
+                            octets, stands_for, ..
+                        },
                 } => {
                     let mut content = on_wire("radio", Some("Data"), mem::take(octets));
                     content.data = present([
@@ -1155,7 +1161,9 @@ fn uplink_content(uplink: &mut Uplink) -> io::Result<Content> {
         Uplink::Data {
             session,
             flow,
-            packet: IpPacket { octets, stands_for },
+            packet: IpPacket {
+                octets, stands_for, ..
+            },
         } => {
             let mut content = on_wire("radio", Some("Data"), mem::take(octets));
             content.data = present([
@@ -1243,6 +1251,7 @@ fn in_tunnel(interface: &'static str, datagram: &mut TunnelDatagram) -> io::Resu
         octets,
         marking,
         stands_for,
+        ..
     } = datagram;
     let name = gtpu::Packet::decode(octets).map(|packet| packet.message.name());
     let mut content = on_wire(interface, name.ok(), mem::take(octets));
@@ -1285,7 +1294,7 @@ fn report_content(report: &Event, steps: &Value) -> io::Result<Content> {
         Event::Smf(event) => tagged(event),
         Event::Upf(event) => tagged(event),
         Event::DataNetwork(event) => tagged(event),
-        Event::Gnb(event @ (gnb::Event::Full | gnb::Event::Free)) => {
+        Event::Gnb(event @ (gnb::Event::Full | gnb::Event::Refused | gnb::Event::Free)) => {
             let mut content = tagged(event)?;
             content.data = present([("limit", json!("Phones")), ("steps", steps.clone())])?;
             Ok(content)
@@ -1608,6 +1617,7 @@ gnbs:";
             packet: IpPacket {
                 octets: vec![0x45],
                 stands_for: None,
+                departure: None,
             },
         });
         let lost = FaultEffect::LostUnderWay {
@@ -1700,6 +1710,7 @@ gnbs:";
             octets: vec![0xFF],
             marking: Some(Dscp(46)),
             stands_for: Some(amount.into()),
+            departure: None,
         }));
         assert_eq!(
             row["data"],
@@ -1712,6 +1723,7 @@ gnbs:";
         let packet = || IpPacket {
             octets: vec![0x45],
             stands_for: None,
+            departure: None,
         };
         let session = PduSessionId::new(1).unwrap();
         for (message, data) in [

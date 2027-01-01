@@ -48,6 +48,7 @@ fn ip(octets: &[u8]) -> IpPacket {
     IpPacket {
         octets: octets.into(),
         stands_for: None,
+        departure: None,
     }
 }
 
@@ -108,6 +109,7 @@ fn a_packet_of_a_phone_goes_into_the_tunnel_of_its_session() {
     let packet = IpPacket {
         octets: b"packet".to_vec(),
         stands_for: MANY,
+        departure: None,
     };
 
     let did = bench.phone(PHONE, from_phone(1, 1, packet.clone()));
@@ -132,6 +134,7 @@ fn a_packet_in_a_tunnel_goes_to_its_phone() {
         octets: for_phone(TO_GNB, 1, b"packet").encode().unwrap(),
         marking: None,
         stands_for: MANY,
+        departure: None,
     };
     let expected = Downlink::Data {
         session: session(1),
@@ -139,6 +142,7 @@ fn a_packet_in_a_tunnel_goes_to_its_phone() {
         packet: IpPacket {
             octets: b"packet".to_vec(),
             stands_for: datagram.stands_for,
+            departure: None,
         },
     };
     let did = bench.send(UPF, Message::N3(datagram));
