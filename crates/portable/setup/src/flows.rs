@@ -6,6 +6,7 @@
 use rusty_core_codec::{
     load::packets_of,
     sbi::{npcf::FlowRule, nudm::DefaultQos},
+    session::{Arp, ArpPriority},
 };
 use rusty_core_pcf::{FlowsOfKind, FlowsOfPhones, FlowsOfSessions};
 use rusty_core_scenario::{Flow, Name, Scenario, What};
@@ -26,6 +27,8 @@ pub(crate) struct PhoneKinds(Vec<PhoneKind>);
 struct PhoneKind {
     /// The flows of their contract.
     contract: BTreeMap<Name, Flow>,
+    /// Who gets in first, for flows that don't say it.
+    admission_priority: Option<ArpPriority>,
     /// Their streams, in the order of their names, and the data session of each.
     streams: Vec<(Name, PduSessionId)>,
 }
@@ -56,6 +59,8 @@ impl PhoneKinds {
                     let contract = contract.and_then(|name| scenario.contracts.get(name));
                     let kind = PhoneKind {
                         contract: contract.map_or_default(|contract| contract.flows.clone()),
+                        admission_priority: contract
+                            .and_then(|contract| contract.admission_priority),
                         streams: streams
                             .map(|(name, it)| (name.clone(), it.session))
                             .gather(),
@@ -113,9 +118,19 @@ impl PhoneKind {
                 packets: Vec::new(),
                 qos: DefaultQos {
                     five_qi: flow.five_qi,
-                    arp: USUAL_ARP,
+                    // An operator chooses who may do what (TS 23.501 §5.7.2.2). Here, all may take the
+                    // place of less important ones, and all can lose theirs.
+                    arp: Arp {
+                        priority: (flow.admission_priority)
+                            .or(self.admission_priority)
+                            .unwrap_or(USUAL_ARP.priority),
+                        may_preempt: true,
+                        preemptable: true,
+                    },
+                    priority: flow.serving_priority,
                 },
                 rates: flow.rates,
+                notifies: flow.rates.is_some(),
             });
             rule.packets.push(packets_of(number));
         }

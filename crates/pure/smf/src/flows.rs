@@ -40,7 +40,12 @@ pub(crate) struct Flows(Option<Box<SmallMap<Qfi, FlowRule>>>);
 pub(crate) struct Numbers(u64);
 
 impl Numbers {
-    const fn has(self, flow: Qfi) -> bool {
+    /// Those of a list.
+    pub(crate) fn of(flows: impl IntoIterator<Item = Qfi>) -> Self {
+        Self(flows.into_iter().fold(0, |all, flow| all | 1 << flow.get()))
+    }
+
+    pub(crate) const fn has(self, flow: Qfi) -> bool {
         self.0 >> flow.get() & 1 == 1
     }
 
@@ -50,9 +55,23 @@ impl Numbers {
     }
 
     /// These without those.
+    pub(crate) const fn except(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+
+    /// Those that are in both.
+    pub(crate) const fn common(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+
+    /// One by one.
+    pub(crate) fn iter(self) -> impl Iterator<Item = Qfi> {
+        all().filter(move |flow| self.has(*flow))
+    }
+
+    /// These without those, one by one.
     fn without(self, other: Self) -> impl Iterator<Item = Qfi> {
-        let left = Self(self.0 & !other.0);
-        all().filter(move |flow| left.has(*flow))
+        self.except(other).iter()
     }
 }
 
@@ -109,16 +128,39 @@ impl Flows {
         flows.map(|(flow, rule)| (*flow, rule))
     }
 
+    /// The same, but some keep the quality and the rates that they have in `before`.
+    pub(crate) fn keeping(&self, flows: Numbers, before: &Self) -> Self {
+        let rules = self.iter().map(|(flow, rule)| {
+            let earlier = before.get(flow).filter(|_| flows.has(flow));
+            let rule = earlier.map_or_else(
+                || rule.clone(),
+                |earlier| FlowRule {
+                    qos: earlier.qos,
+                    rates: earlier.rates,
+                    notifies: earlier.notifies,
+                    ..rule.clone()
+                },
+            );
+            (flow, rule)
+        });
+        Self::from(rules.collect())
+    }
+
+    /// The same without some.
+    pub(crate) fn except(&self, flows: Numbers) -> Self {
+        let left = self.iter().filter(|(flow, _)| !flows.has(*flow));
+        Self::from(left.map(|(flow, rule)| (flow, rule.clone())).collect())
+    }
+
     pub(crate) const fn is_empty(&self) -> bool {
         self.0.is_none()
     }
-
-    fn get(&self, flow: Qfi) -> Option<&FlowRule> {
+    pub(crate) fn get(&self, flow: Qfi) -> Option<&FlowRule> {
         self.0.as_ref()?.get(&flow)
     }
 
     pub(crate) fn numbers(&self) -> Numbers {
-        Numbers(self.iter().fold(0, |all, (flow, _)| all | 1 << flow.get()))
+        Numbers::of(self.iter().map(|(flow, _)| flow))
     }
 
     /// What the SMF reports.
@@ -127,6 +169,7 @@ impl Flows {
             name: rule.id.clone(),
             flow,
             five_qi: rule.qos.five_qi,
+            priority: rule.qos.priority,
             rates: rule.rates,
         });
         flows.collect()
@@ -137,7 +180,9 @@ impl Flows {
         self.iter().map(|(flow, rule)| QosFlow {
             id: flow,
             five_qi: rule.qos.five_qi,
+            priority: rule.qos.priority,
             rates: rule.rates,
+            notifies: rule.notifies,
             arp: rule.qos.arp,
         })
     }

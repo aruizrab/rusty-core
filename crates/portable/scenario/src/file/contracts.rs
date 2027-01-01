@@ -5,11 +5,13 @@ use rusty_core_types::Gather as _;
 use rusty_core_types::collections::{BTreeMap, BTreeSet};
 use schemars::JsonSchema;
 use serde::Deserialize;
+use serde_saphyr::Location;
 
 use super::data::DataFile;
 use super::flows::{FlowFile, FlowFiles, into_flows};
 use super::profiles::{MixFile, PortionFile};
 use super::timeline::RatesFile;
+use super::values::{AdmissionPriority, FiveQiNumber, ServingPriority};
 use super::{File, GroupFile, Problems, present, without_default};
 use crate::{Contract, ContractMix, Contracts, Name, Rates, spanned::Spanned};
 
@@ -31,6 +33,21 @@ pub(super) struct ContractFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "RatesFile", transform = without_default)]
     phone_rate: Option<Spanned<RatesFile>>,
+    /// The number that says how the ordinary flow of each data session is treated (5QI, TS 23.501 table
+    /// 5.7.4-1). If absent, 9, for traffic without special needs.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "FiveQiNumber", transform = without_default)]
+    five_qi: Option<Spanned<FiveQiNumber>>,
+    /// When it is the turn of this flow in a full cell. The lowest number goes first. If absent, what the
+    /// 5QI says, which is 90 for 9.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "ServingPriority", transform = without_default)]
+    serving_priority: Option<Spanned<ServingPriority>>,
+    /// Whose flows with a guaranteed rate get in first when a cell has no room for all of them. The lowest
+    /// number gets in first, also in the place of others. If absent, 8. A flow can have its own.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "AdmissionPriority", transform = without_default)]
+    admission_priority: Option<Spanned<AdmissionPriority>>,
     /// How much data it includes, and what comes then. If absent, nothing is counted.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "DataFile", transform = without_default)]
@@ -55,6 +72,9 @@ impl ContractFile {
         Contract {
             session_rate: rates(self.session_rate),
             phone_rate: rates(self.phone_rate),
+            five_qi: self.five_qi.map(|number| number.value.0),
+            serving_priority: self.serving_priority.map(|it| it.value.0),
+            admission_priority: self.admission_priority.map(|it| it.value.0),
             data: self.data.map(|data| data.value.into_data()),
             flows: self.flows.map_or_default(|flows| into_flows(flows.value)),
         }
@@ -120,7 +140,7 @@ impl File {
                 session_rate,
                 phone_rate,
                 data,
-                flows: _,
+                ..
             } = &contract.value;
             self.check_who_counts(&contract.value, problems);
             if let Some(data) = data {
@@ -257,6 +277,39 @@ impl File {
                 hints.add(rates.referenced, message);
             }
         }
+    }
+
+    /// The first place that says who goes first in a full cell.
+    pub(super) fn serving_priority(&self) -> Option<Location> {
+        let contracts = self.contracts.values();
+        let contracts = contracts.flat_map(|contract| {
+            let ContractFile {
+                serving_priority,
+                data,
+                ..
+            } = &contract.value;
+            let after_data = data.as_ref().and_then(|data| data.value.serving_priority());
+            [serving_priority.as_ref(), after_data]
+                .into_iter()
+                .flatten()
+        });
+        let flows = self.flows().flat_map(|flows| flows.value.values());
+        let flows = flows.filter_map(|flow| flow.value.serving_priority.as_ref());
+        let steps = self.timeline.values();
+        let steps = steps.filter_map(|step| step.serving_priority());
+        let mut all = contracts.chain(flows).chain(steps);
+        all.next().map(|priority| priority.referenced)
+    }
+
+    /// The first place that says who gets in first when a cell is full, and whether there is anything that a cell
+    /// can refuse.
+    pub(super) fn admission_priority(&self) -> Option<(Location, bool)> {
+        let contracts = self.contracts.values();
+        let contracts = contracts.filter_map(|contract| contract.value.admission_priority.as_ref());
+        let flows = || self.flows().flat_map(|flows| flows.value.values());
+        let of_flows = flows().filter_map(|flow| flow.value.admission_priority.as_ref());
+        let place = contracts.chain(of_flows).next()?.referenced;
+        Some((place, flows().any(|flow| flow.value.is_guaranteed())))
     }
 
     /// The contracts that somebody can have.
