@@ -16,9 +16,11 @@ until one of them is full. The [skill for AI agents](docs/ai-agents.md) teaches 
 **If you used 0.7.0:**
 
 - **Scenario files** stay in `format: 2`. Steps that [wait](docs/scenarios.md#waiting-for-something-to-happen) until the number of
-  phones in a cell is full or has room again, or until packets are dropped because of a rate or the data of a contract, need `kind: limit` instead of `kind: reported`. `rusty-core validate`
-  says so, but it cannot at a UPF, which drops packets for other reasons too: there, such a step does not begin any more for these. It also refuses a `queue` in a step that lets nothing
-  wait, such as `at_once: none, queue: 5`, unless another step sets it again.
+  phones in a cell is full or has room again, or until packets are dropped because of a rate or the data of a contract, need `kind: limit`
+  instead of `kind: reported`. `rusty-core validate` says so for `name: Full` and `name: Free`, and for `name: Dropped` if `node` is a gNB or
+  phones. It accepts `Dropped` at a UPF or without a `node`, and steps without a `name`, but these no longer count what a limit
+  did, so they can begin later or never.
+- **A `queue`** in a step that lets nothing wait, such as `at_once: none, queue: 5`, is refused now, unless another step sets it again.
 - **Exit codes:** a run without faults whose only limits are [short delays](docs/scenarios.md#runs-with-short-delays), of up to 100 ms, is checked at its
   end now like one without. If something is wrong then, `sim` gives 3 and the dataset is not valid. Before, `sim` gave 0 and only said what would be wrong.
 - **Events:** the columns stay the same. If things can wait at a [limit](docs/scenarios.md#limits-of-the-network), a run has more rows of the kind
