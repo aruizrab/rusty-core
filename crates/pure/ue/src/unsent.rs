@@ -84,7 +84,7 @@ impl Phone {
 
     /// Sends what can be sent by now, and gives up what cannot be any more.
     pub(crate) fn send_waiting(&mut self, ctx: &mut Ctx<'_>) {
-        if self.unsent.is_empty() && self.patience.is_none() {
+        if self.unsent.is_empty() {
             return;
         }
         for unsent in core::mem::take(&mut self.unsent) {

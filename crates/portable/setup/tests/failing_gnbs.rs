@@ -212,6 +212,7 @@ timeline:
   join: {{at: 1500ms, who: one, do: register}}
   gone: {{at: 10s, for: {off}, who: [gnb-1, gnb-2], do: fail}}
   ping: {{at: 20s, who: one, do: ping}}
+  late: {{at: 39800ms, who: one, do: ping, every: 30ms, times: 5}}
 "#
         );
         let mut simulation = ready(&yaml);
@@ -221,7 +222,12 @@ timeline:
         let (totals, failed) = simulation.outcome();
         assert_eq!(failed, [""; 0]);
         let is_long = off == "30s";
-        assert_eq!(totals.to_string().contains(", 1 pings not sent"), is_long);
+        let totals = totals.to_string();
+        assert_eq!(totals.contains(", 1 pings not sent"), is_long);
+        // The late ones are among the newest, however much waits.
+        let answered = if is_long { 5 } else { 6 };
+        let answered = format!(", {answered} pings answered");
+        assert!(totals.contains(&answered), "{totals}");
         bursts
     };
     let bursts = run("1s", "30s");
@@ -242,14 +248,41 @@ timeline:
     // Nothing gets lost if a gNB is soon back.
     assert_eq!(run("1s", "2s").dropped, [0; 0]);
 
-    // Only 32 can wait. The newest ones do.
+    // Only 32 can wait, with the five pings. The newest ones do.
     let bursts = run("10ms", "30s");
     let first = bursts.sent.iter().find(|at| **at >= 40_000).unwrap();
     let last = bursts.dropped.last().unwrap();
     let at_once = bursts.sent.iter().filter(|at| *at == first).count();
-    assert!((32..=33).contains(&at_once), "{at_once}");
+    assert!((27..=28).contains(&at_once), "{at_once}");
     // One is dropped whenever a new one comes, until a gNB is back.
     assert!((39_900..=40_000).contains(last), "{last}");
+}
+
+/// Once a gNB is back, what waited goes out, however long the core needs for the connection.
+#[test]
+fn a_phone_is_patient_again_once_it_hears_a_gnb() {
+    let yaml = r#"
+format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1"]}
+limits: {links: {n2: {delay: 600ms}}}
+gnbs:
+  gnb-1: {id: 000001/24, tracking_area: "000001"}
+phones: {}
+groups:
+  one: {count: 1, first_supi: imsi-999700000000001, gnbs: [gnb-1], open_session_after: 5s}
+capture: {interfaces: []}
+stop: {at: 60s}
+timeline:
+  join: {at: 12s, who: one, do: register}
+  gone: {at: 30s, for: 2s, who: gnb-1, do: fail}
+  ping: {at: 31800ms, who: one, do: ping}
+"#;
+    let mut simulation = Simulation::new(&Scenario::parse(yaml).unwrap()).unwrap();
+    let end = Time::ZERO.after(Duration::from_secs(60));
+    simulation.sim.run_until(end, &mut ());
+    let totals = simulation.outcome().0.to_string();
+    assert!(totals.contains("1 pings answered"), "{totals}");
 }
 
 const FAIL: &str = "gone: {at: 10s, for: 30s, who: gnb-1, do: fail}";
