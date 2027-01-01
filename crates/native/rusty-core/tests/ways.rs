@@ -153,6 +153,10 @@ const OTHERS: &[(&str, &str)] = &[
         "it only prints events",
     ),
     (
+        "crates/native/rusty-core/src/help/mod.rs",
+        "it only says what the commands do",
+    ),
+    (
         "crates/native/rusty-core/src/limits.rs",
         "it only says what a run may use",
     ),

@@ -14,7 +14,7 @@ use rusty_core_dataset::VERSION;
 use rusty_core_scenario::Scenario;
 use serde::{Deserialize, Serialize};
 
-use crate::failure::Failure;
+use crate::failure::{Failure, cannot_record};
 use crate::files::{is_one_file, sync, sync_directory};
 use crate::limits::RunLimits;
 use crate::record::Completed;
@@ -100,10 +100,7 @@ impl Record {
 
 impl Store {
     pub(super) fn open(directory: &Path) -> Result<Self, Failure> {
-        let cannot = |error: io::Error| {
-            let message = format!("cannot record in {}: {error}", directory.display());
-            Failure::of(error.kind(), message)
-        };
+        let cannot = |error: io::Error| Failure::of(error.kind(), cannot_record(directory, &error));
         fs::create_dir_all(directory).map_err(cannot)?;
         let store = Self {
             directory: directory.to_owned(),

@@ -277,14 +277,15 @@ that support JSON Schema use it for completion when the file starts with:
 | `groups` | [Groups](#groups) of phones that belong together. Can be absent |
 | `timeline` | What happens and when, as [steps](#steps) with names: what phones do, what goes [wrong](#faults) on purpose, and what the operator of the network changes |
 | `capture` | Interfaces to record, whether to export the test keys, whether to add a [decrypted copy](datasets.md#encrypted-messages) of N1, how often to [measure](datasets.md#measurements), and in which [formats](datasets.md#events) to write the events |
+| `starts_at` | The time of day at which the run starts, such as `"06:00"`, for [habits](#habits). Can be absent if no time of day is used |
 | `stop` | When the run ends |
 
 Quote identifiers that consist only of digits, such as `"1"` or `"000001"`.
 `validate` also reads them without quotes, but an editor takes them for numbers
 and marks them as wrong.
 
-Every section but `radio`, `limits`, `gnb_groups`, `contracts`, `profiles` and `groups` is required, and unknown keys are
-errors, so a file never relies on something that this version ignores.
+Every section but `radio`, `limits`, `gnb_groups`, `contracts`, `profiles`, `groups` and `starts_at` is required, and
+unknown keys are errors, so a file never relies on something that this version ignores.
 
 Everything needs a name of its own, because steps and the output only have that to tell things apart. So a gNB, a
 phone, a group of either, a UPF and a server cannot share a name. Nor can one be called `amf`, `ausf`, `udm`, `smf`, `internet` or
@@ -810,8 +811,9 @@ timeline:
 
 | Key | Says | If absent |
 |---|---|---|
-| `traffic` | What the phones send and get from then on, written as for a [group](#traffic), or `none` | Required |
-| `server` | The [server](#upfs-and-servers) that they exchange it with | `internet` |
+| `traffic` | What the phones send and get from then on, written as for a [group](#traffic), or `none` | `behavior` is required |
+| `behavior` | The name of one of their [behaviors](#habits), in place of `traffic` | `traffic` is required |
+| `server` | The [server](#upfs-and-servers) that they exchange this `traffic` with | `internet` |
 | `for` | After how long each phone goes on with what it had before, counted from its own turn | Until another step says so |
 
 - **It replaces all of the traffic**, not single streams. To keep one, write it again. It then draws other random numbers.
@@ -822,6 +824,8 @@ timeline:
 - **It belongs to the phone**, not to its registration. So it can come before the phone registers, and stays if the phone
   leaves, vanishes or loses its session. Like all traffic, it only flows while the phone has the `session` that the
   stream uses. `validate` refuses a stream whose session nobody ever opens.
+- **`behavior` needs everybody whom `who` can choose to have it** in the profile or group. What each phone drew once for
+  it is the same as in its habits.
 - **A phone without traffic of its own** can get some in this way, also one in `phones`. That sends every packet. Phones of a
   group with [`real_packets`](#traffic) keep to what the seed chose for them.
 - **No packet is lost or counts twice** because of a change. What was asked for before still arrives and counts. If a host
@@ -980,7 +984,7 @@ time in it. The end of the run can cut the last round short.
 
 ### Misbehaving phones
 
-A phone can also do what no honest one does. Try
+A phone can also do what no honest one does, as a step says or by [habit](#attacks-as-a-habit). Try
 [`misbehaving-phones.yaml`](../scenarios/misbehaving-phones.yaml).
 
 | `do` | The phone sends |
@@ -1161,6 +1165,7 @@ timeline:
 | `contract` P | The [contracts](#contracts) of the phones. Does not go with `slice` | The usual rates |
 | `open_session_after` P | Time from when a phone starts to register until it opens data session 1, with IPv4, each time that the timeline makes it register. More than zero. If it is not registered by then, it opens the session as soon as it is. If the timeline makes it register again or leave before, it does not | No data session by itself |
 | `traffic` P | What the phones [send and get](#traffic) | Nothing |
+| `behaviors`, `habits`, `early_or_late` P | What the phones do one after the other, in place of `traffic`. See [Habits](#habits) | They do the same all the time |
 | `server` P | The [server](#upfs-and-servers) that the phones exchange this traffic with | `internet` |
 | `mobility` P | How the phones [move](#movement) | They stay where they are |
 | `two_gnbs` | Which share of the phones can use [two gNBs at once](#two-gnbs-at-once), such as `50%` | `0%` |
@@ -1466,6 +1471,7 @@ timeline:
 - **A flow is in each data session that one of its streams uses**, as long as that is open, also while the streams are
   quiet. A phone without such a stream does not get it. `validate` prints a hint if nobody has one, or if those who do
   may only use another slice than the step is for.
+- **Streams of [habits](#habits) cannot be in a flow yet** ([#1183](https://github.com/aruizrab/rusty-core/issues/1183)).
 - **A flow with a guaranteed rate has a rate of its own**: neither `session_rate` nor `phone_rate` counts it. One without
   shares both with everything else.
 - **With `change_policy`**, the flows come on top of those of the contracts, in the data sessions of `slice`, or in all
@@ -1817,6 +1823,97 @@ In a capture, each stream has its own port: the phone uses 50000 for the first o
 second, and so on. It keeps these for its own streams during the whole run. Streams that a step
 [gives it](#other-traffic-during-a-run) have other ports, up to 50255, because packets for those of before may still come. The host has port 50000, and 49999 for the packets that order a stream. The [events](datasets.md#events)
 of the phones have the name of the stream.
+
+### Habits
+
+A phone can do one thing after the other by itself: rest, browse, stream. Its profile or group then has `behaviors` in place
+of `traffic`, and `habits` that divide its time between them. Try [`day.yaml`](../scenarios/day.yaml), a whole day of a small
+town.
+
+```yaml
+starts_at: "00:00"
+
+profiles:
+  resident:
+    open_session_after: 1s
+    behaviors:
+      rest: {lasts: 25min}
+      browse:
+        lasts: 3min
+        traffic:
+          pages: {every: {each_time: {average: 1min}}, uplink: {size: 2kB}, downlink: {size: 500kB}}
+      stream:
+        lasts: 15min
+        traffic:
+          video: {every: 20s, first: 1s, uplink: {size: 1kB}, downlink: {rate: 4Mbps}}
+    habits:
+      night: {from: "23:00", spend: {rest: "100%"}}
+      day: {from: "07:00", spend: {rest: "85%", browse: "12%", stream: "3%"}}
+      evening: {from: "18:00", spend: {rest: "70%", browse: "15%", stream: "15%"}}
+    early_or_late: 90min
+
+timeline:
+  alarm: {at: 12h, who: residents, do: change_traffic, behavior: browse, over: 1min, for: 10min}
+```
+
+| Key | Says | If absent |
+|---|---|---|
+| `behaviors` | Up to 32 things that the phone can do, each with a name | It has `traffic`, or sends nothing |
+| `traffic` of a behavior | What the phone sends and gets meanwhile, written as [always](#traffic) | It rests, or misbehaves |
+| `misbehave` of a behavior | What the phone does meanwhile that no honest one does, see [below](#attacks-as-a-habit) | It does nothing of that kind |
+| `lasts` of a behavior | How long it takes on average, at least `1s`. Each phone can draw this once, with `from` and `to` or `one_of` | Only possible if it never shares a part with others |
+| `habits` | Up to 48 parts of the day, each with a name | The phone always does its only behavior |
+| `spend` of a part | The share of the time for each behavior. All shares together are 100% | Required |
+| `from` of a part | The time of day when it begins. It lasts until the next one | Only possible if it is the only part. It then always goes on |
+| `early_or_late` | How much earlier or later than `from` says a phone can begin all parts of its day. Each draws one time within that, up to `12h` | All are on time |
+| `starts_at` of the scenario | The time of day when the run starts, for all `from` | No part has `from` |
+
+- **Each phone does one behavior after the other, in turns.** How long a turn takes is random, from an exponential
+  distribution: many short ones and a few long ones. At its end, the phone chooses again, and may choose the same.
+- **The shares hold from the start of each part**, and not only after a while. They are averages: a few phones in a
+  short time can be far from them.
+- **For a fixed schedule**, give each part one behavior with 100%. It then takes the whole part, whatever its `lasts`.
+- **When a part of the day ends, so does the turn**, and the phone chooses from the shares of the next one.
+- **The streams start over in each turn**, and stop at its end. If `first` is longer than most turns, a stream hardly ever
+  sends anything, and `validate` prints a hint. Use a shorter `first`, or `{each_time: {average: ...}}` in `every`.
+- **Habits have a clock of their own.** What a phone does at which moment depends only on the seed, its identity and
+  its habits. It goes on in the same way while the phone is off, and no step, fault or other phone changes it.
+- **A step wins while it lasts.** During [`change_traffic`](#other-traffic-during-a-run), the habits go on without being
+  seen. Afterwards the phone does what it would do at that moment without the step.
+- **What a phone does by habit is never part of a [fault](#faults)**, also if it begins during one, or late because of one.
+  The events get no label, apart from attacks. Only messages that the fault itself loses, delays or repeats get one.
+
+The [event tables](datasets.md#what-phones-do-by-themselves) say what each phone did when.
+
+#### Attacks as a habit
+
+A device that is infected or broken [misbehaves](#misbehaving-phones) now and then, and does its work in between. Its
+behavior then has `misbehave` in place of `traffic`. Try [`infected-cameras.yaml`](../scenarios/infected-cameras.yaml).
+
+```yaml
+behaviors:
+  work: {lasts: 30min, traffic: {pictures: {every: 10s, uplink: {size: 50kB}}}}
+  attack: {lasts: 2min, misbehave: {do: flood, every: 100ms}}
+habits:
+  always: {spend: {work: "94%", attack: "6%"}}
+```
+
+Both keys are required. `do` is one of the words for [phones that misbehave](#misbehaving-phones), and `every` is the time
+from one message to the next. How long the attack goes on is up to the turn.
+
+- **An attack begins only while the phone is registered.** It needs no data session. A phone that is told to `deregister`,
+  `switch_off` or `vanish` stops it. If it registers again in the same turn, the attack goes on.
+- **`network_deregister` stops it only if the phone hears of it**, and then the phone stays away. One that floods or
+  replays may not listen: it goes on, and registers at the end, as any phone does that has
+  [not heard of its removal](#run).
+- **At its end, the phone registers and opens its data sessions again**, and does what the next turn says. If that is another
+  attack, it goes on with that one at once, and registers after the last one.
+- **Steps win here too.** `change_traffic` ends an attack until the step is over. After a step that makes the phone misbehave,
+  its habits attack only when it has registered again. Until then, turns with an attack leave no row in the event tables.
+- **For an attack at a certain moment**, use a [step](#misbehaving-phones). `change_traffic` cannot choose a behavior that has
+  `misbehave`.
+- **The run checks nothing about such a phone**: whether it is registered at the end, and whether its pings are answered and
+  its traffic arrives. All others have to get what they ask for.
 
 ## Limits of the network
 

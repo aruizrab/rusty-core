@@ -192,6 +192,10 @@ impl Seen {
     }
 
     fn phone(&mut self, event: &RunEvent<'_, Message, Timer, Event>, report: &ue::Event) {
+        // It may do that by habit, which nobody tells it.
+        if matches!(report, ue::Event::Misbehaves(_)) {
+            self.misbehaved.insert(event.node);
+        }
         if let Some(undone) = Undone::of(report) {
             let phone = event.node;
             let excuses = Excuses {
@@ -349,7 +353,8 @@ impl Seen {
                 || excuses.struck
                 || excuses.has_met
                 || expected.was_turned_away(node)
-                || (excuses.misbehaved && undone != Undone::Replay)
+                || ((excuses.misbehaved || expected.misbehaves_by_itself(node))
+                    && undone != Undone::Replay)
                 || slice.is_some_and(|slice| gone.contains(&slice))
         };
         for (&(node, undone, excuses), &(first, times)) in &self.undone {

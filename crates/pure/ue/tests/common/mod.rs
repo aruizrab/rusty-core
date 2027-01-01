@@ -119,6 +119,7 @@ pub(crate) fn config() -> Config {
         movement: None,
         enforces_rates: false,
         traffic: None,
+        habits: None,
     }
 }
 

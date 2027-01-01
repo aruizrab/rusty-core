@@ -668,10 +668,13 @@ fn command_name(command: &ue::Command) -> String {
         ue::Command::Ping { session, to } => {
             format!("command to ping {to} in data session {session}")
         }
-        ue::Command::ChangeTraffic { traffic, .. } if traffic.apps.is_empty() => {
-            "command to stop its traffic".to_owned()
-        }
-        ue::Command::ChangeTraffic { .. } => "command to change its traffic".to_owned(),
+        ue::Command::ChangeTraffic { to, .. } => match to {
+            ue::NewTraffic::Streams(traffic) if traffic.apps.is_empty() => {
+                "command to stop its traffic".to_owned()
+            }
+            ue::NewTraffic::Streams(_) => "command to change its traffic".to_owned(),
+            ue::NewTraffic::Behavior { name, .. } => format!("command to {name}"),
+        },
         ue::Command::EndTraffic { change: Some(_) } => {
             "command to go on with the traffic of before".to_owned()
         }
@@ -2199,6 +2202,14 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
             let size = size(*amount);
             format!("sent {size} of {stream} in data session {session}")
         }
+        ue::Event::Behaves {
+            behavior,
+            part: None,
+        } => format!("does this from now on: {behavior}"),
+        ue::Event::Behaves {
+            behavior,
+            part: Some(part),
+        } => format!("does this from now on, as usual in the part {part} of its day: {behavior}"),
         ue::Event::TrafficChanged { streams } if streams.is_empty() => {
             "has no traffic from now on".to_owned()
         }
@@ -2431,6 +2442,20 @@ timeline:
                     streams: vec![stream.clone(), "chat".into()],
                 },
                 "has this traffic from now on: video, chat",
+            ),
+            (
+                Event::Behaves {
+                    behavior: "rest".into(),
+                    part: None,
+                },
+                "does this from now on: rest",
+            ),
+            (
+                Event::Behaves {
+                    behavior: "rest".into(),
+                    part: Some("night".into()),
+                },
+                "does this from now on, as usual in the part night of its day: rest",
             ),
             (
                 Event::TrafficChanged { streams: vec![] },

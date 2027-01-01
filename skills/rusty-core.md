@@ -144,9 +144,9 @@ rusty-core batch --seeds 1-20 --record runs/many my.yaml
 - `sim` prints a line for each message. With many phones, that is too much to read, so send it to a file.
 - **Exit code 0 is not the whole answer.** 3 means that a phone or gNB did not get what it should, or that a step that is
   not `optional` never began or was cut short. The run is recorded, and would end like this again. 2 means that the command or the
-  scenario is wrong, and 1 that something else was in the way, such as a full disk. But with a step that interferes with messages or nodes (`drop`, `delay`,
+  scenario is wrong, and 1 that something else was in the way, such as a full disk. But with limits, or a step that interferes with messages or nodes (`drop`, `delay`,
   `change`, `duplicate`, `restart`, `fail`, `disconnect`), a run exits with 0 even if phones or gNBs did not get what they should,
-  and its last lines say what would be wrong without such steps. Read these lines, and report them. The line can be long,
+  and its last lines say what would be wrong without them. Read these lines, and report them. The line can be long,
   because it names each phone.
 - `sim --seed 7` takes another seed than that of the file.
 - A run never overwrites a recording. Choose a new name, and do not delete an old recording without asking.
@@ -154,7 +154,8 @@ rusty-core batch --seeds 1-20 --record runs/many my.yaml
 - To go through a run step by step from a script: `printf 'to 1.5\nmessage 3\nend\n' | rusty-core play my.yaml`.
 - To change a run while it plays, or to look at it and then decide what comes next, use a live core: section 4.
 
-All commands and their options, with the whole text in `references/docs/command-line.md`. Only `call` has help of its own. For the others, ask `rusty-core --help`:
+All commands and their options. **Ask a command before you use it for the first time:** `rusty-core batch --help` prints what it does, its arguments, options and defaults, what it writes, an
+example and its exit codes. `references/docs/command-line.md` has the same texts:
 
 | Command | Options | For |
 |---|---|---|
@@ -250,7 +251,7 @@ rusty-core call delete-run run=run-1
   Numbers of 64 bits are text there.
 - Exit code 1 is a call that failed, with the reason on standard error, and 2 one that does not exist or has a wrong field.
 
-All calls. For what a field takes, ask for the help of its call, such as `rusty-core call step --help`, and for the rest `references/docs/control-api.md`:
+All calls. For what a field takes and what the answer has, ask for the help of its call, such as `rusty-core call step --help`, and for the rest `references/docs/control-api.md`:
 
 | Call | Fields | Does |
 |---|---|---|

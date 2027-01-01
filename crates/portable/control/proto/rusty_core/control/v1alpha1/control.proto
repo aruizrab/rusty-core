@@ -37,7 +37,7 @@ service ControlService {
   }
 
   // Lets the time of a run go on, until it is paused or ends. A run that plays already goes on
-  // as this call says.
+  // as this call says. It answers at once, and GetRun says when the run is paused or has ended.
   rpc Play(PlayRequest) returns (Run) {
     option (google.api.http) = {post: "/v1alpha1/runs/{run}:play" body: "*"};
   }
@@ -447,7 +447,8 @@ message Node {
 }
 
 message AmfState {
-  // Phones that are registered, whether they have a connection or not.
+  // Phones that are registered for the AMF, whether they have a connection or not. The count of
+  // the run has only those that know it too.
   uint32 registered_phones = 1;
   // Phones that have a connection, whether they are registered or not.
   uint32 connected_phones = 2;
@@ -490,7 +491,7 @@ message DataSession {
 message StreamEventsRequest {
   string run = 1;
   // `cursor` of the last answer that you got, to go on from there. If 0, from the start. It
-  // means the same in every repetition of a run.
+  // means the same in every repetition of a run. It cannot be beyond the newest event.
   uint64 after = 2;
   EventFilter filter = 3;
   // End the stream when there is no newer event at the moment, instead of waiting for more.
@@ -500,7 +501,9 @@ message StreamEventsRequest {
 // An event has to fit each list that is not empty. A list has at most 1000 entries, of at most 256
 // octets each.
 message EventFilter {
-  // As in the column `kind` of the event tables. Only StreamLabeledEvents has `fault` and `step`.
+  // Any of `started`, `sent`, `received`, `lost`, `timer_set`, `timer_cancelled`, `timer_expired`,
+  // `reported`, `limit` and `measured`, as in the column `kind` of the event tables. Only
+  // StreamLabeledEvents has `fault` and `step`.
   repeated string kinds = 1;
   // Names of nodes. An event fits if it is about one of them, or if one is the other end of the
   // message.
@@ -523,22 +526,35 @@ message StreamEventsResponse {
 
 // One row of the event tables, whose columns docs/datasets.md describes.
 message Event {
+  // The number of the event. Some numbers are missing.
   uint64 id = 1;
   // In StreamEvents, the last event before it that led to it and is in this stream. A measurement
   // has none there.
   optional uint64 cause = 2;
-  // Only in StreamLabeledEvents.
+  // The `id` of the event of the kind `fault` that it goes back to, or of the one with which a
+  // phone began to misbehave. Each message that a fault strikes has its own. Only in
+  // StreamLabeledEvents.
   optional uint64 label = 3;
+  // The virtual time, in nanoseconds since the start.
   uint64 time_ns = 4;
+  // The node that did it, or that it happened to.
   string node = 5;
+  // What happened: `sent` is a message that this node sent, `received` one that arrived here,
+  // `reported` a change of its state or a problem, `measured` a measurement.
   string kind = 6;
+  // The other node of a message.
   optional string peer = 7;
+  // For a timer, the `id` of the event that set it.
   optional uint64 timer = 8;
+  // When a timer that is set will expire, as `time_ns`.
   optional uint64 expires_ns = 9;
+  // Where a message was sent, such as `n2`.
   optional string interface = 10;
+  // The name of the message, timer, report or measurement, such as `RegistrationRequest`.
   optional string name = 11;
+  // The message as it was sent. In JSON, this is Base64.
   optional bytes octets = 12;
-  // JSON as text, because its numbers can need all 64 bits, which the JSON type of protobuf
+  // What else there is to know. JSON as text, because its numbers can need all 64 bits, which the JSON type of protobuf
   // cannot hold.
   optional string data = 13;
 }
