@@ -314,6 +314,23 @@ With an uplink classifier (ULCL), a UPF splits the traffic of one session by whe
 - One UPF fails, and the others go on: [#739](https://github.com/aruizrab/rusty-core/issues/739)
 - A session gets a new address on a nearer UPF: [#767](https://github.com/aruizrab/rusty-core/issues/767)
 
+### Phones and gNBs talk in real bytes
+
+**Achieved when:** In one run, phones register, use data, are handed over, rest, are called, and use two gNBs. Wireshark decodes every signaling message between phones and gNBs, and none is malformed. Without real messages on the radio, the same scenario ends the same way for every phone and session.
+
+A scenario can choose that phones and gNBs send each other the signaling of the radio as 3GPP encodes it, and read it from there. Those are the messages of RRC (TS 38.331), with the messages for the core inside. Except for the first ones of a connection, calls and broadcasts, they travel in packets of PDCP (TS 38.323), which number them and, once the phone has its keys, encrypt and protect them. The dataset has them as they were sent and, if the scenario asks for it, in a readable copy. It also has what each cell broadcasts about itself, once and whenever that changes.
+
+It is a choice, and off by default, because it makes runs slower and recordings larger. The core for browsers offers it if it fits within its limit of size, and otherwise says that it can't.
+
+It stops there. RLC and MAC, which cut messages into pieces and repeat lost ones, need a schedule for every moment of every cell, which the simulated radio does not have. User packets stay IP packets, without the headers and the encryption of the radio. The radio waves themselves are not part of it either.
+
+- How real messages get into a run, and what stays without one: [#1224](https://github.com/aruizrab/rusty-core/issues/1224)
+- RRC messages and PDCP packets, checked by independent programs: [#1225](https://github.com/aruizrab/rusty-core/issues/1225)
+- Connecting, security, data sessions and leaving, with a capture and a readable copy: [#1226](https://github.com/aruizrab/rusty-core/issues/1226)
+- Measurements, handovers and a second gNB: [#1227](https://github.com/aruizrab/rusty-core/issues/1227)
+- Calls, resting phones, and what cells broadcast: [#1228](https://github.com/aruizrab/rusty-core/issues/1228)
+- What it costs, faults, browsers and the console: [#1229](https://github.com/aruizrab/rusty-core/issues/1229)
+
 ### Any agent can use Rusty Core through a skill
 
 **Achieved when:** An agent in at least two different programs, which knows nothing but the skill, installs Rusty Core, writes a scenario, runs it and answers a question about the dataset, without MCP.
@@ -391,7 +408,7 @@ A single binary (`sim`, `run`, `nf`, `serve`, `validate`), a multi-stage distrol
 
 - A process per function with the command `nf`, SBI and PFCP: [#207](https://github.com/aruizrab/rusty-core/issues/207)
 - NRF, and discovery through it: [#208](https://github.com/aruizrab/rusty-core/issues/208)
-- SBI: real HTTP/2, also as a choice in `sim` and `run`, and its capture: [#185](https://github.com/aruizrab/rusty-core/issues/185), [#285](https://github.com/aruizrab/rusty-core/issues/285)
+- SBI: real HTTP/2, also as a choice in `sim` and `run`, and its capture: [#1223](https://github.com/aruizrab/rusty-core/issues/1223), [#185](https://github.com/aruizrab/rusty-core/issues/185), [#285](https://github.com/aruizrab/rusty-core/issues/285)
 - The modes agree: [#211](https://github.com/aruizrab/rusty-core/issues/211)
 - Another open source core can replace a function: [#212](https://github.com/aruizrab/rusty-core/issues/212)
 - Calls between functions are protected and can be changed as a fault: [#209](https://github.com/aruizrab/rusty-core/issues/209), [#114](https://github.com/aruizrab/rusty-core/issues/114), [#301](https://github.com/aruizrab/rusty-core/issues/301), [#311](https://github.com/aruizrab/rusty-core/issues/311), [#304](https://github.com/aruizrab/rusty-core/issues/304)
@@ -503,7 +520,8 @@ Genuine NAS (TS 24.501), NGAP with ASN.1 APER (TS 38.413), PFCP (TS 29.244), GTP
 - 5G security: keys for handover and the radio: [#84](https://github.com/aruizrab/rusty-core/issues/84)
 - 5G security: concealed subscriber identities: [#16](https://github.com/aruizrab/rusty-core/issues/16)
 - 5G security: calls between functions: [#209](https://github.com/aruizrab/rusty-core/issues/209)
-- SBI: real HTTP/2 in `distributed`, and as a choice in `sim` and `run`: [#185](https://github.com/aruizrab/rusty-core/issues/185), [#285](https://github.com/aruizrab/rusty-core/issues/285)
+- RRC and PDCP for the signaling of the radio, as a choice: [#1225](https://github.com/aruizrab/rusty-core/issues/1225), [#1226](https://github.com/aruizrab/rusty-core/issues/1226)
+- SBI: real HTTP/2 in `distributed`, and as a choice in `sim` and `run`: [#1223](https://github.com/aruizrab/rusty-core/issues/1223), [#185](https://github.com/aruizrab/rusty-core/issues/185), [#285](https://github.com/aruizrab/rusty-core/issues/285)
 - `tshark` finds no malformed packets on any interface: [#44](https://github.com/aruizrab/rusty-core/issues/44), [#131](https://github.com/aruizrab/rusty-core/issues/131), [#185](https://github.com/aruizrab/rusty-core/issues/185)
 - Re-encoding gives equal bytes: [#13](https://github.com/aruizrab/rusty-core/issues/13), [#89](https://github.com/aruizrab/rusty-core/issues/89)
 - A differential codec for NAS, NGAP, PFCP and GTP-U: [#13](https://github.com/aruizrab/rusty-core/issues/13), [#89](https://github.com/aruizrab/rusty-core/issues/89), [#186](https://github.com/aruizrab/rusty-core/issues/186), [#92](https://github.com/aruizrab/rusty-core/issues/92)
@@ -532,8 +550,8 @@ In a container, the core is independent of the kernel that runs it. It never nee
 
 The plan does not deliver every goal as written. These are all the differences known today. The maintainer went
 through them one by one and accepted them on 2026-12-25, and on 2026-12-28 those on roles, the Gym-style wrapper, the
-exporter of training text and gaps that no goal needs, and on 2026-12-30 the one on DTLS. A new one is only a proposal
-until the maintainer accepts it.
+exporter of training text and gaps that no goal needs, on 2026-12-30 the one on DTLS, and on 2027-01-01 the one on
+the signaling of the radio. A new one is only a proposal until the maintainer accepts it.
 
 ### Narrower than the goal
 
@@ -545,6 +563,7 @@ until the maintainer accepts it.
 | Kernel independence | No module of ours is ever needed. But where a node's kernel has no SCTP **and** the cluster forbids `NET_RAW`, outside radios cannot attach ([ADR 7](adr/0007-sctp-backends.md)) | SCTP needs the kernel or a raw socket. A relay is planned in [#189](https://github.com/aruizrab/rusty-core/issues/189) |
 | Kernel independence | On nodes where the kernel's own SCTP module is loaded, that module has to be used | It aborts every association that is not its own |
 | Real bytes, Datasets | By default, calls between functions (SBI) are real bytes only in `distributed`. In `sim` and `run`, functions pass each other typed messages, and the capture renders them as HTTP/2. A setting chooses real HTTP/2 there too ([#285](https://github.com/aruizrab/rusty-core/issues/285)), but the TCP and TLS connection exists only in `distributed` | Writing and parsing them inside one process costs time in every run. A test compares the rendering with what `distributed` sends ([#185](https://github.com/aruizrab/rusty-core/issues/185)) |
+| Real bytes, Datasets | By default, phones and gNBs pass each other typed messages for the signaling of the radio, and only the messages for the core and user packets in them are real bytes. A setting chooses real RRC and PDCP ([#1226](https://github.com/aruizrab/rusty-core/issues/1226)). RLC, MAC, and the radio's headers and encryption of user packets are never there | Writing and reading them costs time in every run. RLC and MAC need a schedule that the simulated radio does not have |
 | Browser | One thread, `sim` only, small scenarios | GitHub Pages cannot enable threads, browsers have no raw sockets, and memory is limited ([ADR 5](adr/0005-browser-build.md)) |
 | Datasets | `host.json`, with the time and machine of a run, is not part of the same bytes | It is there to differ. The manifest leaves it out |
 | Datasets | A new version can change the bytes, so the promise is per version | The goal says "same scenario, seed and version" |

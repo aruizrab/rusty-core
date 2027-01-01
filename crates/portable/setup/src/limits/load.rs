@@ -66,6 +66,14 @@ impl Load {
         self.amount.octets.saturating_add(headers)
     }
 
+    /// The same for a rate.
+    pub(super) fn traffic(self) -> Example {
+        Example {
+            over_ns: u32::try_from(self.over.as_nanos()).unwrap_or(u32::MAX),
+            ..self.amount.into()
+        }
+    }
+
     pub(super) fn arrival(self) -> Arrival {
         Arrival {
             size: Size::burst(self.octets(), self.of_one()),

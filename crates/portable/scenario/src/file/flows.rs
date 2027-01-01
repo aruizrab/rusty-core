@@ -7,8 +7,10 @@ use rusty_core_types::{
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
+use serde_saphyr::Location;
 
 use super::timeline::RatesFile;
+use super::values::{AdmissionPriority, ServingPriority};
 use super::{File, Problems, present, without_default};
 use crate::{Flow, Name, spanned::Spanned};
 
@@ -32,6 +34,16 @@ pub(super) struct FlowFile {
     /// The number that says how it is treated (5QI, TS 23.501 table 5.7.4-1), such as 1 for calls.
     #[schemars(with = "KnownFiveQi")]
     five_qi: Spanned<KnownFiveQi>,
+    /// When it is its turn in a full cell. The lowest number goes first. If absent, what the 5QI says. What keeps
+    /// to a guaranteed rate goes before all that has none.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "ServingPriority", transform = without_default)]
+    pub(super) serving_priority: Option<Spanned<ServingPriority>>,
+    /// Whether it gets in first when a cell has no room for all guaranteed rates. The lowest number gets in first,
+    /// also in the place of others. If absent, that of the contract. Only for a 5QI with a guaranteed rate.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "AdmissionPriority", transform = without_default)]
+    pub(super) admission_priority: Option<Spanned<AdmissionPriority>>,
     /// What it gets even if there is not enough for all, in both directions. Only for a 5QI with a
     /// guaranteed rate, which needs it.
     #[serde(default, deserialize_with = "present")]
@@ -85,9 +97,20 @@ impl FlowFile {
         })
     }
 
+    pub(super) const fn is_guaranteed(&self) -> bool {
+        self.guaranteed.is_some()
+    }
+
+    /// Its rates, and where the guaranteed ones are.
+    fn guaranteed(&self) -> Option<(Location, FlowRates)> {
+        Some((self.guaranteed.as_ref()?.referenced, self.rates()?))
+    }
+
     pub(super) fn into_flow(self) -> Flow {
         Flow {
             five_qi: self.five_qi.value.0,
+            serving_priority: self.serving_priority.as_ref().map(|it| it.value.0),
+            admission_priority: self.admission_priority.as_ref().map(|it| it.value.0),
             rates: self.rates(),
             streams: self.streams.value.into_iter().map(|it| it.value).gather(),
         }
@@ -117,6 +140,14 @@ impl FlowFile {
             };
             problems.add(at, message);
         }
+        if let Some(priority) = &self.admission_priority
+            && !five_qi.has_guaranteed_rate()
+        {
+            let message = format!(
+                "5QI {number} has no guaranteed rate, so it always gets in. Leave out `admission_priority`"
+            );
+            problems.add(priority.referenced, message);
+        }
         if let (Some(rates), Some(highest)) = (self.rates(), &self.highest)
             && (rates.maximum_uplink < rates.guaranteed_uplink
                 || rates.maximum_downlink < rates.guaranteed_downlink)
@@ -139,8 +170,14 @@ pub(super) fn into_flows(flows: FlowFiles) -> BTreeMap<Name, Flow> {
 }
 
 impl File {
+    /// All guaranteed rates.
+    pub(super) fn guaranteed(&self) -> impl Iterator<Item = (Location, FlowRates)> {
+        let flows = self.flows().flat_map(|flows| flows.value.values());
+        flows.filter_map(|flow| flow.value.guaranteed())
+    }
+
     /// All flows, by where they are written together.
-    fn flows(&self) -> impl Iterator<Item = &Spanned<FlowFiles>> {
+    pub(super) fn flows(&self) -> impl Iterator<Item = &Spanned<FlowFiles>> {
         let contracts = self.contracts.values();
         let contracts = contracts.filter_map(|contract| contract.value.flows.as_ref());
         let steps = self.timeline.values().filter_map(|step| step.flows());

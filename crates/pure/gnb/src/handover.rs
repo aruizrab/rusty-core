@@ -722,7 +722,7 @@ impl Gnb {
         let source = SourceContainer::decode(&request.container.0).ok();
         let to_move = source.as_ref().map(|source| &source.sessions[..]);
         let (admitted, failed, why) =
-            self.take_over(ran_ue_id, request, to_move.unwrap_or_default());
+            self.take_over(ran_ue_id, request, to_move.unwrap_or_default(), ctx);
         if admitted.is_empty() {
             self.refuse_phone(amf_ue_id, why.unwrap_or(FAILED), ignored, ctx);
             return;
@@ -822,6 +822,7 @@ impl Gnb {
         ran_ue_id: RanUeNgapId,
         request: &HandoverRequest,
         to_move: &[SessionToMove],
+        ctx: &mut Ctx<'_>,
     ) -> (Vec<SessionItem>, Vec<SessionItem>, Option<Cause>) {
         let (mut admitted, mut failed) = (Vec::new(), Vec::new());
         let mut why = None;
@@ -831,7 +832,7 @@ impl Gnb {
             let outcome = if same.count() > 1 {
                 Err(failure(CauseRadioNetwork::MultiplePduSessionIdInstances))
             } else {
-                self.admit_transfer(ran_ue_id, session, wanted.slice, &wanted.transfer)
+                self.admit_transfer(ran_ue_id, session, wanted.slice, &wanted.transfer, ctx)
             };
             let (list, transfer) = match outcome {
                 Ok(admitted_session) => {
