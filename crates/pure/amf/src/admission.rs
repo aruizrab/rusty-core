@@ -107,6 +107,15 @@ impl Seats {
         seats.shrink_to_fit();
     }
 
+    /// Takes no place for certain any more.
+    fn ask_again(&mut self, supi: Supi) {
+        for (_, seat) in self.of_phones.get_mut(&supi).into_iter().flatten() {
+            if *seat == Seat::Taken {
+                *seat = Seat::Asked;
+            }
+        }
+    }
+
     /// Goes by an answer about all slices for which it was asked. Nobody has told the phone yet which are full.
     fn answered(&mut self, supi: Supi, full: &[Snssai]) {
         for (slice, seat) in self.of_phones.entry(supi).or_default() {
@@ -164,6 +173,11 @@ impl Amf {
         // to wait is over, it still does not get.
         if let Some(seats) = self.seats.of_phones.get_mut(&supi) {
             seats.retain(|(slice, seat)| !seat.is_full() || !admission.asks_for(*slice));
+        }
+        // The NSACF can have forgotten it meanwhile. To ask once more changes nothing otherwise (TS 23.502
+        // §4.2.11.2).
+        if admission.request.registered.is_none() {
+            self.seats.ask_again(supi);
         }
         let full = self.full_for(id);
         if admission.allowed.iter().any(|slice| full.contains(slice)) {

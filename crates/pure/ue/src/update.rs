@@ -221,7 +221,6 @@ impl Phone {
             return self.registers_anew(registered, ctx);
         };
         let request = RegistrationRequest {
-            reads_extended_refusals: self.knows_full_slices,
             kind: if is_periodic {
                 RegistrationKind::PeriodicUpdate
             } else {
@@ -230,7 +229,8 @@ impl Phone {
             follow_on: false,
             key_set: KeySet::native(key_set),
             identity: MobileIdentity::Guti(guti),
-            // A periodic update names neither (§8.2.6.4 and §8.2.6.5).
+            // A periodic update names none of these (§8.2.6.3 to §8.2.6.5).
+            reads_extended_refusals: self.knows_full_slices && !is_periodic,
             security_capability: (!is_periodic).then_some(CAPABILITY),
             requested_slices: self.slices.requested().filter(|_| !is_periodic),
             sessions: Some(registered.sessions.numbers()),

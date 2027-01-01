@@ -248,6 +248,36 @@ fn a_function_that_restarts_goes_on_from_nothing() {
     assert!(log.turned_away.is_subset(&log.admitted));
 }
 
+/// Otherwise those that were there before would never count again.
+#[test]
+fn a_function_that_restarts_counts_phones_that_register_again() {
+    for (begin, fault) in [
+        ("10s", "who: nsacf, do: restart"),
+        ("0s", "for: 15s, who: {interface: sbi, to: nsacf}, do: drop"),
+    ] {
+        let (log, wrong) = run(&format!(
+            r#"format: 2
+seed: 1
+network: {{plmn: 999-70, slices: ["1", "2"], nsacf: {{slices: {{"2": {{phones: 2}}}}}}}}
+gnbs: {{west: {{id: 000001/24, tracking_area: "000001"}}}}
+phones: {{}}
+groups:
+  g: {{count: 4, first_supi: imsi-999700000000001, gnbs: [west], requested_slices: ["2"]}}
+timeline:
+  join: {{at: 1s, who: [g-1, g-2], do: register}}
+  fault: {{at: {begin}, {fault}}}
+  again: {{at: 20s, who: g-1, do: register}}
+  gone: {{at: 20s, for: 10s, who: g-2, do: vanish}}
+  more: {{at: 40s, who: [g-3, g-4], do: register}}
+capture: {{interfaces: []}}
+stop: {{at: 60s}}
+"#
+        ));
+        assert_eq!(wrong, Vec::<String>::new());
+        assert_eq!((log.most, log.turned_away.len()), ([2, 0], 2), "{fault}");
+    }
+}
+
 /// Whatever of the messages is lost, late or doubled, all phones get in, and there are never too many.
 #[test]
 fn faults_keep_nobody_out_and_let_not_too_many_in() {
