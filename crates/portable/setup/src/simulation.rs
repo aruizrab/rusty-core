@@ -726,7 +726,7 @@ impl<'a> Apps<'a> {
                     traffic,
                     host: directory.host(traffic.server.as_ref())?,
                     // Any phone will do.
-                    shared: is_shared.then(|| apps(traffic, scenario.seed, group.first_supi)),
+                    shared: is_shared.then(|| apps(traffic, None, scenario.seed, group.first_supi)),
                 }))
             });
             let of_group = of_group.collect::<Result<_, SetupError>>()?;
@@ -748,7 +748,7 @@ impl<'a> Apps<'a> {
         let shared = shared.as_ref().map(Arc::clone);
         Some(ue::Traffic {
             host: *host,
-            apps: shared.unwrap_or_else(|| apps(traffic, self.seed, phone)),
+            apps: shared.unwrap_or_else(|| apps(traffic, None, self.seed, phone)),
             key: traffic_key(self.seed, phone),
             real: chance::sends_real_packets(traffic.real_percent, self.seed, &phone),
             until: self.until,
@@ -756,12 +756,18 @@ impl<'a> Apps<'a> {
     }
 }
 
-fn apps(traffic: &GroupTraffic, seed: u64, phone: Supi) -> Arc<[ue::App]> {
-    let streams = traffic.of_phone(seed, phone);
+/// The streams of this phone, which are its own or those of a step.
+pub(crate) fn apps(
+    traffic: &GroupTraffic,
+    step: Option<&str>,
+    seed: u64,
+    phone: Supi,
+) -> Arc<[ue::App]> {
+    let streams = traffic.of_phone(step, seed, phone);
     streams
         .map(|(name, session, stream)| ue::App {
             name: name.as_str().into(),
-            key: stream_key(name),
+            key: stream_key(name, step),
             session,
             stream,
         })

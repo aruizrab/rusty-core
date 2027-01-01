@@ -51,7 +51,7 @@ pub use events::{
 };
 pub use faults::{FaultInterface, MessageEffect, MessageFault};
 pub use file::{Added, Growth, OpenScenario, duration};
-pub use groups::{Group, Member};
+pub use groups::{Group, Member, traffic_end};
 pub use limits::{
     CellChange, CellLimits, FunctionChange, FunctionLimits, LimitChange, Limited, LinkChange,
     LinkLimits, NetworkLimits, NewLimit, Quantity, UserPlaneChange, UserPlaneLimits,
@@ -432,6 +432,10 @@ pub enum Action {
     Ping(Ping),
     /// The phone moves like this from now on.
     Move(Mobility),
+    /// The phone has this traffic in place of what it had, or none.
+    ChangeTraffic(Option<GroupTraffic>),
+    /// The phone goes on with its own traffic, whatever steps had changed.
+    ResumeHabits,
     /// The phone may use this many more octets before its included data counts as used up.
     AddData(u64),
     /// This many octets of its data are gone, or all that is left.

@@ -178,6 +178,8 @@ impl HideKeys for Message {
                 | Command::CloseSession(_)
                 | Command::StopWanting(_)
                 | Command::Ping { .. }
+                | Command::ChangeTraffic { .. }
+                | Command::EndTraffic { .. }
                 | Command::Move { .. }
                 | Command::Misbehave { .. },
             )

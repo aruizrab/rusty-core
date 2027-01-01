@@ -52,6 +52,8 @@ pub struct Expected {
     /// The steps that the end of the run cut short although they are not optional, and how many
     /// times somebody would still have done them.
     pub cut_short: BTreeMap<String, u64>,
+    /// The phones that got other traffic from a step.
+    changed_traffic: BTreeSet<NodeId>,
     /// The data sessions that traffic uses, of the phones that have some. It runs while a phone has
     /// them.
     traffic: ByPhone<BTreeSet<PduSessionId>>,
@@ -131,6 +133,8 @@ impl Told {
             Order::Phone(Command::Ping { .. }) => Self::Ping,
             Order::Phone(
                 Command::CloseSession(_)
+                | Command::ChangeTraffic { .. }
+                | Command::EndTraffic { .. }
                 | Command::StopWanting(_)
                 | Command::Move { .. }
                 | Command::Deregister
@@ -139,6 +143,7 @@ impl Told {
                 | Command::Misbehave { .. },
             )
             | Order::Move { .. }
+            | Order::ChangeTraffic { .. }
             | Order::NetworkDeregister
             | Order::NetworkCloseSession(_)
             | Order::ChangeData(_)
@@ -201,6 +206,19 @@ impl Expected {
         }
     }
 
+    /// Whether neither the registration of a phone nor its sessions depend on this order.
+    fn is_apart(&mut self, node: NodeId, order: &Order) -> bool {
+        match order {
+            Order::Move { .. } | Order::ChangeData(_) => true,
+            Order::ChangeTraffic { .. } | Order::Phone(Command::EndTraffic { .. }) => {
+                // Any of its sessions can have traffic from now on.
+                self.changed_traffic.insert(node);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// A phone, or the network about it, is told this. `is_reaction` says whether that is because
     /// of something that happened at this very moment, and `asks_at_once` whether the phone can ask
     /// for data sessions now, or has to connect or register first.
@@ -210,8 +228,7 @@ impl Expected {
         (node, asks_at_once): (NodeId, bool),
         order: &Order,
     ) {
-        if matches!(order, Order::Move { .. } | Order::ChangeData(_)) {
-            // Neither its registration nor its sessions depend on that.
+        if self.is_apart(node, order) {
             return;
         }
         if time != self.now.time {
@@ -304,8 +321,14 @@ impl Expected {
                 self.expect_closed((node, *session));
             }
             Order::Phone(Command::Ping { session, .. }) => self.expect_answer((node, *session)),
-            Order::Phone(Command::Move { .. } | Command::StopWanting(_))
+            Order::Phone(
+                Command::Move { .. }
+                | Command::StopWanting(_)
+                | Command::ChangeTraffic { .. }
+                | Command::EndTraffic { .. },
+            )
             | Order::Move { .. }
+            | Order::ChangeTraffic { .. }
             | Order::ChangeData(_) => {}
             Order::Phone(Command::Misbehave { .. }) | Order::Misbehave { .. } => {
                 self.expect_anything(node);
@@ -510,7 +533,8 @@ impl Expected {
 
     fn has_traffic(&self, (phone, session): (NodeId, PduSessionId)) -> bool {
         let sessions = self.traffic.get(phone);
-        sessions.is_some_and(|sessions| sessions.contains(&session))
+        self.changed_traffic.contains(&phone)
+            || sessions.is_some_and(|sessions| sessions.contains(&session))
     }
 
     /// The phone or the network closes a data session, unless it is only just being opened.
