@@ -9,13 +9,16 @@ says how a new section is made.
 ## [Unreleased]
 
 A full cell sends [what is more important first](docs/scenarios.md#who-goes-first-in-a-full-cell), such as calls before downloads, and
-guarantees [no more than it carries](docs/scenarios.md#who-gets-in-when-a-cell-is-full). A single UPF can have
+guarantees [no more than it carries](docs/scenarios.md#who-gets-in-when-a-cell-is-full). Steps can
+[change what phones send and get](docs/scenarios.md#other-traffic-during-a-run) during a run. A single UPF can have
 [limits of its own](docs/scenarios.md#limits-of-the-network), for example a short delay for one near the gNBs. New
 [measurements](docs/datasets.md#measurements) say how long packets were under way between the UPF and the phones.
 
 **If you used 0.8.0:**
 
-- **Scenario files** stay in `format: 2`. The same file can give another result than before, without a message, if it has one of these:
+- **Scenario files** stay in `format: 2`, but the same file can give another result than before, without a message. What was fixed can change a run:
+  answers right after a data session opens, a handover at about the time when the policy or the flows of the phone change, and a handover soon
+  after a flow ended. Nothing in the file has to change for that. Look at these parts of your files:
   - **Flows with a guaranteed rate** in a cell with a limit for `downlink` or `uplink`. They go first, up to that rate, and nothing switches
     that off. If a cell has no room for the guaranteed rates of all flows, it refuses some of these flows, also if they send little.
     Their streams then share the ordinary flow. Before, it let in all of them, but did not prefer them. Look for `FlowRefused` of
@@ -30,15 +33,17 @@ guarantees [no more than it carries](docs/scenarios.md#who-gets-in-when-a-cell-i
       becomes `name: Full, nth: 2`.
     - **`Full`,** which can only be with `at`, `after` or `with`: no `nth` becomes `name: Free`, `nth: 2` becomes `name: Full`, and `nth: 3` becomes
       `name: Free, nth: 2`.
-  - **Steps that wait for `Dropped` of a UPF,** with `kind: reported`. They can begin later or never, because the UPF now keeps what comes before it knows
-    the tunnel of the gNB. Before, it dropped that. It reports `Buffered` for it.
+  - **Steps that wait for `Dropped` or `Buffered` of a UPF,** with `kind: reported`. The UPF now keeps what comes before it knows
+    the tunnel of the gNB, and reports `Buffered` for it. Before, it dropped that. So a step that waits for `Dropped` can begin later or never, and one that waits
+    for `Buffered`, such as for a packet to a phone that sleeps, can begin too early. Let the last one wait only from a moment when the data sessions are
+    open, with `at` or `after`.
 - **`validate` refuses** a step now that waits for the limit of a link between a UPF and a gNB or server that it does not reach. It never began.
 - **Events:** the columns stay the same. But there are other rows, also with the same seed:
   - New are rows of the kind `measured` if phones send or get user packets, `Refused` if a cell turns phones away, and `Carry` if a step changes
     `downlink` or `uplink` of a cell.
   - The first answers in a new data session can arrive now where they got lost before, so the rows after that change too. In the examples of 0.8.0,
     `busy-core`, `faults` and `first-dataset` have such answers.
-  - Messages of the core that open a data session, or are about flows with a guaranteed rate, say more in `data`.
+  - Some messages have other content, in `octets` or `data`: those with which the SMF opens a data session at the UPF, and those about flows with a guaranteed rate.
 - **Snapshots** that 0.8.0 saved cannot be restored.
 
 Everything that is new or different:
