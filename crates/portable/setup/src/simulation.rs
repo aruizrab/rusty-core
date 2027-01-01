@@ -14,7 +14,7 @@ use rusty_core_codec::{
 use rusty_core_gnb::{self as gnb, Gnb};
 use rusty_core_node::{EventId, NodeId, Observer, Time};
 use rusty_core_pcf::{self as pcf, FlowsOfPhones};
-use rusty_core_radio::{Area, RadioMap};
+use rusty_core_radio::{Area, Level, RadioMap};
 use rusty_core_scenario::{
     Action, Added, Gnb as GnbSection, Group, GroupHabits, GroupTraffic, Name, NamedStep,
     Phone as PhoneSection, Radio, Scenario, Source, Subscription, What, chance, traffic_key,
@@ -245,6 +245,14 @@ impl Simulation {
     #[must_use]
     pub fn steps_to_come(&self) -> Vec<(Option<Time>, u32, Option<NodeId>)> {
         self.sim.hook().timeline.to_come()
+    }
+
+    /// How much weaker than usual this gNB sends in hundredths of a dB, what that goes to, and how much longer it takes to
+    /// get there. Nothing if it sends as usual.
+    #[must_use]
+    pub fn weakness(&self, gnb: NodeId) -> Option<(u16, u16, Duration)> {
+        let timeline = &self.sim.hook().timeline;
+        timeline.weakness(self.sim.now(), gnb)
     }
 
     /// The numbers of the steps that do nothing any more, because they have ended or will never begin.
@@ -875,6 +883,7 @@ impl<'a> Movements<'a> {
             Arc::new(ue::Cells {
                 map: map.clone(),
                 gnbs: gnbs.collect(),
+                lowest: Level::from_hundredths(i32::from(radio.lowest_level) * 100),
                 senders: self.gnbs.values().map(|gnb| gnb_node(gnb.id)).collect(),
                 areas: areas.collect(),
                 identities: physical_identities(self.gnbs).collect(),

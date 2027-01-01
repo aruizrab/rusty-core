@@ -47,6 +47,10 @@ impl Unsent {
         self.session
     }
 
+    pub(crate) const fn is_ping(&self) -> bool {
+        matches!(self.what, What::Ping(_))
+    }
+
     /// What it is of the streams of the phone.
     pub(crate) const fn traffic(&mut self) -> Option<&mut Due> {
         match &mut self.what {

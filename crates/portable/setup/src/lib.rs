@@ -14,6 +14,7 @@
 //! [`LiveCore::new`] builds the same core for radios outside, from a configuration and a file
 //! with keys. Nothing in it follows from a seed.
 
+mod absences;
 mod antennas;
 mod between;
 mod changes;

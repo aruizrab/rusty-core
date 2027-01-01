@@ -786,6 +786,29 @@ fn packets_to_a_gnb_that_is_off_are_lost() {
     }
 }
 
+/// The copies that a fault makes are no packets that somebody sent, and nobody is connected to a gNB that is off.
+#[test]
+fn a_gnb_that_is_off_has_no_connections_and_loses_no_copies() {
+    let run_with = |more: &str| {
+        let off = format!("off: {{at: 4550ms, for: 3s, who: gnb-1, do: fail}}\n  {more}");
+        let yaml = changed(NARROW, "FAULT", &off);
+        run(&changed(&yaml, "rate: 1Mbps, queue: 20kB", "delay: 60ms"))
+    };
+    let copies = "twice: {at: 4s, for: 1s, who: {interface: n3, from: upf}, do: duplicate}";
+    let (plain, doubled) = (run_with(""), run_with(copies));
+    let name = "GTP.InDataPktPacketLossN3gNB";
+    assert!(plain.sum("gnb-1", name) > 0);
+    assert_eq!(doubled.sum("gnb-1", name), plain.sum("gnb-1", name));
+
+    for name in ["RRC.ConnMean", "RRC.ConnMax"] {
+        let rows = plain.measured.iter().filter(|row| row["name"] == name);
+        let values: Vec<_> = rows.map(|row| row["data"]["value"].as_u64()).collect();
+        // One for each second.
+        assert_eq!(values[3], Some(5), "{name}");
+        assert_eq!(values[5..=6], [Some(0), Some(0)], "{name}");
+    }
+}
+
 /// Each phone counts where it uses the radio, and whoever is turned away counts there too.
 #[test]
 fn the_connections_of_each_gnb_are_measured() {

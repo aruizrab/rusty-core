@@ -92,6 +92,13 @@ pub enum FaultEffect<'a, M: HideKeys> {
     Failed,
     /// The node was off, and starts again without its state.
     Started,
+    /// The signal of the node gets weaker or stronger.
+    Weakened {
+        /// How much weaker than usual it is in the end, in hundredths of a dB.
+        by: u16,
+        /// How long that takes, in a straight line.
+        over: Duration,
+    },
     /// The node lost its connection to another one. What tells both ends of it has this
     /// event as its cause, and so has the loss of each message under way between them.
     Disconnected {

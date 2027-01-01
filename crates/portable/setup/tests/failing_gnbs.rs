@@ -801,7 +801,7 @@ timeline:
     assert_eq!(way("  gone: {at: 5s, who: a-far, do: fail}\n"), usual);
 }
 
-/// gNBs fail, start again and lose their link at any time, while phones move and other parts of the
+/// gNBs fail, start again, get weak and lose their link at any time, while phones move and other parts of the
 /// core restart. Long after the last of it, everybody is served, and all agree about it.
 #[test]
 fn everybody_recovers() {
@@ -816,11 +816,15 @@ fn everybody_recovers() {
                 1 => "middle",
                 _ => "east",
             };
-            let what = match random.below(7) {
+            let what = match random.below(9) {
                 0..3 => format!("for: {lasts}ms, who: {gnb}, do: fail"),
                 3 => format!("for: {lasts}ms, who: {gnb}, do: disconnect"),
                 4 => format!("who: {gnb}, do: restart"),
                 5 => format!("who: {gnb}, do: disconnect"),
+                6 => format!("for: {lasts}ms, who: {gnb}, do: weaken, by: 70"),
+                7 => format!(
+                    "for: {lasts}ms, who: {gnb}, do: weaken, by: {{from: 20, to: 90}}, ramp: 5s"
+                ),
                 _ => "who: amf, do: restart".to_owned(),
             };
             writeln!(steps, "  z-{number}: {{at: {at}ms, {what}}}").unwrap();

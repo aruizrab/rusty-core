@@ -68,8 +68,8 @@ pub use radio::{Movement, Neighbors, Radio, Site};
 pub use server::{RecordingsConfiguration, RunLimitsConfiguration, ServerConfiguration, TlsFiles};
 pub use start::{Anchor, Span, Start, When};
 pub use timeline::{
-    FlowChange, NamedStep, Part, PhoneRate, PolicyChange, RateChange, Repeat, Spread, Stage, Step,
-    What, Who, Withdrawal,
+    Decibels, FlowChange, NamedStep, Part, PhoneRate, PolicyChange, RateChange, Repeat, Spread,
+    Stage, Step, What, Who, Withdrawal,
 };
 pub use traffic::{BurstSize, FirstBurst, GroupStream, GroupTraffic, Source, traffic_key};
 pub use user_plane::{Upf, UpfChoice, UpfLimits};

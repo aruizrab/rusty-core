@@ -206,6 +206,17 @@ fn fault_effect(effect: &FaultEffect<'_, Message>, names: &BTreeMap<NodeId, Stri
         FaultEffect::Restarted => "loses its state and starts again".to_owned(),
         FaultEffect::Failed => "fails without a word".to_owned(),
         FaultEffect::Started => "starts again without its state".to_owned(),
+        FaultEffect::Weakened { by, over } => {
+            let level = match by {
+                0 => "as strong as usual".to_owned(),
+                _ => format!("{}.{:02} dB weaker than usual", by / 100, by % 100),
+            };
+            if over.is_zero() {
+                format!("is {level} from now on")
+            } else {
+                format!("gets {level} within {over:?}")
+            }
+        }
         FaultEffect::Disconnected { from } => {
             format!("loses its association with {}", name(names, *from))
         }
@@ -678,7 +689,7 @@ const fn no_handover(why: gnb::WhyNoHandover) -> &'static str {
         WhyNoHandover::AlreadyThere => "the phone is there already",
         WhyNoHandover::NoConnection => "the phone has no connection",
         WhyNoHandover::NoSession => "the phone has no data session",
-        WhyNoHandover::NotHeard => "the phone never hears that gNB",
+        WhyNoHandover::NotHeard => "the phone does not hear that gNB",
         WhyNoHandover::NotNeighbor => "phones cannot go there from here",
         WhyNoHandover::Busy => "its last handover is not finished",
         WhyNoHandover::NotSent => "the AMF cannot be asked",
@@ -2190,7 +2201,7 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
         ue::Event::NoCell => "hears no gNB that it may use".to_owned(),
         ue::Event::CellFound { at } => format!("hears {} again", name(names, *at)),
         ue::Event::CameBack => "is back after it vanished".to_owned(),
-        ue::Event::NotHeard => "did not hear that, because it vanished".to_owned(),
+        ue::Event::NotHeard => "did not hear that, because it vanished or hears no gNB".to_owned(),
         ue::Event::Misbehaves(how) => format!("starts to {}", misbehavior(*how)),
         ue::Event::NothingToReplay => "has sent nothing that it could replay".to_owned(),
         ue::Event::AboveRate {
