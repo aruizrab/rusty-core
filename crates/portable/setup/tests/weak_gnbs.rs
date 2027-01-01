@@ -197,6 +197,23 @@ fn a_phone_that_rests_goes_elsewhere_or_waits() {
         (42_000, "rests"),
     ];
     assert_eq!(run_with("[west]", &[ice, after]), expected);
+
+    // It asks nobody to come back while it hears nobody, and gives up after two seconds.
+    let expected = [
+        (1000, "registered"),
+        (4000, "rests"),
+        (10_000, "no cell"),
+        (22_000, "not resumed"),
+        (30_000, "cell found"),
+        (30_000, "registered"),
+        (30_000, "answered"),
+        (32_000, "rests"),
+        (40_000, "resumed"),
+        (40_000, "answered"),
+        (42_000, "rests"),
+    ];
+    let steps = [ice, "early: {at: 20s, who: one, do: ping}", after];
+    assert_eq!(run_with("[west]", &steps), expected);
 }
 
 #[test]
@@ -610,4 +627,82 @@ fn nobody_blames_a_phone_for_what_happens_while_it_is_away() {
             }
         }
     }
+}
+
+/// It is at the edge of the one in the east, which would take it.
+#[test]
+fn no_phone_changes_to_a_better_gnb_that_is_too_weak() {
+    let yaml = TWO.replacen("GNBS", "[west, east]", 1);
+    let yaml = yaml.replacen("x: 400", "x: 600", 1);
+    let yaml = yaml.replacen("urban_macro", "urban_macro, lowest_level: -95", 1);
+    let ice = "  ice: {at: 10s, who: west, do: weaken, by: 75}\n";
+    let (_, log) = run_all(&format!("{yaml}{ice}"));
+    let expected = [
+        (1000, "registered"),
+        (11_000, "link failed"),
+        (11_000, "no cell"),
+        (16_000, "let go"),
+    ];
+    assert_eq!(log.said, expected);
+}
+
+/// The levels for a second gNB would allow it.
+#[test]
+fn no_phone_adds_a_second_gnb_that_is_too_weak() {
+    for (lowest, uses_two) in [(-140, true), (-95, false)] {
+        let yaml = TWO.replacen("GNBS", "[west, east], two_gnbs: 100%", 1);
+        let yaml = yaml.replacen("x: 400", "x: 600", 1);
+        let second = "second_gnb: {add_above: -120, drop_below: -125}";
+        let yaml = yaml.replacen(
+            "urban_macro",
+            &format!("urban_macro, lowest_level: {lowest}, {second}"),
+            1,
+        );
+        let open = "open_session_after: 1s";
+        let yaml = yaml.replacen(open, &format!("{open}{TRAFFIC}"), 1);
+        let (_, log) = run_all(&yaml);
+        let found = log.said.iter().any(|(_, said)| *said == "uses two");
+        assert_eq!(found, uses_two, "{:?}", log.said);
+    }
+}
+
+/// So the gNB does not call it for each packet that comes meanwhile.
+#[test]
+fn a_phone_without_a_connection_does_not_listen_to_a_gnb_that_is_too_weak() {
+    let yaml = TWO.replacen("GNBS", "[west]", 1);
+    let area = "tracking_area: \"000001\"";
+    let yaml = yaml.replacen(area, &format!("{area}, inactivity_timer: 2s"), 1);
+    let open = "open_session_after: 1s";
+    let seldom = TRAFFIC.replace("1s", "5s");
+    let yaml = yaml.replacen(open, &format!("{open}{seldom}"), 1);
+    let ice = "  ice: {at: 10s, for: 20s, who: west, do: weaken, by: 90}\n";
+    let (_, log) = run_all(&format!("{yaml}{ice}"));
+    let has = |what: &str| log.said.iter().any(|(_, said)| *said == what);
+    assert!(has("no cell") && has("cell found"), "{:?}", log.said);
+    assert!(!has("link failed") && !has("not heard"), "{:?}", log.said);
+}
+
+#[test]
+fn what_does_not_change_has_no_ramp() {
+    let steps = ["same: {at: 10s, who: west, do: weaken, by: 0, ramp: 10s}"];
+    let (_, log) = run("[west]", &steps);
+    assert_eq!(log.changes, [(10_000, 0, Duration::ZERO)]);
+}
+
+/// The level of a cell has to be above the lowest one (TS 38.304 §5.2.3.2). This one sinks by a hundredth of a dB
+/// from each measurement to the next.
+#[test]
+fn a_gnb_at_exactly_the_lowest_level_is_too_weak() {
+    let (_, log) = run("[west]", &[]);
+    let lowest = log.levels[&2000].1.div_euclid(100);
+    let yaml = TWO.replacen("GNBS", "[west]", 1).replacen(
+        "urban_macro",
+        &format!("urban_macro, lowest_level: {lowest}"),
+        1,
+    );
+    let sinks = "  ice: {at: 10s, who: west, do: weaken, by: 1, ramp: 20s}\n";
+    let (_, log) = run_all(&format!("{yaml}{sinks}"));
+    let reached = (log.levels.iter()).find(|(_, (_, level))| *level == lowest * 100);
+    let (at, _) = reached.unwrap();
+    assert_eq!(log.said[1], (at + 1000, "link failed"));
 }
