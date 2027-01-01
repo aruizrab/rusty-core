@@ -11,14 +11,13 @@ says how a new section is made.
 Some streams of a phone can have [flows of their own](docs/scenarios.md#flows-of-their-own) in its data session, also with a guaranteed
 rate, so that a call does not share the rate of a download. New [measurements](docs/datasets.md#measurements) say how busy the cells, links
 and functions with a limit were, and how long things waited there. A step can [wait](docs/scenarios.md#waiting-for-something-to-happen)
-until one of them is full. The [skill for AI agents](docs/ai-agents.md) teaches how to control a
-live core.
+until one of them is full. The [skill for AI agents](docs/ai-agents.md) teaches how to control a live core.
 
 **If you used 0.7.0:**
 
-- **Scenario files** stay in `format: 2`. Steps that [wait](docs/scenarios.md#waiting-for-something-to-happen) until a cell has too many phones,
-  or until packets are dropped because of a rate or the data of a contract, need `kind: limit` instead of `kind: reported`. `rusty-core validate`
-  says so, but it cannot for packets that a UPF drops: there, such a step never begins. It also refuses a `queue` in a step that lets nothing
+- **Scenario files** stay in `format: 2`. Steps that [wait](docs/scenarios.md#waiting-for-something-to-happen) until the number of
+  phones in a cell is full or has room again, or until packets are dropped because of a rate or the data of a contract, need `kind: limit` instead of `kind: reported`. `rusty-core validate`
+  says so, but it cannot at a UPF, which drops packets for other reasons too: there, such a step does not begin any more for these. It also refuses a `queue` in a step that lets nothing
   wait, such as `at_once: none, queue: 5`, unless another step sets it again.
 - **Exit codes:** a run without faults whose only limits are [short delays](docs/scenarios.md#runs-with-short-delays), of up to 100 ms, is checked at its
   end now like one without. If something is wrong then, `sim` gives 3 and the dataset is not valid. Before, `sim` gave 0 and only said what would be wrong.
