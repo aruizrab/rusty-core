@@ -338,6 +338,27 @@ fn a_step_waits_until_a_link_of_a_upf_is_full() {
     assert!(log.pings.contains_key("viewers-1"));
 }
 
+/// Nor does it matter if the gNB has the rate and the UPF the queue.
+#[test]
+fn a_queue_of_a_upf_can_go_with_the_rate_of_a_gnb() {
+    let parse = |gnb: &str| {
+        let edge = "    edge:\n      limits: {links: {n3: {queue: 1MB}}}\n";
+        let rate = format!("  {gnb}:\n    limits: {{links: {{n3: {{rate: 1Gbps}}}}}}\n");
+        let yaml = EXAMPLE.replacen("    edge:\n", edge, 1);
+        Scenario::parse(&yaml.replacen(&format!("  {gnb}:\n"), &rate, 1))
+    };
+    let scenario = parse("west").unwrap();
+    let mut upfs = scenario.network.upfs.values();
+    let edge = upfs.find_map(|upf| upf.limits.as_ref()).unwrap();
+    let link = edge.n3_to.values().next().unwrap();
+    assert!(link.rate.is_some());
+    assert_eq!(link.queue, Some(1_000_000));
+
+    // This UPF does not reach the other gNB.
+    let problems = parse("east").unwrap_err();
+    assert!(problems[0].message.starts_with("nothing ever waits here"));
+}
+
 /// A gNB can leave the rate to its UPF, as it can leave it to the section.
 #[test]
 fn a_queue_of_a_gnb_can_go_with_the_rate_of_its_upf() {

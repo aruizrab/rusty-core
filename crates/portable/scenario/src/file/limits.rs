@@ -680,9 +680,18 @@ impl File {
                 (written.links.each().into_iter()).map(|(on, link)| (on, link, &limits.links)),
             );
         }
-        let upfs = self.upfs().into_iter().flatten();
-        let upfs = upfs.filter_map(|(_, upf)| upf.value.limits.as_ref());
-        let upfs: Vec<_> = upfs.map(|own| (own, own.links(&usual))).collect();
+        let upfs = self.upfs().into_iter().flatten().filter_map(|(name, upf)| {
+            let written = upf.value.limits.as_ref()?;
+            let mut limits = written.links(&usual);
+            // A gNB can have the rate for a queue of its UPF.
+            if written.links.n3.queue.is_some()
+                && let Some(link) = self.n3_to_gnbs(name, &upf.value, &usual)
+            {
+                limits.insert(FaultInterface::N3, link);
+            }
+            Some((written, limits))
+        });
+        let upfs: Vec<_> = upfs.collect();
         for (written, limits) in &upfs {
             links.extend((written.links.each().into_iter()).map(|(on, link)| (on, link, limits)));
         }
@@ -707,6 +716,16 @@ impl File {
             .filter(|(upf, _)| self.is_connected(upf, name))
             .map(|(_, upf)| Self::usual_link(usual, FaultInterface::N3, Some(&upf.value)))
             .map(|of_upf| gnb.n3_limits(of_upf));
+        links.max_by_key(|link| link.rate.is_some())
+    }
+
+    /// The same for a UPF and the gNBs that it reaches.
+    fn n3_to_gnbs(&self, name: &Name, upf: &UpfFile, usual: &Limited) -> Option<LinkLimits> {
+        let of_upf = Self::usual_link(usual, FaultInterface::N3, Some(upf));
+        let gnbs = self.gnbs.iter();
+        let links = gnbs
+            .filter(|(gnb, _)| self.is_connected(name, gnb))
+            .map(|(_, gnb)| gnb.n3_limits(of_upf));
         links.max_by_key(|link| link.rate.is_some())
     }
 
