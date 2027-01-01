@@ -38,6 +38,12 @@ struct Known {
     /// The phone may ask for such a slice, and the network has not accepted anything since.
     #[serde(default)]
     has_room: bool,
+    /// Those that were full, and that the phone may ask for again. It has not heard since whether it gets them.
+    #[serde(default)]
+    sought: Vec<Snssai>,
+    /// Whether the phone got one of them when the slices that it may use last changed.
+    #[serde(default)]
+    found_room: bool,
     /// Where it registered last.
     area: Vec<Tai>,
 }
@@ -144,6 +150,7 @@ impl Slices {
         if let Some(known) = &mut self.0 {
             let is_new = |slice| refused.iter().all(|it| it.slice != slice);
             known.refused.retain(|old| is_new(old.slice));
+            known.sought.retain(|slice| is_new(*slice));
             // Only what the phone could ask for matters, so there are never more than it wants.
             let wanted = refused.iter().filter(|it| known.wanted.contains(&it.slice));
             let now = ctx.now();
@@ -168,7 +175,16 @@ impl Slices {
         };
         known.is_full = None;
         let (before, now) = (known.refused.len(), ctx.now());
-        (known.refused).retain(|refused| refused.until.is_none_or(|until| until > now));
+        let Known {
+            refused, sought, ..
+        } = &mut **known;
+        refused.retain(|refused| {
+            let waits = refused.until.is_none_or(|until| until > now);
+            if !waits && !sought.contains(&refused.slice) {
+                sought.push(refused.slice);
+            }
+            waits
+        });
         known.has_room = known.refused.len() < before;
         known.wait_for_room(ctx);
         known.has_room
@@ -201,8 +217,16 @@ impl Slices {
     pub(crate) fn switched_off(&mut self, ctx: &mut Ctx<'_>) {
         if let Some(known) = &mut self.0 {
             known.refused.clear();
+            known.sought.clear();
             known.wait_for_room(ctx);
         }
+    }
+
+    /// Whether the phone lost this slice because there was room in one that it prefers.
+    pub(crate) fn is_left_for_better(&self, slice: Option<Snssai>) -> bool {
+        (self.0.as_ref()).is_some_and(|known| {
+            known.found_room && slice.is_some_and(|it| !known.allowed.contains(&it))
+        })
     }
 }
 
@@ -269,6 +293,9 @@ impl Known {
 
     fn allow(&mut self, allowed: &[Snssai]) {
         self.allowed = allowed.to_vec();
+        let before = self.sought.len();
+        self.sought.retain(|slice| !allowed.contains(slice));
+        self.found_room = self.sought.len() < before;
         (self.refused).retain(|refused| !allowed.contains(&refused.slice));
     }
 

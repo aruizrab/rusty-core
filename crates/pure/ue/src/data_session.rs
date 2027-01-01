@@ -1195,11 +1195,18 @@ impl Phone {
         if let Some(transaction) = transaction {
             sessions.closed.insert(id, transaction);
         }
-        if let State::Open(_) = entry.state {
+        if let State::Open(session) = &entry.state {
             let cause = command.as_ref().map(|command| command.cause);
             // Without a readable cause, nothing speaks against it.
             let cause = cause.unwrap_or(SmCause::NetworkFailure);
-            self.retries.released(entry.wanted(id), cause);
+            // It goes on in the other slice. That is our choice.
+            let goes_on = cause == SmCause::RegularDeactivation
+                && self.slices.is_left_for_better(session.slice);
+            if goes_on && entry.asks_again {
+                self.retries.lost(entry.wanted(id));
+            } else {
+                self.retries.released(entry.wanted(id), cause);
+            }
         }
         let reason = match command {
             Ok(ReleaseCommand { cause, back_off }) => {

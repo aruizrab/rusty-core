@@ -63,21 +63,31 @@ impl File {
             }
         }
     }
-    /// Says which phones never get a slice, because phones are counted in their default one and they ask for none
-    /// (TS 24.501 §5.5.1.2.4).
+    /// Says which phones never get a slice, because phones are counted in their default one and they ask for none that
+    /// they can get (TS 24.501 §5.5.1.2.4).
     pub(super) fn admission_hints(&self, hints: &mut Problems) {
         let Some(nsacf) = &self.network.nsacf else {
             return;
         };
         let first = self.network.slices.value.first().map(|slice| slice.value);
+        let slices = self.slices_of_network();
         let phones = self.phones.values();
         let phones = phones
-            .filter(|phone| phone.requested_slices.is_none())
+            .filter(|phone| {
+                let mut wanted = phone.requested_slices.iter().flat_map(|it| &it.value);
+                !wanted.any(|slice| slices.contains(&slice.value))
+            })
             .map(|phone| (phone.supi.referenced, first));
         let groups = self.groups.values();
         let portions = groups.flat_map(|group| group.portions(&self.profiles));
         let portions = portions
-            .filter(|portion| portion.requested_slices().next().is_none())
+            .filter(|portion| {
+                let has = |slice| match portion.only_slice() {
+                    Some(only) => only == slice,
+                    None => slices.contains(&slice),
+                };
+                !portion.requested_slices().any(has)
+            })
             .map(|portion| (portion.at, portion.only_slice().or(first)));
         for (at, slice) in phones.chain(portions) {
             let limits = nsacf.slices.value.0.iter();

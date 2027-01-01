@@ -217,6 +217,7 @@ What a phone could not do is only a `note` if something that had happened by the
 - The phone had [misbehaved](scenarios.md#misbehaving-phones) since it was last told to register, or at that moment. That it had nothing
   to replay still counts.
 - Its slice had [gone away](scenarios.md#slices-that-go-away), in any tracking area.
+- A slice had been [full](scenarios.md#slices-that-are-full) for it.
 
 A phone that wanted to use its data session at a gNB that its [UPF](scenarios.md#upfs-and-servers) does not reach
 is always a `note` too, with the packets that it missed because of that, unless the data session has ended since. That is why it has less

@@ -2,9 +2,10 @@
 #
 # Ten cameras ask for slice 2, which the operator sold for at most six devices and eight data sessions. The other four
 # hear that it is full, and get slice 1 for now. They ask again after the time that the network tells
-# them, and get in once half of the cameras have left after 60 s. Then they lose their sessions in slice 1.
+# them, and get in once half of the cameras have left after 60 s. Then they lose their sessions in slice 1, and open
+# them again in slice 2.
 # Each camera also wants a second data session. In slice 2, only two of them get one.
-# The event table has a row of the kind "Full" from the NSACF for each time that there was no room.
+# The event table has a row with the name "Full" from the NSACF for each time that there was no room.
 # The format is described in docs/scenarios.md.
 format: 2
 seed: 1

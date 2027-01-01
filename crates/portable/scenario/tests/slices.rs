@@ -286,6 +286,9 @@ fn a_hint_says_who_has_to_ask_for_a_counted_slice() {
         panic!("not one hint");
     };
     assert!(hint.contains("requested_slices: [\"1\"]"), "{hint}");
+    // The network does not have this one, so they get their default slice.
+    let unknown = "    requested_slices: [\"3\"]\n";
+    assert_eq!(hints(limited, unknown), std::slice::from_ref(hint));
     assert_eq!(hints(limited, requested), Vec::<String>::new());
     assert_eq!(hints(limited, "    slice: \"2\"\n"), Vec::<String>::new());
     assert_eq!(

@@ -12,7 +12,7 @@ use rusty_core_nsacf as nsacf;
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
 use rusty_core_smf as smf;
-use rusty_core_types::{Supi, collections::BTreeSet};
+use rusty_core_types::{PduSessionId, Supi, collections::BTreeSet};
 use rusty_core_ue as ue;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/full-slice.yaml");
@@ -31,6 +31,8 @@ struct Log {
     /// How many phones and sessions went on without an answer.
     not_counted: [usize; 2],
     messages: usize,
+    /// Which data sessions phones lost when they got into the slice after all, and which of them they opened again.
+    moved: [BTreeSet<(NodeId, PduSessionId)>; 2],
     /// The phones that are registered now.
     registered: BTreeSet<NodeId>,
 }
@@ -58,6 +60,15 @@ impl Observer<AnyNode> for Log {
             }
             EventKind::Reported(Event::Phone(ue::Event::Registered { .. })) => {
                 self.registered.insert(event.node);
+            }
+            EventKind::Reported(Event::Phone(ue::Event::WillOpenAgain { session, .. })) => {
+                self.moved[0].insert((event.node, *session));
+            }
+            EventKind::Reported(Event::Phone(ue::Event::SessionOpened { session, .. })) => {
+                let place = (event.node, *session);
+                if self.moved[0].contains(&place) {
+                    self.moved[1].insert(place);
+                }
             }
             EventKind::Sent { message, .. }
                 if matches!(message.with_keys(), Message::Nnsacf(_)) =>
@@ -91,9 +102,19 @@ fn a_full_slice_takes_others_when_some_have_left() {
     assert_eq!(log.most, [6, 8]);
     assert_eq!(log.registered.len(), 10);
     assert_eq!(log.turned_away.len(), 4);
-    assert_eq!(log.sessions_refused.len(), 4);
+    // Four of the first six, and one that got in later.
+    assert_eq!(log.sessions_refused.len(), 5);
     // Two of the four are not among those who left, and got in later.
     assert_eq!(log.turned_away.intersection(&log.admitted).count(), 2);
+}
+
+/// They had them in their default slice, which they lose.
+#[test]
+fn phones_that_got_in_later_open_their_sessions_again() {
+    let (log, wrong) = run(&EXAMPLE.replace(", sessions: 8", ""));
+    assert_eq!(wrong, Vec::<String>::new());
+    let [lost, back] = log.moved;
+    assert_eq!((lost.len(), &back), (4, &lost));
 }
 
 #[test]

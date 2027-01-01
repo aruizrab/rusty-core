@@ -203,7 +203,7 @@ impl File {
         }
     }
 
-    fn slices_of_network(&self) -> BTreeSet<Snssai> {
+    pub(super) fn slices_of_network(&self) -> BTreeSet<Snssai> {
         let slices = self.network.slices.value.iter();
         slices.map(|slice| slice.value).gather()
     }

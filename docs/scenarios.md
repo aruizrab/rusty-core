@@ -484,7 +484,8 @@ A slice needs one of the two. This is what happens when it is full:
   The core rejects a phone that could get nothing else. If it has no `requested_slices`, `validate` says so, and it does not
   come back by itself.
 - If the phone asked for `requested_slices` and gets one of them later, it can lose the default slice that it had meanwhile,
-  and its data sessions there end.
+  and its data sessions there end. It [asks for them again](#sessions-that-a-phone-asks-for-again), and gets them in the
+  other slice.
 - A data session that finds no room is refused with `InsufficientSliceResources`. The phone
   [asks for it again](#sessions-that-a-phone-asks-for-again) later.
 - Phones without a connection count as long as the core has them registered, so one that vanished keeps its place until
@@ -787,7 +788,7 @@ sessions.
 
 A phone that wants a session and does not have it asks for it again by itself, and says so with `WillOpenAgain`. That is
 so after the network did not answer, refused the session for a reason that passes, such as too little room, or lost it, for
-example in a [restart](#faults), and after the phone had to register anew because the core did not know it any more.
+example in a [restart](#faults), after it got a slice that had been [full](#slices-that-are-full), and after the phone had to register anew because the core did not know it any more.
 
 - **It waits longer each time**: a random time between 5 and 10 seconds, then between 10 and 20 seconds, and so on up to
   between 5 and 10 minutes. Once it has the session, that starts anew. If the network says how long to wait, this time comes
