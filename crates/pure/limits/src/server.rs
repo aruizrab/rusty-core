@@ -441,6 +441,20 @@ mod tests {
         assert!(server.is_idle(at(38)));
     }
 
+    /// A place is free as soon as its own others are done, whichever place has been busy for longer.
+    #[test]
+    fn places_get_free_in_any_order() {
+        let [tenth, half] = [10_000, 50_000].map(|it| Busy::new(NonZeroU32::new(it).unwrap()));
+        let mut server = Server::new(TWO);
+        server.push(at(0), (millis(10), tenth), 'a');
+        server.push(at(0), (millis(20), half), 'b');
+        assert_eq!(server.pop(at(10), char::clone).unwrap().item, 'a');
+        assert_eq!(server.pop(at(20), char::clone).unwrap().item, 'b');
+        assert_eq!(server.next_time(), Some(at(40)));
+        assert_eq!((server.handles(at(39)), server.handles(at(40))), (2, 1));
+        assert_eq!((server.handles(at(99)), server.handles(at(100))), (1, 0));
+    }
+
     /// Those that had to wait for longer can now be the first that leave a place.
     #[test]
     fn a_change_can_turn_the_order_of_the_others() {

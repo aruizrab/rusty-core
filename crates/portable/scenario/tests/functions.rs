@@ -313,7 +313,7 @@ fn a_part_of_the_phones_gets_a_part_of_the_limits() {
     let whole = parse(EXAMPLE);
     let scenario = scaled(
         "\"0.25%\"",
-        "who: upf, queue: 400, user_plane: {packets: 10000, queue: 10kB}",
+        "who: upf, queue: 400, user_plane: {packets: 10000, rate: 400Mbps, queue: 10kB}",
     );
     assert_eq!(
         (whole.limits.scale.parts(), scenario.limits.scale.parts()),
@@ -337,7 +337,11 @@ fn a_part_of_the_phones_gets_a_part_of_the_limits() {
     let numbers = (packets.packets, packets.rate, packets.queue);
     assert_eq!(
         numbers,
-        (Some(NewLimit::Is(25)), None, Some(NewLimit::Is(2_000)))
+        (
+            Some(NewLimit::Is(25)),
+            BitRate::new(1_000_000).map(NewLimit::Is),
+            Some(NewLimit::Is(2_000))
+        )
     );
 
     // A share is of what is smaller already.
@@ -352,6 +356,12 @@ fn a_part_of_the_phones_gets_a_part_of_the_limits() {
     for scale in ["100%", "100.000%"] {
         let all = parse(&with("limits:\n", &format!("limits:\n  scale: {scale}\n")));
         assert_eq!(all.limits, whole.limits);
+        // Recordings without it stay as they are.
+        assert!(
+            !serde_json::to_string(&all.limits)
+                .unwrap()
+                .contains("scale")
+        );
     }
 }
 

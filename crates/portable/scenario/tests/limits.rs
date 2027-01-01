@@ -586,7 +586,10 @@ fn a_share_on_xn_is_of_what_the_sender_has() {
 fn a_part_of_the_phones_gets_a_part_of_each_cell_and_link() {
     let step =
         "at: 1s, who: town, do: change_limits, uplink: 10Mbps, phones: 7, delay: 1ms, queue: 3kB";
-    let yaml = steps(&[step]).replacen("limits:\n", "limits:\n  scale: 10%\n", 1);
+    let other = "at: 1s, who: village, do: change_limits, downlink: 20Mbps";
+    let wire =
+        "at: 1s, who: {interface: n3}, do: change_limits, rate: 300Mbps, delay: 2ms, queue: 1MB";
+    let yaml = steps(&[step, other, wire]).replacen("limits:\n", "limits:\n  scale: 10%\n", 1);
     let scenario = parse(&yaml);
     let cell = scenario.limits.all.cell;
     assert_eq!((cell.downlink, cell.uplink), (mbps(40), mbps(5)));
@@ -621,6 +624,22 @@ fn a_part_of_the_phones_gets_a_part_of_each_cell_and_link() {
     assert_eq!(
         (change.delay, change.queue),
         (Some(NewLimit::Is(millis(1))), is(3_000))
+    );
+    let What::ChangeLimits(LimitChange::Cell { change, .. }) = &scenario.timeline["s2"].what else {
+        panic!("{:?}", scenario.timeline["s2"]);
+    };
+    assert_eq!(change.downlink, mbps(2).map(NewLimit::Is));
+    let What::ChangeLimits(LimitChange::Links { change, .. }) = &scenario.timeline["s3"].what
+    else {
+        panic!("{:?}", scenario.timeline["s3"]);
+    };
+    assert_eq!(
+        (change.rate, change.delay, change.queue),
+        (
+            mbps(30).map(NewLimit::Is),
+            Some(NewLimit::Is(millis(2))),
+            is(100_000)
+        )
     );
 }
 

@@ -474,3 +474,14 @@ const fn of_user_plane(node: NodeId) -> Where {
         peer: None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_cannot_be_read_counts_as_one_of_a_phone() {
+        assert!(is_of_phone(&Message::N2(vec![0xff])));
+        assert!(is_of_phone(&Message::N4(Datagram(vec![0xff]))));
+    }
+}

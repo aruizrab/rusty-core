@@ -574,6 +574,20 @@ fn a_scaled_function_is_busy_for_phones_that_are_not_there() {
     assert!(busy.iter().all(|(_, percent)| *percent >= 50), "{busy:?}");
 }
 
+/// Once it is done for the last one of them, it is free.
+#[test]
+fn a_scaled_function_is_free_after_its_work() {
+    let limits = "limits: {scale: 10%, functions: {amf: {time: 10ms}}}\n\ngnbs:\n";
+    let run = run(&changed(PING, "gnbs:\n", limits));
+    let busy = run.values("Limit.Use");
+    // After 2 s, the phone opens a data session. Its pings are nothing for the AMF.
+    assert!(
+        busy.iter().any(|&(end, percent)| end == 3 && percent > 0),
+        "{busy:?}"
+    );
+    assert!(busy.ends_with(&[(4, 0), (5, 0)]), "{busy:?}");
+}
+
 /// It has nothing to do any more after a restart.
 #[test]
 fn a_scaled_function_that_restarts_is_not_busy() {

@@ -365,6 +365,32 @@ fn upfs_take_no_longer_if_few_phones_are_there() {
     assert_eq!(whole, part);
 }
 
+/// What finds no room in the queue is lost too while a function is busy for phones that are not there.
+#[test]
+fn a_queue_is_full_while_a_function_is_busy_for_others() {
+    let limits = "{scale: 1%, functions: {amf: {time: 20ms, queue: 100}}}";
+    let yaml = CROWD
+        .replacen("{functions: {amf: {time: 5ms}}}", limits, 1)
+        .replacen("count: 600", "count: 10", 1)
+        .replacen("over: 4s", "over: 1s", 1);
+    let mut simulation = simulation(&yaml);
+    let mut seen = Seen::default();
+    simulation
+        .sim
+        .run_until(Time::from_nanos(2_900_000_000), &mut seen);
+    // Each message takes 2 s, so that of the first phone is the only one that it handles, and one of the others waits.
+    let amf = node(&simulation, "amf");
+    let handled = seen.handled[&amf].iter();
+    assert_eq!(
+        handled
+            .filter(|time| **time > Time::from_nanos(1_000_000_000))
+            .count(),
+        1
+    );
+    // The first one also answers the AMF.
+    assert_eq!(seen.dropped[&(amf, Limit::Function)], 9);
+}
+
 /// A message that takes no time waits too while a function is busy for phones that are not there.
 #[test]
 fn nothing_passes_a_function_that_is_busy_for_others() {
