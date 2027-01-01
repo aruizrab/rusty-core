@@ -263,6 +263,7 @@ fn the_host_begins_no_traffic_for_phones_outside() {
             number: 0,
             burst: 0,
             revision: 0,
+            is_habit: false,
         },
     };
     let packet = order.encode();

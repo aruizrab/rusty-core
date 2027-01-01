@@ -27,7 +27,7 @@ env:
 # Outside of pull requests each run has its own groups, so that every commit on main gets all checks.
 jobs:
   rust:
-    name: Format, lint, test, docs
+    name: Format, lint, test
     concurrency:
       group: ci-rust-${{ github.event.pull_request.number || github.run_id }}-${{ github.event.pull_request.draft }}
       cancel-in-progress: true
@@ -49,11 +49,31 @@ jobs:
       - run: scripts/version-tests.sh
       - run: cargo test --workspace --all-features --locked
       - run: scripts/check-presets.sh
+
+  # Apart from the tests, because both together came close to the limit on GitHub's slower machines.
+  examples:
+    name: Example scenarios and docs
+    concurrency:
+      group: ci-examples-${{ github.event.pull_request.number || github.run_id }}-${{ github.event.pull_request.draft }}
+      cancel-in-progress: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install # Reads rust-toolchain.toml.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo run --locked -- sim scenarios/one-gnb.yaml
       - run: cargo run --locked -- sim scenarios/one-registration.yaml
       - run: cargo run --locked -- sim scenarios/one-ping.yaml
       - run: cargo run --locked -- sim scenarios/mixed-group.yaml
       - run: cargo run --locked -- sim scenarios/devices.yaml
+      - run: cargo run --locked -- sim scenarios/people.yaml
       - run: cargo run --locked -- sim scenarios/two-groups.yaml
       - run: cargo run --locked -- sim scenarios/crowd.yaml
       - run: cargo run --locked -- sim scenarios/dead-battery.yaml
@@ -72,6 +92,8 @@ jobs:
       - run: cargo run --locked -- sim scenarios/traffic.yaml
       - run: cargo run --locked -- sim scenarios/apps.yaml
       - run: cargo run --locked -- sim scenarios/show.yaml
+      - run: cargo run --locked -- sim scenarios/day.yaml
+      - run: cargo run --locked -- sim scenarios/infected-cameras.yaml
       - run: cargo run --locked -- sim scenarios/several-upfs.yaml
       - run: cargo run --locked -- sim scenarios/moving-phones.yaml
       - run: cargo run --locked -- sim scenarios/single-phones.yaml
@@ -391,7 +413,7 @@ jobs:
   ci:
     name: ${{ github.event.pull_request.draft && 'quick checks of a draft' || 'ci' }}
     if: always()
-    needs: [rust, codec, sctp, repeatable, browser, console, scale, container, unused, dependencies, workflows]
+    needs: [rust, examples, codec, sctp, repeatable, browser, console, scale, container, unused, dependencies, workflows]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}

@@ -22,7 +22,7 @@ use rusty_core_codec::{
 };
 use rusty_core_node::Time;
 use rusty_core_types::Random;
-use rusty_core_ue::{App, Command, Config, Event, Traffic};
+use rusty_core_ue::{App, Command, Config, Event, NewTraffic, Traffic};
 
 const SECOND: Duration = Duration::from_secs(1);
 const STEP: Duration = Duration::from_millis(1);
@@ -73,7 +73,7 @@ fn traffic(streams: &[(&str, u8, Stream)]) -> Traffic {
 fn change(change: u32, streams: &[(&str, u8, Stream)]) -> Command {
     Command::ChangeTraffic {
         change,
-        traffic: Box::new(traffic(streams)),
+        to: NewTraffic::Streams(Box::new(traffic(streams))),
     }
 }
 

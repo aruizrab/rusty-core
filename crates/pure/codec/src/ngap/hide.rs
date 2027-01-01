@@ -163,6 +163,7 @@ fn parts(message: &Message) -> Parts<'_> {
             reports: _,
             key,
             nas,
+            slice_rates: _,
         }) => Parts {
             key: Some(key),
             nas: nas.iter().collect(),
@@ -188,6 +189,7 @@ fn parts(message: &Message) -> Parts<'_> {
             assistance: _,
             reports: _,
             guami: _,
+            slice_rates: _,
         }) => Parts {
             key: Some(next_hop),
             container: Some(container),

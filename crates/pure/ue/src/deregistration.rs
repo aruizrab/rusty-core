@@ -384,7 +384,7 @@ impl Phone {
         self.expect_release(ctx);
         match cause {
             // The phone could only ask for the slices again that it may not use.
-            Some(GmmCause::NoNetworkSlicesAvailable) => gone(known, departure, ctx),
+            Some(GmmCause::NoNetworkSlicesAvailable) => self.stay_away(known, departure, ctx),
             Some(cause) if forbids_area(cause) => {
                 ctx.emit(|| Event::Deregistered(departure));
                 State::Deregistered(Deregistered {
@@ -398,7 +398,7 @@ impl Phone {
                 | GmmCause::ServicesNotAllowed
                 | GmmCause::PlmnNotAllowed
                 | GmmCause::N1ModeNotAllowed,
-            ) => gone(Known::default(), departure, ctx),
+            ) => self.stay_away(Known::default(), departure, ctx),
             // The others count as faults of the network (§5.5.2.3.4 b).
             _ => {
                 ctx.emit(|| Event::Deregistered(departure));
@@ -409,6 +409,15 @@ impl Phone {
                 })
             }
         }
+    }
+
+    /// Stays away until it is told to register. An attack by habit ends with that, because the phone would
+    /// register after it.
+    fn stay_away(&mut self, known: Known, departure: Departure, ctx: &mut Ctx<'_>) -> State {
+        if self.misbehaves_in().is_some() {
+            self.behave(ctx);
+        }
+        gone(known, departure, ctx)
     }
 
     /// Registers again once the connection has ended.

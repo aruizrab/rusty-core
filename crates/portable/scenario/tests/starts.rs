@@ -412,6 +412,23 @@ fn a_rate_is_a_limit_too() {
 }
 
 #[test]
+fn the_rate_of_a_slice_is_a_limit_if_a_contract_has_one() {
+    let step = "b: {when: {kind: limit, limit: slice_rate, node: west}, who: amf, do: restart}";
+    for (rate, unset) in [
+        ("slice_rate: {\"1\": {downlink: 1Mbps}}", None),
+        (
+            "phone_rate: {downlink: 1Mbps}",
+            Some("no contract here has a `slice_rate`"),
+        ),
+    ] {
+        let contracts = format!("\ncontracts: {{basic: {{{rate}}}}}\nradio:\n");
+        let yaml = written(&[step]).replacen("\nradio:\n", &contracts, 1);
+        let message = Scenario::parse(&yaml).map_err(|problems| problems[0].message.clone());
+        assert_eq!(message.err().as_deref(), unset);
+    }
+}
+
+#[test]
 fn the_rate_of_a_flow_is_a_limit_too() {
     let step = "b: {when: {kind: limit, limit: flow_rate, node: NODE}, who: amf, do: restart}";
     let rates =

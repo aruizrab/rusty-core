@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use rusty_core_codec::session::{ArpPriority, BitRate, FiveQi, FlowRates, PriorityLevel};
 use rusty_core_types::{
-    Gather as _, Supi,
+    Gather as _, Snssai, Supi,
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
 };
 use serde::{Deserialize, Serialize};
@@ -23,6 +23,9 @@ pub struct Contract {
     /// The most of all data sessions of a phone together.
     #[serde(skip_serializing_if = "Rates::is_absent")]
     pub phone_rate: Rates,
+    /// The most of all data sessions of a phone in one slice together, with their flows with a guaranteed rate.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub slice_rate: BTreeMap<Snssai, Rates>,
     /// How the ordinary flow of each data session is treated.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub five_qi: Option<FiveQi>,

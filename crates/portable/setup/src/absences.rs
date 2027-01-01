@@ -67,7 +67,7 @@ impl Absences {
     pub(crate) fn ping_failed(&mut self, phone: NodeId, is_sent: bool, now: Time) {
         // Its data session can open long after the last one. Whether it is open at the end is checked.
         let is_too_early = !is_sent && self.is_behind(phone, now);
-        if is_too_early || self.touches_ping(phone, now) {
+        if is_too_early || self.was_away_lately(phone, now) {
             *self.pings.entry(phone).or_default() += 1;
         }
     }
@@ -75,7 +75,7 @@ impl Absences {
     /// How many pings may lack an answer, if `waiting` could still get one.
     pub(crate) fn excused_pings(&self, phone: NodeId, waiting: usize, now: Time) -> u64 {
         let excused = self.pings.get(&phone).copied().unwrap_or(0);
-        let under_way = if self.touches_ping(phone, now) {
+        let under_way = if self.was_away_lately(phone, now) {
             waiting
         } else {
             0
@@ -83,10 +83,12 @@ impl Absences {
         excused + under_way as u64
     }
 
-    /// Whether the phone heard no gNB at some time while a ping was under way that is given up now.
-    fn touches_ping(&self, phone: NodeId, now: Time) -> bool {
+    /// Whether the phone heard no gNB at some time while a ping was under way that is given up now, or up to ten seconds
+    /// before it was sent. So long, its gNB and the core may still do what they could not do meanwhile, and the phone may
+    /// wait before it registers anew (T3511, TS 24.501 §10.2).
+    pub(crate) fn was_away_lately(&self, phone: NodeId, now: Time) -> bool {
         self.until
             .get(&phone)
-            .is_some_and(|until| until.is_none_or(|until| until.after(PING_TIMEOUT) >= now))
+            .is_some_and(|until| until.is_none_or(|until| until.after(2 * PING_TIMEOUT) >= now))
     }
 }

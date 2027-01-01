@@ -139,7 +139,7 @@ impl Bench {
             match effect {
                 Effect::Send { to, message, .. } => sent.push((to, message)),
                 Effect::Emit { event, .. } => self.events.push(event),
-                Effect::SetTimer { id, timer } => {
+                Effect::SetTimer { id, timer, .. } => {
                     self.timers.push(timer);
                     self.running.push((id, timer));
                 }

@@ -152,6 +152,11 @@ impl Hook<AnyNode> for Between {
                 let absences = &mut self.expected.absences;
                 absences.ping_failed(event.node, is_sent, event.time);
             }
+            EventKind::Reported(Event::Gnb(
+                gnb::Event::PhoneConnected { phone, .. } | gnb::Event::PhoneRejected { phone, .. },
+            )) => {
+                self.expected.reaches_gnb(*phone);
+            }
             EventKind::Reported(Event::Gnb(gnb::Event::PhoneReleased {
                 phone,
                 reason: gnb::ReleaseReason::PhoneSilent,

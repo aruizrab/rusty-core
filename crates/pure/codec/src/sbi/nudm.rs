@@ -19,7 +19,7 @@ use super::{
     Challenge, Operation, RecoveryTime, Request, Response, ResponseTo, Resynchronization,
     SupiOrSuci,
 };
-use crate::session::{Ambr, Arp, FiveQi, PriorityLevel, SessionType, SscMode};
+use crate::session::{Ambr, Arp, FiveQi, PriorityLevel, SessionType, SliceRates, SscMode};
 
 pub use super::slices::{InvalidSlices, SubscribedSlices};
 
@@ -193,6 +193,7 @@ impl HideKeys for Message {
                     Ok(AccessData {
                         slices: _,
                         ue_ambr: _,
+                        slice_rates: _,
                     })
                     | Err(_),
             })
@@ -416,6 +417,10 @@ pub struct AccessData {
     /// limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ue_ambr: Option<Ambr>,
+    /// `subscribedUeSliceMbr` of its slices (§6.1.6.2.38): the most that all its sessions in one slice may use
+    /// together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slice_rates: Option<SliceRates>,
 }
 
 /// Asks which sessions a phone may have with one data network in one slice:

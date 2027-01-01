@@ -21,7 +21,7 @@ use super::{
     ies::{self, Presence, Sending},
     table::messages,
 };
-use crate::session::Ambr;
+use crate::session::{Ambr, SliceRates};
 
 /// A message that was decoded.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,6 +146,8 @@ messages! {
         38 Ignore Optional nas: NasPdu,
         /// Whether the gNB says when the phone starts and stops to rest.
         91 Ignore Optional reports: InactiveReports,
+        /// The most that it may use in some slices.
+        335 Ignore Optional slice_rates: SliceRates,
     }
 
     /// The gNB is ready to serve the phone (TS 38.413 §9.2.2.2).
@@ -512,6 +514,8 @@ messages! {
         91 Ignore Optional reports: InactiveReports,
         /// The identity of the AMF.
         28 Reject Required guami: Guami,
+        /// The most that it may use in some slices.
+        335 Ignore Optional slice_rates: SliceRates,
     }
 
     /// The new gNB waits for the phone (TS 38.413 §9.2.3.5).

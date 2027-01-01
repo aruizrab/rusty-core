@@ -140,6 +140,8 @@ The maintainer sets these once under
 - **Actions**, **Policies**: import [`policy-release-guard.json`](../.github/policy-release-guard.json).
   Otherwise GitHub blocks the workflow that closes a changed release pull request, because it blocks
   the event `pull_request_target` in public repositories by default.
+- **Rules**, **Rulesets**: import [`ruleset-release.json`](../.github/ruleset-release.json), which protects branches
+  called `release/*`. No release uses one yet ([#1255](https://github.com/aruizrab/rusty-core/issues/1255)).
 - **General**, **Pull Requests**, **Allow squash merging**: select **Pull request title** as the default
   commit message, because the title is what we check and what the changelog uses.
 - **General**, **Releases**: select **Enable release immutability**. GitHub then refuses

@@ -40,11 +40,14 @@ pub struct Expected {
     /// absent.
     pub answered_pings: BTreeMap<NodeId, u64>,
     /// The phones of which nobody can say in which state they are, because they
-    /// misbehaved after they last registered, or because all of their slices go away at times.
+    /// misbehaved after they last registered or do so by themselves at times, or because all of their slices go away at times.
     pub unpredictable: BTreeSet<NodeId>,
-    /// The phones that have been registered. If one of them hears no gNB later, nobody can say what the core
-    /// knows about it.
-    pub(crate) had_network: BTreeSet<NodeId>,
+    /// The phones that ever asked a gNB for a connection, also if it turned them away. If one of them hears none later, nobody can say what the core knows
+    /// about it.
+    had_contact: BTreeSet<NodeId>,
+    /// The phones that should register but never reached a gNB. If one still hears none at the end, that is wrong,
+    /// however its orders met, also if it was told to leave. One that is off keeps what it heard last.
+    awaited: BTreeSet<NodeId>,
     pub(crate) absences: Absences,
     /// The phones of which nobody can say how many pings are answered, because they sent some
     /// in such a state, because of their slices, while a gNB was off, or at the very moment when they started to misbehave.
@@ -67,6 +70,8 @@ pub struct Expected {
     /// The phones whose slices go away at times, with the one that does.
     #[serde(with = "crate::pairs")]
     without_slices: BTreeMap<NodeId, Snssai>,
+    /// The phones that misbehave by themselves at times, which nobody can foresee here.
+    misbehave: BTreeSet<NodeId>,
     /// Whether the network has limits, from the start or because of a step, so that nobody can say what happens. Short
     /// delays are none.
     pub has_limits: bool,
@@ -189,6 +194,7 @@ impl Expected {
         };
         expected.settle(scenario);
         expected.expect_outages(scenario);
+        expected.expect_misbehavior(scenario);
         expected
     }
 
@@ -222,6 +228,7 @@ impl Expected {
         self.settle(all);
         self.traffic.extend(traffic);
         self.expect_outages(all);
+        self.expect_misbehavior(all);
         if self.now.time == now {
             // Nobody knows how far the phones got with what they were told before.
             self.now.is_mixed = true;
@@ -232,7 +239,8 @@ impl Expected {
     fn is_apart(&mut self, node: NodeId, order: &Order) -> bool {
         match order {
             Order::Move { .. } | Order::ChangeData(_) => true,
-            Order::ChangeTraffic { .. } | Order::Phone(Command::EndTraffic { .. }) => {
+            Order::ChangeTraffic { .. }
+            | Order::Phone(Command::ChangeTraffic { .. } | Command::EndTraffic { .. }) => {
                 // Any of its sessions can have traffic from now on.
                 self.changed_traffic.insert(node);
                 true
@@ -252,6 +260,7 @@ impl Expected {
         if self.is_apart(node, order) {
             return;
         }
+        self.await_contact(node, order);
         if time != self.now.time {
             self.now = Now {
                 time,
@@ -353,9 +362,27 @@ impl Expected {
             }
         }
         self.expect_lost_answers(node);
-        if self.without_slices.contains_key(&node) {
+        if self.without_slices.contains_key(&node) || self.misbehave.contains(&node) {
             self.expect_anything(node);
         }
+    }
+
+    fn await_contact(&mut self, phone: NodeId, order: &Order) {
+        let is_new = self.refused.get(phone).is_none() && !self.had_contact.contains(&phone);
+        if is_new && matches!(order, Order::Phone(Command::Register)) {
+            self.awaited.insert(phone);
+        }
+    }
+
+    /// The phone has connected to a gNB, or was turned away.
+    pub(crate) fn reaches_gnb(&mut self, phone: NodeId) {
+        self.had_contact.insert(phone);
+        self.awaited.remove(&phone);
+    }
+
+    /// Whether the phone should have registered, but never reached a gNB.
+    pub(crate) fn is_awaited(&self, phone: NodeId) -> bool {
+        self.awaited.contains(&phone)
     }
 
     fn expect_registration(&mut self, phone: NodeId) {
@@ -377,7 +404,7 @@ impl Expected {
             order,
             Order::NetworkDeregister | Order::NetworkCloseSession(_)
         );
-        let had_network = self.had_network.contains(&node);
+        let had_contact = self.had_contact.contains(&node);
         // After it was away, the core may still try to reach it where it was, or believe that it is connected.
         let is_called = contact.has_to_be_called && is_by_core;
         let may_miss = is_called && self.absences.had_one(node);
@@ -400,7 +427,7 @@ impl Expected {
         if contact.reach != Reach::Away && !may_miss {
             return false;
         }
-        if had_network {
+        if had_contact {
             // The core, the phone, or both hear of it only later, and what they had can be over by then.
             self.expect_anything(node);
             self.uncount(node);
@@ -518,9 +545,8 @@ impl Expected {
         self.absences.end(phone, now);
     }
 
-    /// The phone has registered, so it has a network.
+    /// The phone has registered.
     pub(crate) fn registered(&mut self, phone: NodeId, now: Time) {
-        self.had_network.insert(phone);
         let told = self.told_lately.get(&phone);
         let is_told = told.is_some_and(|told| self.settling.may_go_on(told.time, now));
         if !is_told && !self.settling.within().is_zero() {
@@ -611,6 +637,23 @@ impl Expected {
                 self.uncounted_pings.insert(node);
                 self.without_slices.insert(node, slice);
             }
+        }
+    }
+
+    /// Whether the phone misbehaves at times without being told to. Then nobody can say what it can do, also after it was
+    /// told to register.
+    #[must_use]
+    pub fn misbehaves_by_itself(&self, phone: NodeId) -> bool {
+        self.misbehave.contains(&phone)
+    }
+
+    /// Some phones misbehave now and then because of their habits, and register again afterwards.
+    fn expect_misbehavior(&mut self, scenario: &Scenario) {
+        for phone in scenario.misbehaving_phones().map(phone_node) {
+            self.expect_anything(phone);
+            self.uncounted_pings.insert(phone);
+            self.uncounted_traffic.insert(phone);
+            self.misbehave.insert(phone);
         }
     }
 

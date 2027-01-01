@@ -232,7 +232,7 @@ starts again, a phone that sends nonsense. These also tell something:
 ### Command line
 
 `rusty-core call` makes any of these calls, on any core that you have the token of. It knows them from the definition, so
-`rusty-core call --help` lists them all, and `rusty-core call step --help` explains one with its fields:
+`rusty-core call --help` lists them all, and `rusty-core call step --help` explains one with its fields and its answer:
 
 ```sh
 (umask 077 && cat >token)      # Paste the token here, then Enter and Ctrl+D. Or use a token_file, see below.

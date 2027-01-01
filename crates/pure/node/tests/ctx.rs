@@ -132,6 +132,7 @@ fn a_delegated_node_acts_as_its_owner() {
         Effect::SetTimer {
             id: timer,
             timer: 11,
+            is_own: false,
         },
         Effect::CancelTimer {
             id: cancel,
