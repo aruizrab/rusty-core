@@ -179,7 +179,9 @@ pub(crate) fn user_plane(
             },
             CreateFar {
                 id: DOWNLINK.1,
-                action: ApplyAction::DROP,
+                // The phone can send before the UPF knows the tunnel of the gNB, so answers wait until then (TS 23.502
+                // §4.3.2.2.1, step 16a). Nobody has to call the phone for them.
+                action: ApplyAction::BUFF,
                 forwarding: None,
                 bar: None,
             },
