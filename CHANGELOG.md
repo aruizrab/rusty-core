@@ -43,7 +43,8 @@ guarantees [no more than it carries](docs/scenarios.md#who-gets-in-when-a-cell-i
     `downlink` or `uplink` of a cell.
   - The first answers in a new data session can arrive now where they got lost before, so the rows after that change too. In the examples of 0.8.0,
     `busy-core`, `faults` and `first-dataset` have such answers.
-  - Some messages have other content, in `octets` or `data`: those with which the SMF opens a data session at the UPF, and those about flows with a guaranteed rate.
+  - Some messages have other content, in `octets` or `data`, for example those with which the SMF opens a data session at the UPF, and those about
+    [flows of their own](docs/scenarios.md#flows-of-their-own), also without a guaranteed rate.
 - **Snapshots** that 0.8.0 saved cannot be restored.
 
 Everything that is new or different:
