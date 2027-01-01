@@ -524,7 +524,7 @@ esac
 EOF
 git init --quiet --initial-branch=main due
 mkdir due/scripts
-cp "$root/scripts/release-due.sh" "$root/scripts/track-issue.sh" due/scripts/
+cp "$root/scripts/release-due.sh" "$root/scripts/commits-since.sh" "$root/scripts/track-issue.sh" due/scripts/
 landed() { # title, days ago
   local date
   date="$(date --utc --date="$2 days ago 1 minute ago" +%FT%TZ)"
@@ -563,6 +563,16 @@ expect "it lists what waits" "refactor(sim)!: change a file,feat!: change more,f
   "$(written .body | sed -n 's/^- [0-9-]*: //p' | paste -sd ,)"
 expect "it has the labels of a complete issue" "type:chore status:ready priority:high area:ci" "$(written '.labels | join(" ")')"
 expect "an issue that is open is kept current" "api --silent -X PATCH repos/o/r/issues/7 --input -" "$(due "$due_issue")"
+git -C due reset --quiet --hard v0.1.0
+git -C due switch --quiet --create release
+landed 'feat: picked (#5) (#6)' 3
+git -C due tag --force v0.1.0 >/dev/null # The release came from a branch.
+git -C due switch --quiet main
+landed 'feat: picked (#5)' 4
+expect "a feature that was picked into the release does not wait for one" "$close_due" "$(due "$due_issue" >/dev/null; tail -n 1 calls)"
+landed 'feat: too late for it (#7)' 3
+due "$due_issue" >/dev/null
+expect "what landed beside it does" "feat: too late for it (#7)" "$(written .body | sed -n 's/^- [0-9-]*: //p')"
 git -C due tag --delete v0.1.0 >/dev/null
 expect "without the tag of the release, it fails and closes nothing" failed "$(due "$due_issue")"
 
