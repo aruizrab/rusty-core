@@ -550,6 +550,7 @@ mod tests {
     #[test]
     fn the_first_flow_has_no_guaranteed_rate() {
         let qos = |five_qi| DefaultQos {
+            priority: None,
             five_qi: FiveQi::new(five_qi).unwrap(),
             arp: Arp {
                 priority: ArpPriority::new(1).unwrap(),
@@ -619,6 +620,7 @@ mod tests {
             anchors: anchors.to_vec(),
             choice,
             default_qos: DefaultQos {
+                priority: None,
                 five_qi: FiveQi::new(9).unwrap(),
                 arp: Arp {
                     priority: ArpPriority::new(1).unwrap(),
