@@ -318,6 +318,10 @@ impl Convert for RegistrationAccept {
             // (TS 24.501 §9.11.3.6).
             None => AccessType::ThreeGpp,
         };
+        let (refused_slices, extended_refusals) = refused_from_either(
+            wire.rejected_nssai.as_ref(),
+            wire.extended_rejected_nssai.as_ref(),
+        );
         Ok(Self {
             access,
             guti: match guti {
@@ -326,11 +330,8 @@ impl Convert for RegistrationAccept {
             },
             tracking_areas: wire.tai_list.as_ref().and_then(areas_from_wire),
             allowed_slices: wire.allowed_nssai.as_ref().and_then(slices_from_wire),
-            refused_slices: refused_from_either(
-                wire.rejected_nssai.as_ref(),
-                wire.extended_rejected_nssai.as_ref(),
-            ),
-            extended_refusals: wire.extended_rejected_nssai.is_some(),
+            refused_slices,
+            extended_refusals,
             sessions: status_from_wire(wire.pdu_session_status),
             periodic_update_timer: wire.t3512_value.as_ref().and_then(timer_from_wire),
         })
@@ -391,13 +392,14 @@ impl Convert for RegistrationReject {
     type Wire = wire::RegistrationReject;
 
     fn from_wire(wire: Self::Wire) -> Result<Self, DecodeError> {
+        let (refused_slices, extended_refusals) = refused_from_either(
+            wire.rejected_nssai.as_ref(),
+            wire.extended_rejected_nssai.as_ref(),
+        );
         Ok(Self {
             cause: cause_from_wire(wire.fgmm_cause),
-            refused_slices: refused_from_either(
-                wire.rejected_nssai.as_ref(),
-                wire.extended_rejected_nssai.as_ref(),
-            ),
-            extended_refusals: wire.extended_rejected_nssai.is_some(),
+            refused_slices,
+            extended_refusals,
             wait: wire.t3346_value.as_ref().and_then(wait_from_wire),
         })
     }
@@ -438,16 +440,17 @@ impl Convert for ConfigurationUpdateCommand {
     fn from_wire(wire: Self::Wire) -> Result<Self, DecodeError> {
         let indication = wire.configuration_update_indication;
         let is_set = |bit: u8| indication.as_ref().is_some_and(|it| it.value & bit != 0);
+        let (refused_slices, extended_refusals) = refused_from_either(
+            wire.rejected_nssai.as_ref(),
+            wire.extended_rejected_nssai.as_ref(),
+        );
         Ok(Self {
             acknowledge: is_set(ACKNOWLEDGE),
             register: is_set(REGISTER),
             tracking_areas: wire.tai_list.as_ref().and_then(areas_from_wire),
             allowed_slices: wire.allowed_nssai.as_ref().and_then(slices_from_wire),
-            refused_slices: refused_from_either(
-                wire.rejected_nssai.as_ref(),
-                wire.extended_rejected_nssai.as_ref(),
-            ),
-            extended_refusals: wire.extended_rejected_nssai.is_some(),
+            refused_slices,
+            extended_refusals,
         })
     }
 
@@ -471,15 +474,18 @@ impl Convert for ConfigurationUpdateCommand {
     }
 }
 
-/// The refused slices of a message that has one of both lists at most.
+/// The refused slices of a message, and whether they are in an extended list. An extended list without any slice that can
+/// be read counts as absent.
 fn refused_from_either(
     refused: Option<&wire::RejectedNssai>,
     extended: Option<&wire::ExtendedRejectedNssai>,
-) -> Vec<RefusedSlice> {
-    extended.map_or_else(
-        || refused.map_or_else(Vec::new, refused_from_wire),
-        refused_from_extended,
-    )
+) -> (Vec<RefusedSlice>, bool) {
+    let slices = extended.map_or_else(Vec::new, refused_from_extended);
+    if slices.is_empty() {
+        let slices = refused.map_or_else(Vec::new, refused_from_wire);
+        return (slices, false);
+    }
+    (slices, true)
 }
 
 /// Defines a message that has no elements which are implemented.
