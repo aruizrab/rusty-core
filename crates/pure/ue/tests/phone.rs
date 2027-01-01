@@ -121,6 +121,7 @@ fn registers_with_a_genuine_network() {
             identity: suci(),
             security_capability: Some(CAPABILITY),
             requested_slices: None,
+            reads_extended_refusals: false,
             sessions: None,
             container: None,
         };
@@ -194,6 +195,7 @@ fn derives_the_same_keys_as_other_cores() {
             opc: Opc::from_bytes(0x8e27_b6af_0e69_2e75_0f32_667a_3b14_605d_u128.to_be_bytes()),
             concealment_key: None,
             slices: Vec::new(),
+            knows_full_slices: false,
             movement: None,
             enforces_rates: false,
             traffic: None,
@@ -641,6 +643,7 @@ fn second_request() -> RegistrationRequest {
         identity: MobileIdentity::Guti(guti()),
         security_capability: Some(CAPABILITY),
         requested_slices: None,
+        reads_extended_refusals: false,
         sessions: None,
         container: None,
     }

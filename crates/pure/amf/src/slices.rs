@@ -8,6 +8,8 @@ use rusty_core_codec::{
 };
 use rusty_core_types::{Gather as _, Snssai, collections::BTreeSet};
 
+use crate::NsacfChoice;
+
 /// The slices that a phone asked for and may not use (TS 24.501 §4.6.2.2). `in_network` are
 /// those that it may use somewhere in the network, and `available` those that there are where
 /// it is.
@@ -30,6 +32,35 @@ pub(crate) fn refused(
         Some(RefusedSlice { slice, reason })
     });
     refused.collect()
+}
+
+/// The slices that a phone gets: those of `requested` that are `available`, or its default ones if there are none.
+///
+/// A slice where phones are counted is only for those that ask for it, also if it is a default one (TS 24.501
+/// §5.5.1.2.4, §5.5.1.3.4). We take that to be about slices with a limit for phones, not about those that only have
+/// one for sessions.
+pub(crate) fn choose(
+    subscribed: &SubscribedSlices,
+    requested: &[Snssai],
+    available: &BTreeSet<Snssai>,
+    counted: Option<&NsacfChoice>,
+) -> Vec<Snssai> {
+    let allowed = subscribed.select(requested, available);
+    without_counted(allowed, requested, counted)
+}
+
+/// These slices, if the phone asked for one of them, or else only those where no phones are counted.
+pub(crate) fn without_counted(
+    mut allowed: Vec<Snssai>,
+    requested: &[Snssai],
+    counted: Option<&NsacfChoice>,
+) -> Vec<Snssai> {
+    if let Some(counted) = counted
+        && !allowed.iter().any(|slice| requested.contains(slice))
+    {
+        allowed.retain(|slice| !counted.slices.contains(slice));
+    }
+    allowed
 }
 
 /// The slices that a phone may use somewhere in the network.

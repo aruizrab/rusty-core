@@ -19,11 +19,11 @@ use super::{
         capability_to_wire, cause_from_wire, cause_to_wire, dnn_from_wire, dnn_to_wire,
         identity_from_wire, identity_to_wire, identity_type_from_wire, identity_type_to_wire,
         key_set_from_wire, key_set_to_wire, kind_from_wire, kind_to_wire, left_access_from_wire,
-        left_access_to_wire, refused_from_wire, refused_to_wire, request_from_wire,
-        request_to_wire, response_from_wire, response_to_wire, s_tmsi_from_wire, s_tmsi_to_wire,
-        service_from_wire, service_to_wire, sessions_from_wire, sessions_to_wire, slice_from_wire,
-        slice_to_wire, slices_from_wire, slices_to_wire, timer_from_wire, timer_to_wire,
-        wait_from_wire, wait_to_wire,
+        left_access_to_wire, refused_from_extended, refused_from_wire, refused_to_extended,
+        refused_to_wire, request_from_wire, request_to_wire, response_from_wire, response_to_wire,
+        s_tmsi_from_wire, s_tmsi_to_wire, service_from_wire, service_to_wire, sessions_from_wire,
+        sessions_to_wire, slice_from_wire, slice_to_wire, slices_from_wire, slices_to_wire,
+        timer_from_wire, timer_to_wire, wait_from_wire, wait_to_wire,
     },
     envelope::Pdu,
     sm::{back_off_from_wire, back_off_to_wire},
@@ -177,6 +177,9 @@ pub struct RegistrationRequest {
     pub security_capability: Option<UeSecurityCapability>,
     /// The slices it asks for, 1 to 8.
     pub requested_slices: Option<Vec<Snssai>>,
+    /// Whether the network can say in an extended list why it refuses slices (ER-NSSAI, TS 24.501
+    /// §9.11.3.1).
+    pub reads_extended_refusals: bool,
     /// The sessions that it has. If they are named, the network releases all others.
     pub sessions: Option<BTreeSet<PduSessionId>>,
     /// The whole request, if this one is only the part that may be sent without
@@ -199,6 +202,7 @@ impl RegistrationRequest {
             identity,
             security_capability,
             requested_slices: _,
+            reads_extended_refusals: _,
             sessions: _,
             container: _,
         } = self;
@@ -209,6 +213,7 @@ impl RegistrationRequest {
             identity: identity.clone(),
             security_capability: security_capability.clone(),
             requested_slices: None,
+            reads_extended_refusals: false,
             sessions: None,
             container: None,
         }
@@ -231,6 +236,8 @@ impl Convert for RegistrationRequest {
             security_capability: (wire.ue_security_capability.as_ref())
                 .and_then(capability_from_wire),
             requested_slices: wire.requested_nssai.as_ref().and_then(slices_from_wire),
+            reads_extended_refusals: (wire.fgmm_capability.as_ref())
+                .is_some_and(wire::GmmCapability::er_nssai),
             sessions: status_from_wire(wire.pdu_session_status),
             container: container_from_wire(wire.nas_message_container),
         })
@@ -248,6 +255,11 @@ impl Convert for RegistrationRequest {
         wire.requested_nssai = (self.requested_slices.as_ref())
             .map(|slices| slices_to_wire(slices, "requested_slices"))
             .transpose()?;
+        if self.reads_extended_refusals {
+            let mut capability = wire::GmmCapability::new([0; 3].to_vec());
+            capability.set_er_nssai(true);
+            wire.fgmm_capability = Some(capability);
+        }
         wire.pdu_session_status = status_to_wire(self.sessions.as_ref())?;
         wire.nas_message_container = container_to_wire(self.container.as_ref())?;
         Ok(wire)
@@ -283,6 +295,9 @@ pub struct RegistrationAccept {
     pub allowed_slices: Option<Vec<Snssai>>,
     /// The slices that it asked for and may not use, up to 8.
     pub refused_slices: Vec<RefusedSlice>,
+    /// Whether they are in an extended list, which only a phone reads that
+    /// [says so](RegistrationRequest::reads_extended_refusals).
+    pub extended_refusals: bool,
     /// The sessions that the network has. If they are named, the phone drops all others.
     pub sessions: Option<BTreeSet<PduSessionId>>,
     /// How often it has to say that it is still there, T3512.
@@ -303,6 +318,10 @@ impl Convert for RegistrationAccept {
             // (TS 24.501 §9.11.3.6).
             None => AccessType::ThreeGpp,
         };
+        let (refused_slices, extended_refusals) = refused_from_either(
+            wire.rejected_nssai.as_ref(),
+            wire.extended_rejected_nssai.as_ref(),
+        );
         Ok(Self {
             access,
             guti: match guti {
@@ -311,7 +330,8 @@ impl Convert for RegistrationAccept {
             },
             tracking_areas: wire.tai_list.as_ref().and_then(areas_from_wire),
             allowed_slices: wire.allowed_nssai.as_ref().and_then(slices_from_wire),
-            refused_slices: (wire.rejected_nssai.as_ref()).map_or_else(Vec::new, refused_from_wire),
+            refused_slices,
+            extended_refusals,
             sessions: status_from_wire(wire.pdu_session_status),
             periodic_update_timer: wire.t3512_value.as_ref().and_then(timer_from_wire),
         })
@@ -329,7 +349,11 @@ impl Convert for RegistrationAccept {
         wire.allowed_nssai = (self.allowed_slices.as_ref())
             .map(|slices| slices_to_wire(slices, "allowed_slices"))
             .transpose()?;
-        wire.rejected_nssai = refused_to_wire(&self.refused_slices)?;
+        if self.extended_refusals {
+            wire.extended_rejected_nssai = refused_to_extended(&self.refused_slices)?;
+        } else {
+            wire.rejected_nssai = refused_to_wire(&self.refused_slices)?;
+        }
         wire.pdu_session_status = status_to_wire(self.sessions.as_ref())?;
         wire.t3512_value = self.periodic_update_timer.map(timer_to_wire).transpose()?;
         Ok(wire)
@@ -343,6 +367,9 @@ pub struct RegistrationReject {
     pub cause: GmmCause,
     /// The slices that it asked for and may not use, up to 8.
     pub refused_slices: Vec<RefusedSlice>,
+    /// Whether they are in an extended list, which only a phone reads that
+    /// [says so](RegistrationRequest::reads_extended_refusals).
+    pub extended_refusals: bool,
     /// How long the phone waits before it asks for anything again (T3346), if the cause is
     /// [`GmmCause::Congestion`]. Multiples of 2 s up to 62 s, of a minute up to 31, or of 6 minutes up to 186.
     pub wait: Option<NonZeroU16>,
@@ -356,6 +383,7 @@ impl RegistrationReject {
             cause,
             refused_slices: Vec::new(),
             wait: None,
+            extended_refusals: false,
         }
     }
 }
@@ -364,16 +392,25 @@ impl Convert for RegistrationReject {
     type Wire = wire::RegistrationReject;
 
     fn from_wire(wire: Self::Wire) -> Result<Self, DecodeError> {
+        let (refused_slices, extended_refusals) = refused_from_either(
+            wire.rejected_nssai.as_ref(),
+            wire.extended_rejected_nssai.as_ref(),
+        );
         Ok(Self {
             cause: cause_from_wire(wire.fgmm_cause),
-            refused_slices: (wire.rejected_nssai.as_ref()).map_or_else(Vec::new, refused_from_wire),
+            refused_slices,
+            extended_refusals,
             wait: wire.t3346_value.as_ref().and_then(wait_from_wire),
         })
     }
 
     fn to_wire(&self) -> Result<Self::Wire, EncodeError> {
         let mut wire = Self::Wire::new(cause_to_wire(self.cause));
-        wire.rejected_nssai = refused_to_wire(&self.refused_slices)?;
+        if self.extended_refusals {
+            wire.extended_rejected_nssai = refused_to_extended(&self.refused_slices)?;
+        } else {
+            wire.rejected_nssai = refused_to_wire(&self.refused_slices)?;
+        }
         wire.t3346_value = self.wait.map(wait_to_wire).transpose()?;
         Ok(wire)
     }
@@ -392,6 +429,9 @@ pub struct ConfigurationUpdateCommand {
     pub allowed_slices: Option<Vec<Snssai>>,
     /// The slices that it may not use, up to 8.
     pub refused_slices: Vec<RefusedSlice>,
+    /// Whether they are in an extended list, which only a phone reads that
+    /// [says so](RegistrationRequest::reads_extended_refusals).
+    pub extended_refusals: bool,
 }
 
 impl Convert for ConfigurationUpdateCommand {
@@ -400,12 +440,17 @@ impl Convert for ConfigurationUpdateCommand {
     fn from_wire(wire: Self::Wire) -> Result<Self, DecodeError> {
         let indication = wire.configuration_update_indication;
         let is_set = |bit: u8| indication.as_ref().is_some_and(|it| it.value & bit != 0);
+        let (refused_slices, extended_refusals) = refused_from_either(
+            wire.rejected_nssai.as_ref(),
+            wire.extended_rejected_nssai.as_ref(),
+        );
         Ok(Self {
             acknowledge: is_set(ACKNOWLEDGE),
             register: is_set(REGISTER),
             tracking_areas: wire.tai_list.as_ref().and_then(areas_from_wire),
             allowed_slices: wire.allowed_nssai.as_ref().and_then(slices_from_wire),
-            refused_slices: (wire.rejected_nssai.as_ref()).map_or_else(Vec::new, refused_from_wire),
+            refused_slices,
+            extended_refusals,
         })
     }
 
@@ -420,9 +465,27 @@ impl Convert for ConfigurationUpdateCommand {
         wire.allowed_nssai = (self.allowed_slices.as_ref())
             .map(|slices| slices_to_wire(slices, "allowed_slices"))
             .transpose()?;
-        wire.rejected_nssai = refused_to_wire(&self.refused_slices)?;
+        if self.extended_refusals {
+            wire.extended_rejected_nssai = refused_to_extended(&self.refused_slices)?;
+        } else {
+            wire.rejected_nssai = refused_to_wire(&self.refused_slices)?;
+        }
         Ok(wire)
     }
+}
+
+/// The refused slices of a message, and whether they are in an extended list. An extended list without any slice that can
+/// be read counts as absent.
+fn refused_from_either(
+    refused: Option<&wire::RejectedNssai>,
+    extended: Option<&wire::ExtendedRejectedNssai>,
+) -> (Vec<RefusedSlice>, bool) {
+    let slices = extended.map_or_else(Vec::new, refused_from_extended);
+    if slices.is_empty() {
+        let slices = refused.map_or_else(Vec::new, refused_from_wire);
+        return (slices, false);
+    }
+    (slices, true)
 }
 
 /// Defines a message that has no elements which are implemented.

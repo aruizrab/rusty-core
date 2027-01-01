@@ -184,6 +184,14 @@
 //! that is connected, the gNB learns the new slices with the same message. A phone that did not
 //! confirm them is told again when it next sends something.
 //!
+//! # When a slice is full
+//!
+//! If there is an NSACF ([`Config::nsacf`]), the AMF asks it before a phone gets a slice that can be
+//! full, and says when the phone does not have that slice any more (TS 23.502 §4.2.11.2). A phone gets the
+//! other slices that it asked for, or the default ones that are never full if it can have none of these. It learns how long
+//! to wait before it asks again, which is another time for each phone. If the NSACF does not answer, phones
+//! get in.
+//!
 //! # When a gNB fails
 //!
 //! A gNB that lost what it knew about its phones resets them, or sets up again (TS 38.413
@@ -251,6 +259,7 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+mod admission;
 mod authentication;
 mod availability;
 mod configuration;
@@ -293,6 +302,7 @@ use rusty_core_types::{
 };
 use serde::{Deserialize, Serialize};
 
+use admission::Seats;
 use availability::Availability;
 pub use interface::{Command, Departure, Event, Failure, Message, Timer};
 use paging::Pages;
@@ -332,6 +342,8 @@ pub struct Config {
     /// The equipment identity register to ask about the device of each phone that registers.
     /// Without one, the AMF does not ask which device a phone uses.
     pub eir: Option<NodeId>,
+    /// The NSACF to ask before a phone gets a slice that can be full. Without one, there is always room.
+    pub nsacf: Option<NsacfChoice>,
     /// The PCF to ask what phones may do. If this is absent, the subscription decides it.
     pub pcf: Option<NodeId>,
     /// The SMF for each slice. In a slice without one, no phone gets a data session.
@@ -350,6 +362,15 @@ pub struct Limits {
     pub new_phones: usize,
     /// The same at each gNB, so that one cannot use up all.
     pub new_phones_at_gnb: usize,
+}
+
+/// Which slices can be full (TS 23.502 §4.2.11.2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NsacfChoice {
+    /// Who counts the phones there.
+    pub nsacf: NodeId,
+    /// The slices.
+    pub slices: BTreeSet<Snssai>,
 }
 
 /// Which SMF serves the data sessions of a slice.
@@ -387,6 +408,8 @@ pub struct Amf {
     silent: Silent,
     availability: Availability,
     policies: Policies,
+    /// Which phones count in slices that can be full.
+    seats: Seats,
     /// The phones for which the UDM was told that this AMF serves them.
     known_to_udm: BTreeSet<Supi>,
     /// When it started. This counts once it had its first input.
@@ -415,6 +438,7 @@ impl Amf {
             silent: Silent::default(),
             availability: Availability::default(),
             policies: Policies::default(),
+            seats: Seats::default(),
             known_to_udm: BTreeSet::new(),
             recovery_time: RecoveryTime::ZERO,
             has_started: false,
@@ -512,6 +536,11 @@ impl Node for Amf {
                 Message::Nnssf(message) if Some(from) == self.config.nssf => {
                     self.receive_nnssf(from, message, ctx);
                 }
+                Message::Nnsacf(message)
+                    if (self.config.nsacf.as_ref()).is_some_and(|it| it.nsacf == from) =>
+                {
+                    self.receive_nnsacf(message, ctx);
+                }
                 Message::Neir(message) if Some(from) == self.config.eir => {
                     self.receive_neir(message, ctx);
                 }
@@ -522,7 +551,8 @@ impl Node for Amf {
                 | Message::Nudm(_)
                 | Message::Nnssf(_)
                 | Message::Npcf(_)
-                | Message::Neir(_) => {
+                | Message::Neir(_)
+                | Message::Nnsacf(_) => {
                     ctx.emit(|| Event::Ignored);
                 }
             },

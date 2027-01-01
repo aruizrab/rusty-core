@@ -120,6 +120,7 @@ fn a_phone_and_its_sessions_follow_the_slices() {
         tracking_areas: None,
         allowed_slices: Some(slices(&["2", "3"])),
         refused_slices: vec![refused("1", SliceRefusal::NotInArea)],
+        extended_refusals: false,
     };
     assert_eq!(command(&mut phone, &log), expected);
     // Only once the phone has said that it knows.
@@ -194,6 +195,7 @@ fn a_phone_without_any_slice_registers_again() {
         cause: GmmCause::NoNetworkSlicesAvailable,
         refused_slices: vec![refused("3", SliceRefusal::NotInArea)],
         wait: None,
+        extended_refusals: false,
     };
     assert_eq!(phone.open(log.nas()), Ok(reject.into()));
     network.assert_released();
@@ -869,6 +871,7 @@ fn a_phone_that_moved_hears_of_the_slices_of_its_new_area() {
         tracking_areas: Some(vec![location(2).tai]),
         allowed_slices: Some(slices(&["2"])),
         refused_slices: vec![refused("1", SliceRefusal::NotInArea)],
+        extended_refusals: false,
     };
     assert_eq!(told_there(&log, &mut phone), expected);
     let confirm = |network: &mut Network, phone: &mut SecurityContext| {

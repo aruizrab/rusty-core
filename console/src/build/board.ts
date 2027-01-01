@@ -62,6 +62,8 @@ const CORE: readonly (readonly [string, string, Link["on"][number]])[] = [
   ["smf", "udm", "SBI"],
   ["amf", "eir", "SBI"],
   ["amf", "nssf", "SBI"],
+  ["amf", "nsacf", "SBI"],
+  ["smf", "nsacf", "SBI"],
   ["smf", "pcf", "SBI"],
 ];
 

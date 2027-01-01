@@ -42,6 +42,7 @@ impl Amf {
         };
         let Some(Profile {
             capability,
+            reads_extended_refusals,
             registration,
         }) = self.phones.take_profile(id)
         else {
@@ -71,6 +72,7 @@ impl Amf {
             old_key_set: Some(key_set),
             slices: Vec::new(),
             refused_slices: Vec::new(),
+            reads_extended_refusals,
             resend: false,
             whole: Vec::new(),
             says_sessions: false,

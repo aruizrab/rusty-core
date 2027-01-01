@@ -21,6 +21,10 @@ const FUNCTIONS: Record<string, Part> = {
     name: "Network Slice Selection Function",
     does: "Chooses which slices of the network serve a phone.",
   },
+  nsacf: {
+    name: "Network Slice Admission Control Function",
+    does: "Counts the phones and the data sessions in a slice, and says when it is full.",
+  },
   pcf: { name: "Policy Control Function", does: "Decides the rules for phones and their traffic, such as priorities." },
   eir: {
     name: "5G-Equipment Identity Register",

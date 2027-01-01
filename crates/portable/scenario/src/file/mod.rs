@@ -27,6 +27,8 @@ use crate::{
     yaml::Node,
 };
 
+mod admission;
+mod by_slice;
 mod can_fill;
 mod changes;
 mod contracts;
@@ -54,6 +56,7 @@ mod user_plane;
 mod values;
 mod who;
 
+use admission::NsacfFile;
 use contracts::ContractFiles;
 use gnb_groups::GnbGroups;
 use groups::GroupFile;
@@ -186,6 +189,11 @@ struct NetworkFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "EirFile", transform = without_default)]
     eir: Option<EirFile>,
+    /// The network slice admission control function (NSACF), which counts the phones and data sessions
+    /// in slices and lets nobody in once a slice is full. If absent, slices take any number.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "NsacfFile", transform = without_default)]
+    nsacf: Option<NsacfFile>,
     /// How often a phone without a connection says that it is still there, which is every hour
     /// if absent. If it is silent for longer, the core gives it up.
     #[serde(default, deserialize_with = "present")]
@@ -565,6 +573,7 @@ pub(crate) fn parse_with_hints(yaml: &str) -> Result<(Scenario, Vec<Problem>), V
     file.reach_hints(&mut hints);
     file.contract_hints(&mut hints);
     file.flow_hints(&mut hints);
+    file.admission_hints(&mut hints);
     let chosen = file.chosen_kinds();
     let (serving, admission) = (file.serving_priority(), file.admission_priority());
     let guaranteed: Vec<_> = file.guaranteed().collect();
@@ -1095,6 +1104,7 @@ impl File {
         }
         self.check_names(problems);
         self.check_prohibited(problems);
+        self.check_admission(problems);
         self.check_steps(problems);
     }
 
@@ -1244,6 +1254,7 @@ impl File {
                 slices,
                 nssf: self.network.nssf.map(|NssfFile {}| Nssf {}),
                 eir: self.network.eir.map(EirFile::into_eir),
+                nsacf: self.network.nsacf.map(NsacfFile::into_nsacf),
                 periodic_update: other_than_usual(self.network.periodic_update),
                 session_inactivity_timer: self
                     .network

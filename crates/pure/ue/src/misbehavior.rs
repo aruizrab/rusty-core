@@ -401,6 +401,7 @@ impl Phone {
             identity: self.identity(self.guti(), ctx),
             security_capability: Some(CAPABILITY),
             requested_slices: None,
+            reads_extended_refusals: false,
             sessions: None,
             container: None,
         };

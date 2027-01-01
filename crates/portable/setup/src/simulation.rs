@@ -1,6 +1,6 @@
 use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr};
-use std::num::NonZeroU8;
+use std::num::{NonZeroU8, NonZeroU32};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,6 +13,7 @@ use rusty_core_codec::{
 };
 use rusty_core_gnb::{self as gnb, Gnb};
 use rusty_core_node::{EventId, NodeId, Observer, Time};
+use rusty_core_nsacf as nsacf;
 use rusty_core_pcf::{self as pcf, FlowsOfPhones};
 use rusty_core_radio::{Area, Level, RadioMap};
 use rusty_core_scenario::{
@@ -21,7 +22,7 @@ use rusty_core_scenario::{
 };
 use rusty_core_sim::{DuplicateNode, Report, Sim};
 use rusty_core_types::{
-    Gather as _, GnbId, Imei, Imeisv, InvalidIdentifier, PduSessionId, Plmn, Supi, Tai,
+    Gather as _, GnbId, Imei, Imeisv, InvalidIdentifier, PduSessionId, Plmn, Snssai, Supi, Tai,
     collections::{BTreeMap, BTreeSet},
 };
 use rusty_core_udm::{HomeNetworkKey, InvalidSlices};
@@ -173,6 +174,7 @@ impl Simulation {
             has_pcf: network.pcf.is_some(),
             flows: flows::at_start(scenario),
             prohibited_devices: prohibited_devices(scenario)?,
+            slice_limits: slice_limits(network),
             ciphering: nas_ciphering(scenario),
             periodic_update: network.periodic_update,
             session_inactivity_timer: network.session_inactivity_timer,
@@ -605,6 +607,19 @@ fn prohibited_devices(scenario: &Scenario) -> Result<Option<BTreeSet<Imei>>, Inv
     devices.collect::<Result<_, _>>().map(Some)
 }
 
+/// How many phones and data sessions the slices of a network take, where that has a limit.
+fn slice_limits(network: &rusty_core_scenario::Network) -> Vec<(Snssai, nsacf::Limits)> {
+    let slices = network.nsacf.iter().flat_map(|nsacf| &nsacf.slices);
+    let limits = slices.map(|(slice, limits)| {
+        let limits = nsacf::Limits {
+            phones: limits.phones.map(NonZeroU32::get),
+            sessions: limits.sessions.map(NonZeroU32::get),
+        };
+        (*slice, limits)
+    });
+    limits.collect()
+}
+
 /// The device that a simulated phone is in, which follows from its subscription. Its serial
 /// number is a 1 and what the IMSI has after its first five digits, so that phones of one
 /// network never share a device, also when their MSINs differ only in zeros at the front.
@@ -655,6 +670,8 @@ fn create_phone(
         opc,
         concealment_key,
         slices: phone.requested_slices.clone(),
+        // Without anything that is ever full, phones say what they always said.
+        knows_full_slices: scenario.network.nsacf.is_some(),
         movement,
         enforces_rates: scenario.enforces_rates(),
         traffic,
