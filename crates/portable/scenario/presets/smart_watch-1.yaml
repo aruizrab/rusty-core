@@ -1,0 +1,25 @@
+kind: profile
+about: Uses its own connection for about three hours of the day
+values:
+  open_session_after: 1s
+  mobility: {model: random_waypoint, speed: 5km/h, pause: 30min}
+  behaviors:
+    rest:
+      lasts: 2h
+    active:
+      lasts: 30min
+      traffic:
+        apps: {every: {each_time: {average: 2min}}, first: every, uplink: {size: 500B}, downlink: {size: 2500B}, session: 1}
+  habits:
+    night: {from: "23:00", spend: {rest: "100%"}}
+    day: {from: "07:00", spend: {rest: "81%", active: "19%"}}
+  early_or_late: 1h
+sources:
+  open_session_after: {kind: assumption}
+  mobility: {kind: assumption, note: "a walk now and then"}
+  behaviors.rest: {kind: assumption, note: "it sends nothing, because the phone of its owner is near"}
+  behaviors.active: {kind: assumption}
+  behaviors.active.traffic.apps.uplink: {kind: measured, from: "IMC 2018, https://conferences.sigcomm.org/imc/2018/papers/imc18-final33.pdf", note: "3 kB in all, the average there. How much goes which way is our own assumption"}
+  behaviors.active.traffic.apps.downlink: {kind: measured, from: "IMC 2018, https://conferences.sigcomm.org/imc/2018/papers/imc18-final33.pdf", note: "as for uplink"}
+  habits: {kind: measured, from: "IMC 2018, https://conferences.sigcomm.org/imc/2018/papers/imc18-final33.pdf", note: "3 hours a day there, but only on one day of the week, and only 34% of the watches sent anything. This one does so each day. The hours are our own assumption"}
+  early_or_late: {kind: assumption}

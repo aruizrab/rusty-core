@@ -1881,8 +1881,8 @@ from one message to the next. How long the attack goes on is up to the turn.
 - **An attack begins only while the phone is registered.** It needs no data session. A phone that is told to `deregister`,
   `switch_off` or `vanish` stops it. If it registers again in the same turn, the attack goes on.
 - **`network_deregister` stops it only if the phone hears of it**, and then the phone stays away. One that floods or
-  replays may not listen: it goes on, and registers at the end, as any phone does that has
-  [not heard of its removal](#run).
+  replays may not hear it, and neither does one without a connection at that moment. It goes on, and registers at the
+  end, as any phone does that has [not heard of its removal](#run).
 - **At its end, the phone registers and opens its data sessions again**, and does what the next turn says. If that is another
   attack, it goes on with that one at once, and registers after the last one.
 - **Steps win here too.** `change_traffic` ends an attack until the step is over. After a step that makes the phone misbehave,
