@@ -1,7 +1,8 @@
 //! Tests of the traffic of groups against `scenarios/traffic.yaml`.
 
 use rusty_core_scenario::{
-    BurstSize, FirstBurst, GroupStream, GroupTraffic, Name, Scenario, Value, json_schema,
+    Action, BurstSize, FirstBurst, GroupStream, GroupTraffic, Name, Scenario, Value, What,
+    json_schema,
 };
 use rusty_core_types::{PduSessionId, Random, Supi};
 use serde_json::Value as Json;
@@ -208,7 +209,7 @@ fn each_phone_keeps_what_it_drew() {
     assert_eq!(drawn(&parse(&more), 1, first), one);
 
     let traffic = traffic(&scenario, "meters").unwrap();
-    let streams: Vec<_> = traffic.of_phone(1, first.parse().unwrap()).collect();
+    let streams: Vec<_> = traffic.of_phone(None, 1, first.parse().unwrap()).collect();
     let (name, session, video) = &streams[2];
     assert_eq!((name.as_str(), session.get()), ("video", 1));
     let octets = Random::Fixed(one[2].1);
@@ -738,4 +739,99 @@ fn a_rate_has_to_fit_the_average_time() {
     // Nobody can tell what a rate gives in such a time.
     let order = "`from` has to be less than `to`";
     rejects(&rate("{from: 5s, to: 2s}", "100Mbps"), "every:", order);
+}
+
+const VIDEO: &str = "traffic: {video: {every: 1s, uplink: {packets: 1, octets: 90}}}";
+
+/// The example with one more step at 10 s.
+fn with_step(step: &str) -> String {
+    let timeline = format!("timeline:\n  new: {{at: 10s, {step}}}\n");
+    edited("timeline:\n", &timeline)
+}
+
+/// What the new step does.
+fn action(yaml: &str) -> Action {
+    match &parse(yaml).timeline["new"].what {
+        What::Phones { action, .. } => action.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn steps_can_change_traffic() {
+    let changed = |step: &str| action(&with_step(&format!("who: meters, do: {step}")));
+    let Action::ChangeTraffic(Some(traffic)) = changed(&format!("change_traffic, {VIDEO}")) else {
+        panic!("no traffic");
+    };
+    let names: Vec<_> = traffic.streams.keys().map(Name::as_str).collect();
+    assert_eq!(names, ["video"]);
+    assert_eq!(traffic.streams["video"].every, Value::Fixed(SECOND));
+    assert_eq!(traffic.server, None);
+    let none = changed("change_traffic, traffic: none, for: 5s");
+    assert_eq!(none, Action::ChangeTraffic(None));
+    assert_eq!(changed("resume_habits"), Action::ResumeHabits);
+}
+
+#[test]
+fn a_step_draws_other_numbers_than_the_group() {
+    let every = "every: {from: 1s, to: 9s}, uplink: {packets: 1, octets: 90}";
+    let step = with_step(&format!(
+        "who: meters, do: change_traffic, traffic: {{readings: {{{every}}}}}"
+    ));
+    let Action::ChangeTraffic(Some(traffic)) = action(&step) else {
+        panic!("no traffic");
+    };
+    let phone: Supi = "imsi-999700000002001".parse().unwrap();
+    let every = |step| {
+        let (.., stream) = traffic.of_phone(step, 1, phone).next().unwrap();
+        stream.every
+    };
+    let drawn = [every(None), every(Some("new")), every(Some("newer"))];
+    assert!(drawn[0] != drawn[1] && drawn[1] != drawn[2] && drawn[0] != drawn[2]);
+    assert_eq!(every(Some("new")), drawn[1]);
+}
+
+#[test]
+fn wrong_changes_of_traffic_are_refused() {
+    let stream = "{every: 1s, uplink: {packets: 1, octets: 90}}";
+    let many: Vec<_> = (0..33).map(|n| format!("s{n}: {stream}")).collect();
+    let many = many.join(", ");
+    let many = format!("who: meters, do: change_traffic, traffic: {{{many}}}");
+    for (step, message) in [
+        ("who: meters, do: change_traffic", "needs the key `traffic`"),
+        (
+            "who: meters, do: change_traffic, traffic: {}",
+            "1 to 32 streams",
+        ),
+        (
+            "who: meters, do: change_traffic, traffic: some",
+            "`traffic` is `none`, or holds streams by their names",
+        ),
+        (
+            "who: meters, do: change_traffic, traffic: none, server: internet",
+            "leave this out",
+        ),
+        (
+            "who: meters, do: change_traffic, traffic: {a: {every: 1s}}",
+            "`uplink` or `downlink`",
+        ),
+        (
+            "who: meters, do: change_traffic, traffic: {a: {every: 1s, session: 3, uplink: {packets: 1, octets: 90}}}",
+            "nobody opens data session 3",
+        ),
+        ("who: gnb-1, do: change_traffic, traffic: none", "gnb-1"),
+        (
+            "who: meters, do: ping, traffic: none",
+            "`change_traffic`, phones, groups and profiles",
+        ),
+        (
+            "who: meters, do: resume_habits, for: 5s",
+            "`change_traffic`",
+        ),
+        (&many, "32"),
+    ] {
+        rejects(&with_step(step), "new:", message);
+    }
+    let elsewhere = format!("who: meters, do: change_traffic, server: tv, {VIDEO}");
+    rejects(&with_step(&elsewhere), "new:", "tv");
 }

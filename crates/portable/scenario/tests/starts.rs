@@ -149,6 +149,10 @@ fn accepts_events_that_can_happen() {
             "east, do: change_limits, phones: 3",
         ),
         (
+            "limit: phones, node: east, name: Refused",
+            "east, do: change_limits, phones: 3",
+        ),
+        (
             "limit: n2, peer: west, name: SentAgain",
             "{interface: n2}, do: change_limits, rate: 1Mbps",
         ),
@@ -243,7 +247,7 @@ fn rejects_events_that_cannot_happen() {
             "kind: reported, node: internet, name: Registered",
             "Registered",
             "nothing here is called Registered, expected one of Dropped, PingAnswered, \
-             TrafficOrdered, TrafficReceived, TrafficSent, Unexpected",
+             TrafficEnded, TrafficOrdered, TrafficReceived, TrafficSent, Unexpected",
         ),
         (
             "kind: received, name: RegistrationAccept",

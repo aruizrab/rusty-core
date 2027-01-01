@@ -253,7 +253,7 @@ fn says_which_steps_show_themselves() {
 #[test]
 fn rejects_keys_that_are_missing_or_mean_nothing() {
     let links = "only belongs to `drop`, `delay`, `change` and `duplicate`";
-    let ending = "only belongs to `vanish`, `fail`, `disconnect`, `weaken`, `drop`, `delay`, `change`, `duplicate`, `withdraw_slice`, `change_policy` and `change_limits`";
+    let ending = "only belongs to `vanish`, `change_traffic`, `fail`, `disconnect`, `weaken`, `drop`, `delay`, `change`, `duplicate`, `withdraw_slice`, `change_policy` and `change_limits`";
     for (step, word, message) in [
         (
             "at: 1s, do: drop",

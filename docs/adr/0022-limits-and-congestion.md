@@ -65,6 +65,9 @@ timeline:
   for the calls between functions, which can only have a `delay`, because they have no size here.
 - **A gNB can have `limits` of its own**, for its cell and its links. For `xn`, that is what it sends. A gNB group can
   have them too.
+- **So can a UPF** ([#1133](https://github.com/aruizrab/rusty-core/issues/1133), 2026-12-30), for `n3`, `n4` and `n6`. A
+  link on N3 has two ends that can say something. What the gNB says itself counts first, because it was there first, and
+  each number counts for itself.
 - **The gNB's own number counts first, then that of the section, then that of the preset.** Each number is looked up
   alone, and `none` takes a limit away. A step wins over all three while it holds.
 - **`change_limits` is a new word of the [timeline](0020-one-timeline.md#what).** A gNB as `who` means its cell, a
@@ -307,6 +310,7 @@ ms. Bursts of 5 packets beside those of 100 lose 22% and not 18%, and 11% and no
 | `Dropped` | A message, or a part of it, found no room. `data` has the packets and octets | What happened to the message before: its `sent` row, a `fault`, or a row of this kind |
 | `SentAgain` | It found no room on N2 or Xn. `data` says when it is tried again | The same |
 | `Returned` | It was not sent yet when the phone left the cell | The same |
+| `Refused` | A gNB had no room for a phone. What it answers comes right after ([#1199](https://github.com/aruizrab/rusty-core/issues/1199), 2026-12-31) | The message that asked for it |
 | `Full`, `Free` | The limit became full, or that is over | None |
 
 - **Each row names its limit** in `data`: what it is, and the steps that hold for it at this moment, if there are any.
@@ -338,8 +342,8 @@ ms. Bursts of 5 packets beside those of 100 lose 22% and not 18%, and 11% and no
 
 ### Labels
 
-While a `change_limits` step with `fault: true` holds for a limit, the rows `Dropped`, `SentAgain`, `Full` and `Free`
-of this limit have the label of this step: the number of its `Began` row, or that of its round or stage. If several
+While a `change_limits` step with `fault: true` holds for a limit, the rows `Dropped`, `SentAgain`, `Refused`,
+`Full` and `Free` of this limit have the label of this step: the number of its `Began` row, or that of its round or stage. If several
 hold, it is the newest of them. What follows from them has it too, by its causes.
 
 - **This is the one exception to labels that [come from causes alone](0020-one-timeline.md#what-the-recording-says).**
@@ -347,7 +351,8 @@ hold, it is the newest of them. What follows from them has it too, by its causes
   The rows for the rates of [contracts](0023-contracts.md#who-enforces-a-rate) work in the same way, but only the
   newest step counts for them, whether it is a fault or not, because it alone sets the rate.
 - **A message that only waits gets no label from this.** Its `received` row names the limit and the steps.
-- **A refusal gets none either.** It names the limit, and the row `Full` of the limit has the label.
+- **The exception includes what a gNB answers to a phone that it refuses**: its cause is the message that asked, but it
+  has the label of the `Refused` row right before it.
 - **After `Undone`, new rows get no such label**, also if the queue is still full from before.
 - **It does not say that this would not have happened without the step.** A queue can also overflow by itself. The
   same run without the step shows that, as for any other fault.

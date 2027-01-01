@@ -801,7 +801,7 @@ fn what_a_phone_drew_for_its_traffic_is_there() {
         let every = phone.values["traffic/chat/every"].as_u64().unwrap();
         assert!((1_000_000_000..=9_000_000_000).contains(&every));
         // It is what the phone does.
-        let streams = traffic.of_phone(1, phone.supi);
+        let streams = traffic.of_phone(None, 1, phone.supi);
         let chat = streams
             .into_iter()
             .find(|(name, ..)| name.as_str() == "chat");

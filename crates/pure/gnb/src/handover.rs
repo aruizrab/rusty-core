@@ -218,7 +218,13 @@ impl Handovers {
         self.leaving.get(&id)?.xn
     }
 
-    /// What the core is told if it wants something for a phone that has left.
+    /// Whether the core hears of a handover that is being prepared, so that what it wants changed can
+    /// wait for the end of that.
+    pub(crate) fn is_preparing_on_n2(&self, id: RanUeNgapId) -> bool {
+        matches!(self.stage_on_n2(id), Some(Stage::Preparing(_)))
+    }
+
+    /// What the core is told if it wants something for a phone that has left or is about to.
     pub(crate) fn why_away(&self, id: RanUeNgapId) -> CauseRadioNetwork {
         if self.on_xn(id).is_some() {
             CauseRadioNetwork::XnHandoverTriggered
@@ -605,8 +611,8 @@ impl Gnb {
         }
     }
 
-    /// The core changes a session of a phone while a handover is prepared, which has to stop then
-    /// (§8.4.1.2). The gNB does not wait for the answer of the AMF, because that gets the
+    /// The core changes what a phone has while a handover is prepared, which has to stop then
+    /// (§8.4.1.2, option 1). The gNB does not wait for the answer of the AMF, because that gets the
     /// cancellation first in any case. If the last handover failed, the next one may work now.
     pub(crate) fn sessions_change(&mut self, connection: Connection, ctx: &mut Ctx<'_>) {
         if let Some(Stage::Preparing(to)) = self.handovers.stage(connection.ran_id) {
