@@ -299,9 +299,9 @@ After that, new words and keys don't need a new format.
 
 ## Examples
 
-Two whole files are next to this record, for after the milestone. [`one-phone.yaml`](https://github.com/aruizrab/rusty-core/blob/v0.8.0/docs/adr/0020-examples/one-phone.yaml)
+Two whole files are next to this record, for after the milestone. [`one-phone.yaml`](https://github.com/aruizrab/rusty-core/blob/v0.9.0/docs/adr/0020-examples/one-phone.yaml)
 follows a phone that registers, rests, streams, changes its gNB meanwhile, browses and leaves.
-[`concert.yaml`](https://github.com/aruizrab/rusty-core/blob/v0.8.0/docs/adr/0020-examples/concert.yaml) has a crowd that arrives, streams at the same moment and trickles out,
+[`concert.yaml`](https://github.com/aruizrab/rusty-core/blob/v0.9.0/docs/adr/0020-examples/concert.yaml) has a crowd that arrives, streams at the same moment and trickles out,
 while gNBs fail and come back, and residents who come and go by an average.
 
 Only the timelines of others:
@@ -375,7 +375,7 @@ timeline:
 - Few lines can now mean very many steps, so the control API has to count them before it accepts a file ([ADR
   18](0018-control-api.md)).
 - Runs of old examples get other random times, hashes and checksums.
-- Old files have to be changed by hand. Until 1.0, [better beats compatible](https://github.com/aruizrab/rusty-core/blob/v0.8.0/docs/principles.md#product).
+- Old files have to be changed by hand. Until 1.0, [better beats compatible](https://github.com/aruizrab/rusty-core/blob/v0.9.0/docs/principles.md#product).
 
 ## Left out
 
