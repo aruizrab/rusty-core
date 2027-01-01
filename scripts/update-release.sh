@@ -35,7 +35,6 @@ if [[ -n $under_way ]]; then
     git add --all
     git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
       commit --quiet --message "chore: bring $version back to main"
-    git push --quiet --force origin "HEAD:refs/heads/$branch"
     body=$(mktemp)
     trap 'rm -f "$body"' EXIT
     {
@@ -46,7 +45,7 @@ if [[ -n $under_way ]]; then
       echo
       echo "A check compares it with what the scripts make. It follows \`main\` by itself, so do not edit it. [How releases work](https://github.com/$GITHUB_REPOSITORY/blob/main/docs/releasing.md)"
     } >"$body"
-    scripts/open-pull-request.sh "$branch" main "chore: bring $version back to main" "$body"
+    scripts/open-pull-request.sh "$(git rev-parse HEAD)" "$branch" main "chore: bring $version back to main" "$body"
     exit
   done
   exit
@@ -90,7 +89,6 @@ version=$(scripts/next-version.sh)
 [[ -n $version ]] || { echo "nothing changed for users since the last release"; exit; }
 
 scripts/commit-release.sh "$version"
-git push --quiet --force origin "HEAD:refs/heads/$branch"
 body=$(mktemp)
 trap 'rm -f "$body"' EXIT
 {
@@ -105,4 +103,4 @@ trap 'rm -f "$body"' EXIT
   echo
   scripts/release-notes.sh "$version"
 } >"$body"
-scripts/open-pull-request.sh "$branch" main "chore: release $version" "$body"
+scripts/open-pull-request.sh "$(git rev-parse HEAD)" "$branch" main "chore: release $version" "$body"

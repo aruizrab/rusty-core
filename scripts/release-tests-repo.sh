@@ -25,9 +25,19 @@ expect() { # name, expected, actual
   echo "ok   $1"
 }
 
+# Fails one request to GitHub, the one with the number in the file.
+cat >"$work/bin/fail-once" <<'EOF'
+#!/usr/bin/env bash
+[[ -s $CALLS.fail ]] || exit 0
+left=$(($(cat "$CALLS.fail") - 1))
+if ((left)); then echo "$left" >"$CALLS.fail"; else : >"$CALLS.fail"; exit 1; fi
+EOF
+chmod +x "$work/bin/fail-once"
+
 # A gh that only notes what it is asked.
 cat >"$work/bin/gh" <<'EOF'
 #!/usr/bin/env bash
+"${0%/*}/fail-once" || exit 1
 echo "$*" | sed -E 's/ --body-file [^ ]+//' >>"$CALLS"
 [[ ! -e $CALLS.offline || $* != *"$(cat "$CALLS.offline")"* ]] || exit 1
 case "$1 $2" in

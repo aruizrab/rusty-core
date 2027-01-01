@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests what the release workflows do with a release on a branch of its own, from its start until it is back on main.
 # scripts/release-tests.sh has what such a branch may contain.
+# shellcheck disable=SC2030,SC2031 # without_request changes these only for itself, on purpose.
 set -euo pipefail
 # shellcheck source=scripts/release-tests-repo.sh
 source "$(dirname "$0")/release-tests-repo.sh"
@@ -10,6 +11,63 @@ did() { # script and its arguments. Prints what it changed on GitHub, or why it 
   calls=$(run "$@" | { grep -E '^(pr (create|edit|close)|workflow) |^failed$' || true; } |
     sed -E 's,^workflow run release.yml --ref refs/heads/main --field tag=,build ,; s, --comment .*,,; s,^(pr .*) --title .*,\1,')
   if [[ $calls == *failed ]]; then { grep -oE '(::error::|error: ).*' "$work/log" || echo "failed: $(tail -n 1 "$work/log")"; } | tail -n 1 | sed -E 's/^(::error::|error: )//'; else paste -sd ';' <<<"$calls"; fi
+}
+went() { # script and its arguments. Notes in a file what it did, and what GitHub would answer after that.
+  run "$@" >"$work/went"
+  cat "$work/went" >>"$work/all"
+  ! grep -q '^pr close' "$work/went" || : >"$CALLS.number"
+  sed -nE 's/^pr create --head ([^ ]+) .*/\1/p' "$work/went" | while read -r head; do echo 9 >"$CALLS.open.${head//\//-}"; done
+  git fetch -q --prune origin
+}
+without_request() ( # directory with a copy of everything, number or 0, script, its arguments. Prints what is there in the end.
+  trap - EXIT
+  local work=$1.$2 number=$2
+  local -x CALLS=$work/calls
+  cp -a "$1" "$work"
+  shift 2
+  cd "$work/main"
+  git remote set-url origin "$work/origin"
+  printf '#!/bin/sh\nexec "%s/bin/fail-once"\n' "$work" >"$work/origin/hooks/pre-receive"
+  chmod +x "$work/origin/hooks/pre-receive"
+  ((number == 0)) || echo "$number" >"$CALLS.fail"
+  went "$@"
+  if [[ -s $CALLS.fail ]]; then
+    echo "it makes fewer requests"
+    exit
+  fi
+  ((number == 0)) || sed -i '0,/^failed$/{/^failed$/d}' "$work/all" # Only this one may fail.
+  if [[ $1 == start-release.sh && -n $(under_way) ]]; then went "$@" --version "$(under_way)"; else went "$@"; fi
+  went update-release.sh # It follows each commit of main.
+  { grep -E '^(pr (create|edit|close)|workflow) |^failed$' "$work/all" || true; } |
+    sed -E 's/ --comment .*//; s/^pr (create --head|edit) ([^ ]+) .*/pr \1 \2/' | sort -u
+  git -C "$work/origin" for-each-ref --format='%(refname) %(tree)'
+)
+# Lets each request to GitHub fail once, also each push, and runs the script again. Branches, tags, pull requests and
+# builds have to end up as without a failure. Goes on beside the other tests, and the end of this file waits for it.
+survives() { # name, script, its arguments
+  local copy
+  copy=$(mktemp -d "$work/copy.XXX")
+  cp -a "$work/origin" "$work/main" "$work/bin" "$CALLS".* "$copy/"
+  try_requests "$copy" "$@" &
+  trying+=($!)
+}
+trying=()
+try_requests() { # directory, name, script, its arguments
+  trap - EXIT
+  local copy=$1 name=$2 request=1 whole state n
+  shift 2
+  whole=$(without_request "$copy" 0 "$@")
+  while :; do
+    for n in {0..3}; do without_request "$copy" $((request + n)) "$@" >"$copy.end$n" & done
+    wait
+    for n in {0..3}; do
+      state=$(cat "$copy.end$n")
+      [[ $state != "it makes fewer requests" ]] || break 2
+      [[ $state == "$whole" ]] || expect "$name (request $((request + n)))" "$whole" "$state"
+    done
+    request=$((request + 4))
+  done
+  expect "$name ($((request + n - 1)) requests)" true "$( ((request + n > 4)) && echo true)"
 }
 change() { # file, title. Lands on main.
   echo "$2" >>"$1"
@@ -95,6 +153,7 @@ expect "nothing of this made a branch or a candidate" "" "$(git ls-remote origin
 printf '%s\n' "$cut security push success" "$cut cluster pull_request failure" "$cut nightly push failure" \
   "$insecure security push failure" >"$CALLS.runs"
 echo 7 >"$CALLS.number"
+survives "a start that fails anywhere is finished by the next run" start-release.sh --without-introduction
 expect "the newest commit that passed everything becomes a candidate" "pr close 7;build v0.3.0-rc.1" "$(did start-release.sh)"
 : >"$CALLS.number"
 expect "its branch is cut there" "$cut" "$(of_branch 0.3.0)"
@@ -170,6 +229,7 @@ expect "it is on top of the branch" "$(of_branch 0.3.0)" "$(git rev-parse "$prop
 expect "it has the introduction, the feature and the fix" "This release has b. - add b - mend c - mend g" \
   "$(git show "$proposed:CHANGELOG.md" | grep -oE '^This.*|^- (add b|mend .)' | paste -sd ' ')"
 pick 0.3.0 "$failed" 43
+survives "an update of the release pull request that fails anywhere is finished" update-release-branch.sh 0.3.0 "$(of_branch 0.3.0)"
 expect "another pick updates it" "pr edit 9" "$(update_branch 0.3.0)"
 
 # What pr-policy says about it.
@@ -227,6 +287,7 @@ expect "a release that no pull request brought gets no tag" \
   "$release did not come through a pull request into release/0.3.0" "$(update_branch 0.3.0)"
 expect "really not" "" "$(git ls-remote origin refs/tags/v0.3.0)"
 mv "$CALLS.pull.45" "$CALLS.pull.44"
+survives "a release that fails anywhere is finished" update-release-branch.sh 0.3.0 "$release"
 expect "the merged release is tagged and built" "build v0.3.0" "$(update_branch 0.3.0)"
 expect "the tag is the merged commit" "$release" "$(git ls-remote origin refs/tags/v0.3.0 | cut -f 1)"
 echo 'Release v0.3.0' >"$CALLS.building"
@@ -249,6 +310,7 @@ expect "the newest does" "pr create --head automation/back-0.3.0 --base main" "$
 echo 10 >"$CALLS.open.automation-back-0.3.0"
 expect "once" "" "$(did update-release.sh)"
 change f 'docs: say f (#7)'
+survives "a way back that fails anywhere is finished" update-release.sh
 expect "and again after each change" "pr edit 10" "$(did update-release.sh)"
 back=$(git rev-parse origin/automation/back-0.3.0)
 expect "its pull request needs no issue" pass "$(policy "$back" "$bot" automation/back-0.3.0)"
@@ -268,6 +330,7 @@ expect "until CI passed on that, no other release can start" \
 expect "the try leaves no branch" "" "$(git ls-remote origin refs/heads/release/0.4.0)"
 rm "$CALLS.failed"
 expect "it is no longer under way once it has landed" "" "$(under_way)"
+survives "what follows on main is finished, wherever it fails" update-release.sh
 # shellcheck disable=SC2016 # Git calls it with the name of a branch.
 printf '#!/bin/sh\n[ "$1" != refs/heads/automation/back-0.3.0 ]\n' >"$work/origin/hooks/update"
 chmod +x "$work/origin/hooks/update"
@@ -285,3 +348,5 @@ echo 11 >"$CALLS.open.automation-release-0.4.0"
 change h 'fix: mend h (#10)'
 pick 0.4.0 "$(of_main)" 46
 expect "its pull request follows the branch, also without one" "pr edit 11" "$(update_branch 0.4.0)"
+
+for pid in "${trying[@]}"; do wait "$pid"; done

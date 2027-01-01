@@ -40,7 +40,6 @@ fi
 
 "$work/tree/scripts/commit-release.sh" "$version"
 commit=$(git -C "$work/tree" rev-parse HEAD)
-git push --quiet --force origin "$commit:refs/heads/$branch"
 repository=https://github.com/aruizrab/rusty-core
 {
   echo "**Merging this publishes v$version.** [GOVERNANCE.md]($repository/blob/main/GOVERNANCE.md#merging) says who may do that, and when."
@@ -55,4 +54,4 @@ repository=https://github.com/aruizrab/rusty-core
   git show "$commit:CHANGELOG.md" >"$work/changelog"
   scripts/release-notes.sh "$version" "$work/changelog"
 } >"$work/body"
-scripts/open-pull-request.sh "$branch" "$base" "chore: release $version" "$work/body"
+scripts/open-pull-request.sh "$commit" "$branch" "$base" "chore: release $version" "$work/body"
