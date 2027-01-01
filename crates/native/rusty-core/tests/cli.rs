@@ -95,6 +95,14 @@ fn explains_itself_when_misused() {
         let output = run(args);
         assert_eq!(output.status.code(), Some(2), "{args:?}");
         let usage = String::from_utf8(output.stderr).unwrap();
+        if let Some(command) = args.first().filter(|it| **it != "fly") {
+            // Nobody has to look for the command among all others.
+            let start = format!("Usage: rusty-core {command} ");
+            assert!(usage.contains(&start), "{usage}");
+            let end = format!("\nSee `rusty-core {command} --help`.\n");
+            assert!(usage.ends_with(&end), "{usage}");
+            continue;
+        }
         assert!(usage.starts_with("Usage:\n"), "{usage}");
         let mut commands = usage.lines().skip(1);
         assert!(commands.all(|line| line.starts_with("  ")), "{usage}");

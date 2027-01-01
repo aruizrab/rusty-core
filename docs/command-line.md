@@ -150,7 +150,8 @@ A scenario to start from:
     gnb-1: {id: 000001/24, tracking_area: "000001"}
   phones:                    # Or {}
     phone-1: {supi: imsi-999700000000001, gnb: gnb-1}
-  groups:                    # Many phones alike: meters-1 to meters-20
+  groups:                    # Many phones alike: meters-1 to meters-20. Instead of
+                             # traffic, they can have profile: smart_meter/1
     meters: {count: 20, first_supi: imsi-999700000001001, gnbs: [gnb-1],
              open_session_after: 1s, traffic: {readings: {every: 5s,
                uplink: {packets: 2, octets: 200}}}}
@@ -160,7 +161,8 @@ A scenario to start from:
     connect: {at: 2s, who: phone-1, do: open_session}
     check: {at: 4s, who: phone-1, do: ping}
     # Faults. Interfaces are radio, n2 (gNB to AMF), n3 (gNB to UPF), n4, xn,
-    # sbi and n6. Others are drop, duplicate, change, restart, fail, disconnect.
+    # sbi and n6. Others: drop, duplicate and change strike messages, restart a
+    # function of the core, disconnect cuts a gNB off, and fail switches it off.
     slow: {at: 3s, for: 3s, who: {interface: n3, to: upf}, do: delay, by: 20ms}
     late: {at: 1s, for: 5s, who: {interface: n2}, do: delay, by: 50ms}
   capture: {interfaces: [n1, n2, n3, n4]}
@@ -212,7 +214,9 @@ Options:
                                one, which may exist. By default, nothing is
                                recorded
   --then <program>             Start this program with the directory of each
-                               recording. Needs --record. By default, none
+                               recording as its argument, also of those that
+                               were finished before and that it did not get yet.
+                               Needs --record. By default, none
   --then-delete                Delete each recording after that program had it.
                                Needs --then. By default, they stay
   --max-phones <count>         Refuse a scenario with more phones. By default,
@@ -365,8 +369,9 @@ Commands on standard input, one on each line:
                   table
   to <time>       Go on until everything up to this time has happened, such as
                   1.5, 1.5s or 1500ms
-  play [speed]    Play in real time, or that many times as fast. The next line
-                  that you enter pauses it
+  play [speed]    Play in real time, or that many times as fast. Slower if the
+                  machine cannot do it. The next line pauses it at once, so a
+                  program has to wait before it sends one
   end             Go on until the scenario ends
   record <dir>    Record what happens from here on, in a new directory
   stop            End the recording. The run stays where it is
@@ -375,8 +380,9 @@ Commands on standard input, one on each line:
   where           Say where the run is
   help            Show this
   quit            Stop here
-                  An empty line repeats the last step or message. Without more
-                  lines, the program ends
+                  An empty line repeats the last step or message. After a line
+                  with a mistake, it goes on. Without more lines, the program
+                  ends, but plays to the end first if it is playing
 
 Output:
   standard output  The hash of the scenario and the seed, and a line for each
@@ -446,8 +452,9 @@ Commands on standard input, one on each line:
                   table
   to <time>       Go on until everything up to this time has happened, such as
                   1.5, 1.5s or 1500ms
-  play [speed]    Play in real time, or that many times as fast. The next line
-                  that you enter pauses it
+  play [speed]    Play in real time, or that many times as fast. Slower if the
+                  machine cannot do it. The next line pauses it at once, so a
+                  program has to wait before it sends one
   end             Go on until the scenario ends
   record <dir>    Record what happens from here on, in a new directory
   stop            End the recording. The run stays where it is
@@ -456,8 +463,9 @@ Commands on standard input, one on each line:
   where           Say where the run is
   help            Show this
   quit            Stop here
-                  An empty line repeats the last step or message. Without more
-                  lines, the program ends
+                  An empty line repeats the last step or message. After a line
+                  with a mistake, it goes on. Without more lines, the program
+                  ends, but plays to the end first if it is playing
 
 Output:
   standard output  The hash of the scenario and the seed, and a line for each
@@ -525,8 +533,9 @@ Commands on standard input, one on each line:
                   table
   to <time>       Go on until everything up to this time has happened, such as
                   1.5, 1.5s or 1500ms
-  play [speed]    Play in real time, or that many times as fast. The next line
-                  that you enter pauses it
+  play [speed]    Play in real time, or that many times as fast. Slower if the
+                  machine cannot do it. The next line pauses it at once, so a
+                  program has to wait before it sends one
   end             Go on until the scenario ends
   record <dir>    Record what happens from here on, in a new directory
   stop            End the recording. The run stays where it is
@@ -535,8 +544,9 @@ Commands on standard input, one on each line:
   where           Say where the run is
   help            Show this
   quit            Stop here
-                  An empty line repeats the last step or message. Without more
-                  lines, the program ends
+                  An empty line repeats the last step or message. After a line
+                  with a mistake, it goes on. Without more lines, the program
+                  ends, but plays to the end first if it is playing
 
 Output:
   standard output  The hash of the scenario and the seed, and a line for each
@@ -736,8 +746,9 @@ More:
 ```text
 Usage: rusty-core presets [<name>]
 
-Lists the profiles of typical phones that a scenario can use by their names, or
-prints one of them with all of its values and where these come from.
+Lists the profiles of typical phones that a scenario can use by their names,
+such as `profile: smart_meter/1` for a phone or a group, or prints one of them
+with all of its values and where these come from.
 
 Arguments:
   <name>  The preset to print, with its version. By default, all are listed

@@ -530,7 +530,9 @@ message Event {
   // In StreamEvents, the last event before it that led to it and is in this stream. A measurement
   // has none there.
   optional uint64 cause = 2;
-  // The `id` of the fault or misbehavior behind it. Only in StreamLabeledEvents.
+  // The `id` of the event of the kind `fault` that it goes back to, or of the one with which a
+  // phone began to misbehave. Each message that a fault strikes has its own. Only in
+  // StreamLabeledEvents.
   optional uint64 label = 3;
   // The virtual time, in nanoseconds since the start.
   uint64 time_ns = 4;

@@ -31,7 +31,7 @@ macro_rules! usage_of_run {
     };
 }
 
-pub(crate) const USAGE: &str = concat!(
+const USAGE: &str = concat!(
     "\
 Usage:
   rusty-core sim [--seed <number>] <file> [<directory>]
@@ -99,11 +99,25 @@ pub(crate) fn asked(args: &[OsString]) -> Option<Result<String, String>> {
     Some(Ok(command.help()))
 }
 
+/// What to write instead of these arguments: about their command if there is one, or else about all.
+pub(crate) fn usage(args: &[OsString]) -> String {
+    let Some(command) = args.first().and_then(find) else {
+        return USAGE.to_owned();
+    };
+    let name = command.name;
+    format!("{}\nSee `rusty-core {name} --help`.", command.usage())
+}
+
 fn find(name: &OsString) -> Option<&'static Command> {
     COMMANDS.iter().find(|command| name == command.name)
 }
 
 impl Command {
+    fn usage(&self) -> String {
+        let usage = format!("Usage: rusty-core {} {}", self.name, self.takes);
+        usage.trim_end().to_owned()
+    }
+
     /// Its own and those that several commands have.
     fn options(&self) -> Vec<Entry> {
         let limits = if self.has_limits { LIMITS } else { &[] };
@@ -111,8 +125,7 @@ impl Command {
     }
 
     fn help(&self) -> String {
-        let usage = format!("Usage: rusty-core {} {}", self.name, self.takes);
-        let mut text = format!("{}\n\n{}\n", usage.trim_end(), wrapped(self.about, 0));
+        let mut text = format!("{}\n\n{}\n", self.usage(), wrapped(self.about, 0));
         text += &section("Arguments", self.arguments);
         text += &section("Options", &self.options());
         text += &section("Commands on standard input, one on each line", self.input);

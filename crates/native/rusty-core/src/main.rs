@@ -29,7 +29,6 @@ mod sim;
 use batch::Batch;
 use call::End;
 use failure::Failure;
-use help::USAGE;
 use limits::RunLimits;
 
 /// That of musl lets only one thread at a time allocate, so runs side by side would wait for each
@@ -65,7 +64,7 @@ fn main() -> ExitCode {
         match RunLimits::take(&args) {
             Ok(taken) => taken,
             Err(message) => {
-                return wrong(&message);
+                return wrong(&args, &message);
             }
         }
     } else {
@@ -78,17 +77,14 @@ fn main() -> ExitCode {
         && !matches!(words[0], Some("sim" | "batch"))
         && let Some(option) = words.iter().flatten().copied().find(is_option)
     {
-        say(format_args!(
-            "{} has no option {option}\n{USAGE}",
-            words[0].unwrap_or_default()
-        ));
-        return ExitCode::from(2);
+        let command = words[0].unwrap_or_default();
+        return wrong(&args, &format!("{command} has no option {option}"));
     }
     let result = match words[..] {
         [Some("sim"), _, ..] => match Sim::parse(&args[1..]) {
             Ok(sim) => sim.run(&limits),
             Err(message) => {
-                return wrong(&message);
+                return wrong(&args, &message);
             }
         },
         [Some("play"), _] => play::play(Path::new(&args[1]), None, limits),
@@ -118,7 +114,7 @@ fn main() -> ExitCode {
         [Some("batch"), ..] => match Batch::parse(&args[1..]) {
             Ok(batch) => batch.run(&limits),
             Err(message) => {
-                return wrong(&message);
+                return wrong(&args, &message);
             }
         },
         [Some("call"), ..] => match call::call(&args[1..]) {
@@ -136,7 +132,7 @@ fn main() -> ExitCode {
         [Some("--version")] => print(format_args!("rusty-core {}\n", rusty_core_dataset::VERSION))
             .map_err(Failure::from),
         _ => {
-            say(format_args!("{USAGE}"));
+            say(format_args!("{}", help::usage(&args)));
             return ExitCode::from(2);
         }
     };
@@ -161,9 +157,9 @@ fn tell(help: Result<String, String>) -> ExitCode {
     failure.code()
 }
 
-/// Says what is wrong with a command.
-fn wrong(message: &str) -> ExitCode {
-    say(format_args!("{message}\n{USAGE}"));
+/// Says what is wrong with these arguments.
+fn wrong(args: &[OsString], message: &str) -> ExitCode {
+    say(format_args!("{message}\n{}", help::usage(args)));
     ExitCode::from(2)
 }
 

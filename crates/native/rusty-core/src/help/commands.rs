@@ -9,7 +9,9 @@ gnbs:
   gnb-1: {id: 000001/24, tracking_area: \"000001\"}
 phones:                    # Or {}
   phone-1: {supi: imsi-999700000000001, gnb: gnb-1}
-groups:                    # Many phones alike: meters-1 to meters-20
+groups:                    # Many phones alike: meters-1 to meters-20. Instead of
+                           # open_session_after and traffic, they can have a
+                           # preset, such as profile: smart_meter/1
   meters: {count: 20, first_supi: imsi-999700000001001, gnbs: [gnb-1],
            open_session_after: 1s, traffic: {readings: {every: 5s,
              uplink: {packets: 2, octets: 200}}}}
@@ -19,7 +21,8 @@ timeline:                  # Steps with names of your choice
   connect: {at: 2s, who: phone-1, do: open_session}
   check: {at: 4s, who: phone-1, do: ping}
   # Faults. Interfaces are radio, n2 (gNB to AMF), n3 (gNB to UPF), n4, xn,
-  # sbi and n6. Others are drop, duplicate, change, restart, fail, disconnect.
+  # sbi and n6. Others: drop, duplicate and change strike messages, restart a
+  # function of the core, disconnect cuts a gNB off, and fail switches it off.
   slow: {at: 3s, for: 3s, who: {interface: n3, to: upf}, do: delay, by: 20ms}
   late: {at: 1s, for: 5s, who: {interface: n2}, do: delay, by: 50ms}
 capture: {interfaces: [n1, n2, n3, n4]}
@@ -83,7 +86,8 @@ pub(crate) const PLAYING: &[Entry] = &[
     ),
     (
         "play [speed]",
-        "Play in real time, or that many times as fast. The next line that you enter pauses it",
+        "Play in real time, or that many times as fast. Slower if the machine cannot do it. The next line pauses \
+         it at once, so a program has to wait before it sends one",
     ),
     ("end", "Go on until the scenario ends"),
     (
@@ -100,7 +104,9 @@ pub(crate) const PLAYING: &[Entry] = &[
     ("quit", "Stop here"),
     (
         "",
-        "An empty line repeats the last step or message. Without more lines, the program ends",
+        "An empty line repeats the last step or message. After a line with a mistake, it goes on. Without more \
+         lines, \
+         the program ends, but plays to the end first if it is playing",
     ),
 ];
 
@@ -277,7 +283,8 @@ pub(super) const COMMANDS: &[Command] = &[
             ),
             (
                 "--then <program>",
-                "Start this program with the directory of each recording. Needs --record. By default, none",
+                "Start this program with the directory of each recording as its argument, also of those that \
+                 were finished before and that it did not get yet. Needs --record. By default, none",
             ),
             (
                 "--then-delete",
@@ -426,6 +433,7 @@ pub(super) const COMMANDS: &[Command] = &[
         name: "fork",
         takes: "[<option>...] <snapshot> [<directory>]",
         about: "Goes on from where a run was saved, like `restore`, but as a new run. `parent` in the manifest.json of \
+                \
                 its \
                 recording has the SHA-256 of the snapshot.",
         arguments: &[
@@ -519,7 +527,8 @@ pub(super) const COMMANDS: &[Command] = &[
     Command {
         name: "presets",
         takes: "[<name>]",
-        about: "Lists the profiles of typical phones that a scenario can use by their names, or prints one of them \
+        about: "Lists the profiles of typical phones that a scenario can use by their names, such as \
+                `profile: smart_meter/1` for a phone or a group, or prints one of them \
                 with all of its values and where these come from.",
         arguments: &[(
             "<name>",

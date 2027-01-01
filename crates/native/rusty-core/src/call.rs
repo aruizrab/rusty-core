@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use rusty_core_node::Time;
 use rusty_core_server::Token;
-use rusty_core_server::client::{Call, Client, Field, Shown, calls};
+use rusty_core_server::client::{Call, Client, Failure, Field, Shown, calls};
 use serde_json::Value;
 
 use crate::help::{ending, section, wrapped};
@@ -274,6 +274,19 @@ impl Entered {
     }
 }
 
+/// What to do about a failure that somebody can only solve with the options.
+fn remedy(failure: &Failure) -> &'static str {
+    match failure {
+        Failure::Refused { status, .. } if status == "UNAUTHENTICATED" => {
+            ". So `--token` has to name the file with the token of this core"
+        }
+        Failure::Connection(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
+            ". `--core` says where it is, and `rusty-core serve` starts one"
+        }
+        _ => "",
+    }
+}
+
 /// Keeps the value of an option that can be there only once.
 fn once(option: &str, kept: &mut Option<String>, value: String) -> Result<(), String> {
     if kept.replace(value).is_some() {
@@ -449,7 +462,7 @@ impl Session {
             // Nobody wants the empty file, and it would be in the way of the next attempt.
             drop(std::fs::remove_file(path));
         }
-        done.map_err(|error| harmless(&error.to_string(), true))?;
+        done.map_err(|error| harmless(&error.to_string(), true) + remedy(&error))?;
         problem.map_or(Ok(()), Err)
     }
 

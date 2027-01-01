@@ -432,6 +432,10 @@ fn mistakes_are_explained() {
     let refused = core.fail(&["--token", "open", "hello"], 1);
     assert!(refused.starts_with("warning: other users of this machine can read open"));
     assert!(refused.contains("\nUNAUTHENTICATED: "), "{refused}");
+    assert!(
+        refused.contains("`--token` has to name the file"),
+        "{refused}"
+    );
 }
 
 /// Everything in it comes from the definition, so it is the same for a call to come.
