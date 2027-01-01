@@ -727,6 +727,7 @@ mod tests {
         let packet = Message::N6(IpPacket {
             octets,
             stands_for: None,
+            departure: None,
         });
         let dropped = Event::from(gnb::Event::PacketDropped(gnb::DropReason::UnknownSession));
         let mut expected = after(1, &[]);

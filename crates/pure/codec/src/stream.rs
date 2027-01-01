@@ -457,6 +457,7 @@ impl Order {
         IpPacket {
             octets: packet.encode().expect("an order is short"),
             stands_for: None,
+            departure: None,
         }
     }
 }

@@ -279,6 +279,7 @@ fn only_the_gnb_can_deliver_packets() {
     let packet = IpPacket {
         octets: sent(&did).reply().encode().unwrap(),
         stands_for: None,
+        departure: None,
     };
     let session = id(1);
     let packet = Message::Downlink(Downlink::Data {

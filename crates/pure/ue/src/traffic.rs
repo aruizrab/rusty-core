@@ -1264,7 +1264,9 @@ impl Phone {
             && load.source == SocketAddrV4::new(line.host, load::PORT);
         let amount = packet.amount();
         let stream = Arc::clone(&line.name);
-        let before = packet.stands_for.map_or(0, |example| example.before);
+        let before = packet
+            .stands_for
+            .map_or(0, |example| u64::from(example.before));
         let start = load.number.checked_sub(first_number);
         let start = start.and_then(|start| start.checked_add(before));
         let packets = start.and_then(|start| Some(start..start.checked_add(amount.packets)?));

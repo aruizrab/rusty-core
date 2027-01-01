@@ -392,6 +392,7 @@ fn sends_and_gets_packets_over_both_gnbs() {
                 packet: IpPacket {
                     octets: answer.encode().unwrap(),
                     stands_for: None,
+                    departure: None,
                 },
             };
             let log = hear(&mut bench, Some((from, answer)), 0);
@@ -507,6 +508,7 @@ fn answer(session: u8, packet: &IpPacket) -> Downlink {
                 .encode()
                 .unwrap(),
             stands_for: None,
+            departure: None,
         },
     }
 }

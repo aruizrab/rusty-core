@@ -469,11 +469,12 @@ other, and rows of the kind `limit` say what happens because of that. `limit` in
 | `Dropped` | A message found no room in the queue of its phone, of the link or of the function, or only a part of its packets did. `amount` is what is lost, and `rest` what goes on, if any | What happened to the message before, such as its `sent` row |
 | `SentAgain` | Signaling found no room on N2 or Xn. As SCTP does, the node sends it again at `at_ns`, after 1 s, then 2 s, 4 s and so on, up to 60 s. Later signaling on this link waits for it, and goes on afterwards as soon as there is room | The same |
 | `Returned` | A message was not sent completely when the phone left the cell, and goes back to its sender with `NotSent`. `amount` has its user packets | The same |
+| `Refused` | A gNB had no room for a phone that wanted to connect or to come from another gNB, or that should use this gNB as its second one. What the gNB answers comes right after this row | The message that asked for it |
 | `Full` | Something was dropped, or has waited for too long, or a phone was turned away | None |
 | `Free` | That is over: nothing waits any more, or a phone can connect again | None |
 
 While steps with [`change_limits`](scenarios.md#limits-that-change) hold for the limit, `steps` in `data` has their
-names. If one of them is a fault, the rows `Dropped`, `SentAgain`, `Full` and `Free` have its [label](#labels).
+names. If one of them is a fault, the rows `Dropped`, `SentAgain`, `Refused`, `Full` and `Free` have its [label](#labels).
 
 [Measurements](#measurements) say how busy each limit was and how long its queue.
 
@@ -575,13 +576,14 @@ them. It leads to a row of one of these kinds:
 
 A step with `fault: false` gets no labels.
 
-Labels come from causes. The only exception are the rows `Dropped`, `SentAgain`, `Full` and `Free` of a
+Labels come from causes. The only exception are the rows `Dropped`, `SentAgain`, `Refused`, `Full` and `Free` of a
 [limit](#limits) or rate that a step with `fault: true` changes: until it is undone, they lead to the `step`
 row in which it began, or the newest of several. For a rate, only the step that sets it now counts. The label of any other row is, in this order:
 
 1. its `cause`, if that is a `fault` row, or a `step` row of the third kind above
 2. a `Misbehaves` row before it with the same `cause`, because a phone reports this first and then
-   does it, all while it handles one input
+   does it, all while it handles one input. A `Refused` row before it that has the label of a step counts the same way:
+   then this row has the same label
 3. the label of its `cause`
 
 So everything that follows from a fault or a misbehavior has its label, until another one comes
@@ -638,6 +640,8 @@ FROM 'runs/first/events.parquet' WHERE name = 'RM.RegisteredSubNbrMean' ORDER BY
 | `GTP.OutDataPktN3UPF`, `GTP.OutDataOctN3UPF` | §5.4.1.2, §5.4.1.4 | The same from each UPF to gNBs |
 | `GTP.InDataPktPacketLossN3UPF` | §5.4.1.7 | User packets that gNBs sent to each UPF and that were lost on N3 |
 | `GTP.OutDataPktPacketLossN3UPF` | §5.4.1.8 | The same from each UPF to gNBs. `GTP.OutDataPktN3UPF` has them too |
+| `GTP.DelayDlPsaUpfUeMean` | §5.4.9.1.1 | How long user packets were under way from this UPF to phones, on average, in tenths of a millisecond, by `slice` |
+| `GTP.DelayUlPsaUpfUeMean` | §5.4.9.2.1 | The same from phones to this UPF |
 | `GTP.InDataPktPacketLossN3gNB` | §5.1.1.34 | User packets that UPFs sent to this gNB and that were lost on N3 |
 | `RRC.ConnMean`, `RRC.ConnMax` | §5.1.1.4.1, §5.1.1.4.2 | Phones that are connected to this gNB. Those that [rest](#phones-that-rest) are not |
 | `RRC.ConnEstabFailCause.NetworkReject` | §5.1.1.15.3 | Phones that this gNB turned away, for example because it [has no room](#limits) |
@@ -708,10 +712,16 @@ What differs from TS 28.552, or is easy to misread:
 - **The delay on the radio** counts from when the gNB has the packet until all of it is sent. So it has the time in the
   queue, but not the `delay` of the cell. Lost packets do not count. There is no `DRB.AirIfDelayUl`, because that
   only begins when the gNB lets the phone send. `Limit.WaitMean` for `Uplink` has the time that packets waited in phones.
+- **The delay between UPF and phone** has everything on the way: links, queues, the radio and forwarding after a handover,
+  but not what a packet for a phone waits in the UPF before that sends it. Each packet that arrives counts, in the interval in
+  which it does, while the document takes samples. The simulator knows when each left, so no gNB has to say it. The document has a real number, and this is a
+  whole one. An interval without such packets has no row.
+  In [real time](run.md) there are none, because real packets do not say when they left.
 - **Bursts** that [stand for many](scenarios.md#traffic) packets go through a limit in parts of 10 ms at most. For the
   times, each packet of them counts as if it had come and gone in its turn, but a queue holds a part until all of it is through.
   A part goes on to the next limit only with its last packet. So a cell behind a slower link shows a wait of up to 10 ms for
-  them that real packets would not have. `real_packets: "100%"` avoids that.
+  them that real packets would not have. And answers to several phones start further apart, so with limits in both directions
+  of a cell their average delay can be shorter. `real_packets: "100%"` avoids both.
 - **A limit that begins or ends** within an interval counts as if it had nothing to do in the rest of it.
 - **A phone that a gNB sends to another one** is no longer connected to it from that moment on.
 - **Only refusals of new connections count** as `NetworkReject`. The other two causes of the document never happen here:
