@@ -1,5 +1,6 @@
 //! What stands between the nodes of a run.
 
+use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, Input, NodeId, RunEvent, Time};
 use rusty_core_sim::{
     Action, Carried, Hook, Interference, Nodes, Released, Report, Reports, Sending, Tampering,
@@ -149,6 +150,11 @@ impl Hook<AnyNode> for Between {
                 let absences = &mut self.expected.absences;
                 absences.ping_failed(event.node, is_sent, event.time);
             }
+            EventKind::Reported(Event::Gnb(gnb::Event::PhoneReleased {
+                phone,
+                reason: gnb::ReleaseReason::PhoneSilent,
+                ..
+            })) => self.limits.lost(event.time, event.node, *phone),
             EventKind::Reported(report) if report.is_above_rate() => {
                 self.expected.has_dropped = true;
             }

@@ -160,6 +160,10 @@ fn rejects_wrong_details_of_a_weaker_gnb() {
             "`by` has to be a whole number of dB here, such as 20",
         ),
         (
+            "who: gnb-1, do: weaken, by: 20dB",
+            "write dB without the unit, such as 20",
+        ),
+        (
             "who: gnb-1, do: weaken, by: 101",
             "`by` can be at most 100 dB, which is more than enough to silence a gNB",
         ),

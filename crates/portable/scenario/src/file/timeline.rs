@@ -347,6 +347,9 @@ impl<'de> Deserialize<'de> for ByFile {
             }
 
             fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<ByFile, E> {
+                if text.ends_with("dB") {
+                    return Err(E::custom("write dB without the unit, such as 20"));
+                }
                 let time = Time::try_from(text.to_owned()).map_err(E::custom)?;
                 Ok(ByFile::Later(time))
             }

@@ -844,6 +844,24 @@ fn a_phone_tells_only_a_gnb_that_is_on_that_it_is_gone() {
     }
 }
 
+/// What waits for it would take time from the other phones of the cell.
+#[test]
+fn a_cell_does_not_send_to_a_phone_that_its_gnb_let_go() {
+    let yaml = TWO.replacen("GNBS", "[west]", 1);
+    let yaml = yaml.replacen("\ngnbs:", "\nlimits: {cell: {downlink: 1Mbps}}\ngnbs:", 1);
+    let open = "open_session_after: 1s";
+    let traffic = "traffic: {t: {every: 20ms, downlink: {packets: 4, octets: 1000}}}";
+    let yaml = yaml.replacen(open, &format!("{open}, {traffic}"), 1);
+    let (mut simulation, mut log) = start(&format!(
+        "{yaml}  ice: {{at: 12s, who: west, do: weaken, by: 80}}\n"
+    ));
+    let end = Time::ZERO.after(Duration::from_secs(60));
+    simulation.sim.run_until(end, &mut log);
+    let at = |what| (log.said.iter()).rposition(|(_, said)| *said == what);
+    let (last_sent, let_go) = (at("not heard").unwrap(), at("let go").unwrap());
+    assert!(last_sent < let_go, "{:?}", &log.said[let_go..]);
+}
+
 /// It does not listen to any gNB.
 #[test]
 fn a_phone_that_is_off_misses_nothing() {
