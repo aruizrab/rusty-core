@@ -772,8 +772,10 @@ pub const EXCHANGES: &[Exchange] = &[
         THE_TIMELINE,
         Kind::Phone,
         &[
+            "ChangeTraffic",
             "CloseSession",
             "Deregister",
+            "EndTraffic",
             "Misbehave",
             "Move",
             "OpenSession",
@@ -1022,6 +1024,7 @@ pub const REPORTS: &[Reports] = &[
         names: &[
             "Dropped",
             "PingAnswered",
+            "TrafficEnded",
             "TrafficOrdered",
             "TrafficReceived",
             "TrafficSent",
@@ -1157,6 +1160,7 @@ pub const REPORTS: &[Reports] = &[
             "SessionOpened",
             "SlicesChanged",
             "SlicesRefused",
+            "TrafficChanged",
             "TrafficOrdered",
             "TrafficReceived",
             "TrafficRepeated",

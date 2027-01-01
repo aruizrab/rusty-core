@@ -8,6 +8,7 @@
 use std::net::Ipv4Addr;
 
 use rusty_core_codec::{
+    load::{Burst, LoadPacket},
     nas::{
         DlNasTransport, NasContainer,
         sm::{
@@ -19,7 +20,7 @@ use rusty_core_codec::{
     traffic::IpPacket,
 };
 use rusty_core_types::{PduSessionId, Qfi};
-use rusty_core_ue::{Command, Config, Downlink, Message};
+use rusty_core_ue::{Command, Config, Downlink, Message, Traffic, TrafficCounts};
 
 use crate::common::{Bench, Did, USER, config};
 
@@ -126,5 +127,44 @@ impl Bench {
                 departure: None,
             },
         })
+    }
+}
+
+impl Bench {
+    /// A phone with session 1 and this traffic.
+    pub(crate) fn busy(traffic: Traffic) -> Self {
+        let mut bench = Self::registered_with(Config {
+            traffic: Some(traffic),
+            ..config()
+        });
+        bench.open(1, 1, accept());
+        bench
+    }
+
+    /// The host sends a burst, whole or as an example.
+    pub(crate) fn load(
+        &mut self,
+        session: u8,
+        burst: Burst,
+        packet: LoadPacket,
+        real: bool,
+    ) -> Vec<Did> {
+        let packets: Vec<_> = burst.send(packet, real).collect();
+        let packets = packets.into_iter();
+        packets
+            .flat_map(|packet| self.arrives(session, packet))
+            .collect()
+    }
+
+    pub(crate) fn arrives(&mut self, session: u8, packet: IpPacket) -> Vec<Did> {
+        self.radio(Downlink::Data {
+            session: id(session),
+            flow: Qfi::new(1).unwrap(),
+            packet,
+        })
+    }
+
+    pub(crate) fn counts(&self) -> TrafficCounts {
+        self.phone().traffic()
     }
 }

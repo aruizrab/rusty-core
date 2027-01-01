@@ -54,6 +54,16 @@
           "type": "string"
         },
         {
+          "const": "change_traffic",
+          "description": "The phone has other traffic, or none, in place of its own. It stays so until `for` is over, or\nuntil another `change_traffic` or `resume_habits`, also if it leaves and comes back.",
+          "type": "string"
+        },
+        {
+          "const": "resume_habits",
+          "description": "The phone goes on with its own traffic, where that would be by now if no step had changed it.",
+          "type": "string"
+        },
+        {
           "const": "hand_over",
           "description": "The gNB of the phone hands it over to another one, whatever the phone hears (TS 23.502\n§4.9.1).",
           "type": "string"
@@ -1900,6 +1910,28 @@
       ],
       "type": "object"
     },
+    "NewTraffic": {
+      "anyOf": [
+        {
+          "const": "none",
+          "description": "Nothing.",
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "These, by name.",
+          "maxProperties": 32,
+          "minProperties": 1,
+          "patternProperties": {
+            "^[a-z0-9-]{1,63}$": {
+              "$ref": "#/$defs/Stream"
+            }
+          },
+          "type": "object"
+        }
+      ],
+      "description": "What phones send and get from a step on: streams by name as in a group, or `none`."
+    },
     "NoLimit": {
       "description": "The word for no limit.",
       "enum": [
@@ -3091,7 +3123,7 @@
         },
         "for": {
           "$ref": "#/$defs/TimeOrRange",
-          "description": "After how long it is undone: messages are safe again, a slice comes back, a policy ends. Each\nphone that vanished registers again, each gNB that failed starts again, and each that lost its\nlink to the AMF gets it back, counted from its own turn. It can be a\nrange. Until the end of the run if absent."
+          "description": "After how long it is undone: messages are safe again, a slice comes back, a policy ends. Each\nphone that vanished registers again or has the traffic of before, each gNB that failed starts\nagain, and each that lost its link to the AMF gets it back, counted from its own turn. It can\nbe a range. Until the end of the run if absent."
         },
         "gap": {
           "$ref": "#/$defs/Time",
@@ -3142,7 +3174,7 @@
         "server": {
           "$ref": "#/$defs/Name",
           "default": "internet",
-          "description": "The server that has to answer a `ping`, by its name in `servers`. If absent, `internet`."
+          "description": "The server that has to answer a `ping`, or with which phones exchange the traffic of\n`change_traffic`, by its name in `servers`. If absent, `internet`."
         },
         "serving_priority": {
           "$ref": "#/$defs/ServingPriority",
@@ -3209,6 +3241,10 @@
           "minItems": 1,
           "type": "array",
           "uniqueItems": true
+        },
+        "traffic": {
+          "$ref": "#/$defs/NewTraffic",
+          "description": "What phones send and get after `change_traffic`: streams by name as in a group, or `none`."
         },
         "uplink": {
           "$ref": "#/$defs/ChangedRate",
