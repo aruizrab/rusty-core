@@ -184,6 +184,7 @@ impl Phone {
         self.behave(ctx);
         ctx.emit(|| Event::Misbehaves(how));
         if how == Misbehavior::Flood {
+            self.stop_reacting(None, ctx);
             // It leaves its connection for new ones, and does not care for the answers.
             self.advance(ctx, |phone, state, ctx| {
                 let known = phone.stop_everything(state, ctx);
@@ -240,6 +241,8 @@ impl Phone {
             Misbehavior::Malformed => self.send_malformed(ctx),
             Misbehavior::WrongKeys => self.send_with_wrong_keys(ctx),
             Misbehavior::TakeOver => self.take_over(ctx),
+            // Its apps do that.
+            Misbehavior::RestartModem | Misbehavior::IgnoreWait => {}
         }
     }
 

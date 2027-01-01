@@ -68,6 +68,11 @@ impl Waits {
         })
     }
 
+    /// The phone asks for this data network although it may not.
+    pub(crate) fn ignore(&mut self, dnn: Option<&Dnn>) {
+        (self.0).retain(|(scope, _)| !scope.concerns(dnn));
+    }
+
     /// From when on the phone may ask for this data network, or `None` if the network has to lift
     /// that first.
     pub(crate) fn end(&self, dnn: Option<&Dnn>, now: Time) -> Option<Time> {

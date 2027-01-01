@@ -22,6 +22,7 @@ use rusty_core_types::{PduSessionId, Qfi, mix};
 use serde::{Deserialize, Serialize};
 
 use crate::arrivals::{Arrival, Arrivals};
+use crate::data_session::Wanted;
 use crate::habits::{Habits, Turn};
 use crate::unsent::{MAX_WAITING, What};
 use crate::{App, Ctx, Event, Misbehavior, NewTraffic, Phone, SendFailure, State, Timer, Traffic};
@@ -73,6 +74,12 @@ pub(crate) struct OwnTraffic {
     /// How many there were so far.
     all_left: u64,
     counts: TrafficCounts,
+    /// Sessions that an app has closed to open them again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    reopening: Vec<Wanted>,
+    /// Whether something that an app does about a failure may have to wait for the network.
+    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+    reacts: bool,
 }
 
 /// The habits of a phone, and where it is in them.
@@ -334,6 +341,8 @@ impl OwnTraffic {
             left: Vec::new(),
             all_left: 0,
             counts: TrafficCounts::default(),
+            reopening: Vec::new(),
+            reacts: false,
         }
     }
 
@@ -797,10 +806,12 @@ impl OwnTraffic {
     /// data session while it `is_there`. Returns whether another one shows now.
     fn show_turn(&mut self, is_there: bool, ctx: &mut Ctx<'_>) -> bool {
         let now = ctx.now();
+        let reacts = self.reacts;
         let Some(doing) = &mut self.doing else {
             return false;
         };
-        if doing.open.is_empty() && !(is_there && doing.misbehaves) {
+        // What an app does about a failure ends with the turn, also while its session is away.
+        if doing.open.is_empty() && !reacts && !(is_there && doing.misbehaves) {
             if let Some(ends) = doing.ends.take() {
                 ctx.cancel_timer(ends);
             }
@@ -950,10 +961,13 @@ impl Phone {
                         }
                     }
                     (true, false) => {
+                        let line = own.lines.get_mut(usize::from(progress.line));
+                        let mut line = line.filter(|_| is_shown);
+                        if line.as_ref().is_some_and(|line| line.is_away()) {
+                            continue;
+                        }
                         progress.stop(ctx);
-                        if is_shown
-                            && let Some(line) = own.lines.get_mut(usize::from(progress.line))
-                        {
+                        if let Some(line) = &mut line {
                             line.forget_asked(ctx);
                         }
                     }

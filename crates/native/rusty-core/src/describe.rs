@@ -679,6 +679,8 @@ const fn misbehavior(how: ue::Misbehavior) -> &'static str {
         ue::Misbehavior::Malformed => "send malformed messages",
         ue::Misbehavior::WrongKeys => "use wrong keys",
         ue::Misbehavior::TakeOver => "take over connections of others",
+        ue::Misbehavior::RestartModem => "restart its modem",
+        ue::Misbehavior::IgnoreWait => "ask although it was told to wait",
     }
 }
 

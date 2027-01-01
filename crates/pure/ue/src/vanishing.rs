@@ -57,11 +57,22 @@ impl Phone {
             return;
         }
         ctx.emit(|| Event::Vanished);
-        // Its state does not say whether it has a connection then. A gNB without one ignores it.
-        let may_have_connection = self.has_misbehaved();
         // Reads what the next lines forget.
         let was_registered = self.is_registered() || self.will_register(&self.state);
         self.behave(ctx);
+        self.forget_wanted(ctx);
+        self.stop_at_once(keeps_keys, Some(Vanished { was_registered }), ctx);
+    }
+
+    /// Ends all that the modem does, without a word. `vanished` says that it is away from now on.
+    pub(crate) fn stop_at_once(
+        &mut self,
+        keeps_keys: bool,
+        vanished: Option<Vanished>,
+        ctx: &mut Ctx<'_>,
+    ) {
+        // Its state does not say whether it has a connection then. A gNB without one ignores it.
+        let may_have_connection = self.has_misbehaved();
         self.unsent.clear();
         if let Some(own) = &mut self.traffic {
             own.forget_left();
@@ -69,7 +80,6 @@ impl Phone {
         self.pings.forget(ctx);
         self.stop_measuring(ctx);
         self.stop_resting(ctx);
-        self.forget_wanted(ctx);
         self.forget_until_switched_on(ctx);
         self.advance(ctx, |phone, state, ctx| {
             // One that left before stored its keys then. All others would store them only when they
@@ -81,7 +91,7 @@ impl Phone {
                     guti,
                     security: security.filter(|_| keeps_keys || has_stored_keys),
                 },
-                vanished: Some(Vanished { was_registered }),
+                vanished,
                 ..Deregistered::default()
             })
         });

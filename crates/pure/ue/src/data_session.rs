@@ -333,6 +333,19 @@ impl DataSessions {
         }
     }
 
+    /// What the phone asks for if it opens this session again.
+    pub(crate) fn wanted(&self, session: PduSessionId) -> Option<Wanted> {
+        let entry = self.all.get(&session)?;
+        Some(Wanted {
+            session,
+            session_type: entry.session_type,
+            dnn: entry.dnn.clone(),
+            // It is not the first time, so it asks again if the network has it wait.
+            tries: entry.tries.max(1),
+            asks_again: true,
+        })
+    }
+
     /// Whether the phone has this session, in whatever state.
     pub(crate) fn has(&self, id: PduSessionId) -> bool {
         self.all.contains_key(&id)
@@ -363,7 +376,7 @@ impl DataSessions {
         self.all.keys().copied().gather()
     }
 
-    fn is_closing(&self, id: PduSessionId) -> bool {
+    pub(crate) fn is_closing(&self, id: PduSessionId) -> bool {
         let state = self.all.get(&id).map(|entry| &entry.state);
         matches!(state, Some(State::Closing(..)))
     }

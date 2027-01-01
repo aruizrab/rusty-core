@@ -226,6 +226,12 @@ pub enum Misbehavior {
     /// It says that it comes from another gNB, each time with the next identity, to get the
     /// connection of a phone that really does. It does not have the key of that one.
     TakeOver,
+    /// It restarts its modem because a host does not answer, and tells nobody that it goes. Only
+    /// [apps](EachTry::RestartModem) do that, and no command.
+    RestartModem,
+    /// It asks the network although that told it to wait longer. Only [apps](Reaction::ignores_waits) do that, and no
+    /// command.
+    IgnoreWait,
 }
 
 /// What a phone has in place of its own traffic.

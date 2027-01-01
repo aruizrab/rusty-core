@@ -602,6 +602,15 @@ impl Phone {
     fn handle_command(&mut self, command: Command, ctx: &mut Ctx<'_>) {
         self.come_back(&command, ctx);
         match command {
+            Command::Register
+            | Command::Deregister
+            | Command::SwitchOff
+            | Command::Vanish { .. } => self.stop_reacting(None, ctx),
+            Command::CloseSession(session) => self.stop_reacting(Some(session), ctx),
+            Command::StopWanting(session) => self.stop_reacting(session, ctx),
+            _ => {}
+        }
+        match command {
             Command::Register => {
                 self.forget_wanted(ctx);
                 self.register_and_behave(ctx);
@@ -1229,6 +1238,7 @@ impl Node for Phone {
         self.open_wanted(ctx);
         self.plan_retries(ctx);
         self.send_waiting(ctx);
+        self.follow_reactions(ctx);
         self.follow_sessions(ctx);
         self.listen_if_idle(ctx);
     }
