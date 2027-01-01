@@ -120,9 +120,15 @@ stop:
   for its link to the core every 5 s, so it can be back up to that much later than the end of `for`. Without `for`, it connects again at once. `do: fail` switches it
   off instead. Then its state is lost, and phones and core notice that only after a while: `grep -n -A 50 '^### gNBs that fail' references/docs/scenarios.md`.
   For all faults: `grep -n -A 60 '^## Faults' references/docs/scenarios.md`.
+- **Phones know other gNBs than their own only if the file has `radio`**, with places of gNBs and phones. Without it, phones of a gNB that fails wait until it is
+  back, and cannot move. So if the user has several gNBs, ask or say which of the two you chose.
+- A fault strikes an `interface`: `radio` between phones and gNBs, `n2` between gNBs and the AMF, `n3` between gNBs and the UPF, `n4` between SMF and UPF, `xn` between
+  gNBs, `sbi` and `n6`. So "everything between a gNB and the core" takes one step for `n2` and one for `n3`.
 - To crash a function, use `do: restart` with `who: amf` or another one. `references/docs/scenarios.md` says who can restart, and what phones do then.
 - A fault can strike nothing, for example because no message came by. Then the recording is not valid, unless the step has `optional: true`. Use that only
   where it is fine. Section 5 has a query for what each one struck.
+- **To read what phones and the AMF say to each other (NAS), add `decrypted_n1: true` to `capture` before the run.** Most of it is encrypted, and then the events have no
+  `name` for it. Open `n1-decrypted.pcapng` with `tshark`. Its `frame.packet_id` is the `id` of the event in which the message was sent.
 - Before you promise something, search `references/docs/scenarios.md` for it. If it is not there, this version cannot do it. Say so,
   and do not replace it with something similar without telling the user.
 
@@ -147,7 +153,7 @@ rusty-core batch --seeds 1-20 --record runs/many my.yaml
 - To go through a run step by step from a script: `printf 'to 1.5\nmessage 3\nend\n' | rusty-core play my.yaml`.
 - To change a run while it plays, or to look at it and then decide what comes next, use a live core: section 4.
 
-All commands and their options, with the whole text in `references/docs/command-line.md`:
+All commands and their options, with the whole text in `references/docs/command-line.md`. Only `call` has help of its own. For the others, ask `rusty-core --help`:
 
 | Command | Options | For |
 |---|---|---|
@@ -187,7 +193,7 @@ fi
 
 rusty-core call create-run scenario=@my.yaml record=true    # The answer names it: run-1. It is paused at 0.
 rusty-core call play run=run-1 until_ns=3000000000          # Answers at once, and pauses 3 s after the start.
-while rusty-core call get-run run=run-1 | grep '^state: RUN_STATE_PLAYING'; do sleep 1; done
+while rusty-core call get-run run=run-1 | grep -E '^state: RUN_STATE_(PLAYING|RESTORING)'; do sleep 1; done
 rusty-core call list-nodes run=run-1 kinds=NODE_KIND_PHONE names=phone-1
 
 # Change it. A change is a piece of a scenario, and its times count from now.
@@ -207,7 +213,7 @@ rusty-core call step run=run-1 messages=5                   # Pauses after 5 mor
 rusty-core call save-run run=run-1 --to saved.json          # A new file. With restore-run, a run goes on from it.
 rusty-core call fork-run run=run-1                          # run-2 is in the same place, but not recorded.
 rusty-core call play run=run-1 until_ns=8000000000
-while rusty-core call get-run run=run-1 | grep '^state: RUN_STATE_PLAYING'; do sleep 1; done
+while rusty-core call get-run run=run-1 | grep -E '^state: RUN_STATE_(PLAYING|RESTORING)'; do sleep 1; done
 rusty-core call stream-events run=run-1 stop_at_newest=true filter.nodes=visitor filter.kinds=reported
 rusty-core call stop-recording run=run-1                    # Now live/recording-1 is a dataset, see section 5.
 rusty-core call delete-run run=run-1
@@ -232,8 +238,10 @@ rusty-core call delete-run run=run-1
   `restore-run snapshot=@saved.json record=true`. It repeats everything up to there, so both runs have a complete recording. Wait until it is no longer
   `RUN_STATE_RESTORING`. A fork is quicker, but it is not recorded until you say so, and then lacks what was before.
 - What the network noticed: the `reported` rows of `amf`, `smf`, `upf` and the gNBs after the change, compared with those of the run without it.
-- Names of new phones and steps have to be new in the run. A change with a mistake changes nothing, and the error names its line.
-- Recordings stay on the machine of the core, in the directory of its configuration. A recording that starts later lacks what was before.
+- Names of new phones and steps have to be new in the run. A change with a mistake changes nothing, and the error names its line. `validate` is for whole scenarios and
+  refuses a change.
+- Recordings stay on the machine of the core, in the directory of its configuration. A recording that starts later lacks what was before. One that is stopped before
+  the scenario ends can be valid, but its `validation.json` has `faults` and `outcome` as `not_checked`. So let the run play to its end if that matters.
 - Runs are gone when `serve` ends, so save what you need, and stop each recording first, or it is not valid. `--to` never overwrites a file. A new `serve` counts from `run-1` again, so
   take the name of a run from the answer of `create-run`, `restore-run` or `fork-run`. End only a `serve` that you started. If it should stay for the user, say how to
   reach it and how to end it, and let the run play with `speed=1` and a late `stop`.
@@ -285,6 +293,11 @@ WITH RECURSIVE why AS (
   SELECT * FROM 'runs/first/events.parquet' WHERE id = 100
   UNION ALL SELECT e.* FROM 'runs/first/events.parquet' e JOIN why ON e.id = why.cause)
 SELECT id, time_ns / 1e9 AS seconds, node, kind, peer, name, data FROM why ORDER BY id;
+-- Everything that one event led to.
+WITH RECURSIVE later AS (
+  SELECT * FROM 'runs/first/events.parquet' WHERE id = 100
+  UNION ALL SELECT e.* FROM 'runs/first/events.parquet' e JOIN later ON e.cause = later.id)
+SELECT id, time_ns / 1e9 AS seconds, node, kind, peer, name, data FROM later ORDER BY id;
 -- Which phones the faults struck. A row on N2, N4 or between core functions does not name its phone, but one of its causes does.
 WITH RECURSIVE events AS (FROM 'runs/first/events.parquet'), back AS (
   SELECT id AS fault, data->>'fault' AS name, cause, node, peer FROM events WHERE kind = 'fault'
@@ -301,8 +314,10 @@ Python or `jq`.
 - **A label misses some effects.** A dropped message has no followers. To find all effects, run the same scenario and seed without
   the fault and compare. See "Labels" in `references/docs/datasets.md`.
 - **Phone and core can disagree.** After a restart of the AMF, a phone thinks that it is registered until it next sends something. The reports
-  of phones say what the phones think, and the measurement `RM.RegisteredSubNbrMax` what the AMF knows. The last line of `sim` counts a
+  of phones say what the phones think, and the measurement `RM.RegisteredSubNbrMean` what the AMF knows. (Its `Max` still has the value from before, in the interval after a crash.) The last line of `sim` counts a
   phone only if both agree. Say which one you mean.
+- **No row says who can send data at a moment.** Work it out for each phone, and say how. It cannot from the failure itself, which it notices only later, with
+  `RadioLinkFailed`, `BurstNotSent` or `SessionClosed`, until its next `SessionOpened` or `ServiceAccepted`. Compare that with the `BurstSent` rows.
 - Many rows have the same time. To find the last state of a phone, order by `id`, not by `time_ns`.
 - One message has several rows: `sent`, `received`, and `fault` if one struck it. Count only one `kind`.
 - Names of events can change with each version, so look at which ones there are before you filter by one.
