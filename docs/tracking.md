@@ -48,7 +48,8 @@ When there is a choice, work goes in this order:
 3. the rest of the work for goals, in [the order of goals.md](goals.md#milestones)
 4. `medium` and `low` without a goal, when there is room
 
-An issue that blocks another one comes before it, whatever their places in this list. Several can be worked on at once.
+An issue that blocks another one comes before it, whatever their places in this list. Several can be worked on at once,
+[if they do not change the same code](working.md#before-you-start-a-feature).
 
 ## Goals
 
