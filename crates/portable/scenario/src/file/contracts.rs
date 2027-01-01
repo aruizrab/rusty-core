@@ -98,6 +98,11 @@ impl<'de> Deserialize<'de> for SliceRateFiles {
 }
 
 impl ContractFile {
+    /// Whether a phone with it can send and get nothing any more once its data is used up.
+    pub(super) fn stops(&self) -> bool {
+        self.data.as_ref().is_some_and(|data| data.value.stops())
+    }
+
     pub(super) fn into_contract(self) -> Contract {
         let rates = |rates: Option<Spanned<RatesFile>>| {
             rates.map_or_default(|rates| Rates::new(rates.value.into_rates()))
