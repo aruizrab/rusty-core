@@ -165,8 +165,9 @@ means "it does what we promised", not "nothing is missing": the closing comment 
 issues. Move an issue out explicitly, with a comment that says why.
 
 Milestones are not a queue. Work on several can go on at once, and a milestone
-never holds an issue back. Only an open issue in its "blocked by" list
-does. Add such a link only if the work really cannot start without the other.
+never holds an issue back. An open issue in its "blocked by" list does, and so does
+[other work on the same code](working.md#before-you-start-a-feature), which needs no link. Add a link only if the work
+really cannot start without the other.
 [goals.md](goals.md#milestones) lists them in the order that we prefer, for when
 there is a choice. [Priority](#priority) says which urgent work comes before that order.
 

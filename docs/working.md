@@ -12,7 +12,9 @@ be joined into all the others, and their checks and reviews run again.
   review.** Write the code of the next one when the one before is on `main`. Until then, prepare only its design, its issue
   and its plan for tests. Lanes that do not touch each other go on at the same time.
 - **Look at the lanes in [#938](https://github.com/aruizrab/rusty-core/issues/938) first.** Find the one that your code belongs
-  to, and write your work in at its end. If you are not sure what you will touch, look at which files similar changes touched.
+  to, and write your work in by [its priority](tracking.md#priority): behind what is as urgent, and never before what is
+  in development or review already, unless it is `critical`. Leave out [what must not be public](tracking.md#what-must-not-be-public),
+  such as the fix of a vulnerability. If you are not sure what you will touch, look at which files similar changes touched.
 - **At most three features are in development or review at once**, over all lanes. Finish one before you start another.
   Security fixes, repairs of `main` and releases do not count, and go first in every lane.
 - **What several changes need lands first**, as a small pull request of its own, and so does a refactoring. Several

@@ -46,8 +46,8 @@ Each round costs a reviewer and another wait, and many rounds find what the auth
   agent, which has not worked on the change, reads the issue and all findings. It writes on the pull request what has to
   hold in every case, and then makes that part simpler or builds it anew. If only some of the change is affected, the rest
   can land first. Mistakes in a text and missing tests do not count.
-- **See that a tester has used every behavior that came after the last `Tried:` comment**, also what came in while you joined
-  `main`. Otherwise the review can only send the change back.
+- **See whether anything after the last `Tried:` comment needs [another tester](trying.md#how)**: behavior that is more than a
+  fix of what was found, also what came in while you joined `main`. Without one, the review sends the change back.
 
 ## Starting a reviewer
 
