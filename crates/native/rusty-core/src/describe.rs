@@ -1680,13 +1680,21 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             other.get()
         ),
         gnb::Event::RateNotKept {
+            full,
             phone,
             session,
+            slice,
             flow,
             ..
         } => format!(
-            "can no longer keep what flow {flow} of data session {session} of {} is guaranteed",
-            name(phone)
+            "can no longer keep what flow {flow} of data session {session} of {} is guaranteed{}",
+            name(phone),
+            match full {
+                gnb::Room::Cell => String::new(),
+                gnb::Room::SliceRate => {
+                    format!(", because its phone may not use that much in slice {slice}")
+                }
+            }
         ),
         gnb::Event::RateKeptAgain {
             phone,

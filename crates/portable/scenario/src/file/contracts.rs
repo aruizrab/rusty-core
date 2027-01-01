@@ -292,12 +292,12 @@ impl File {
         let all: Vec<_> = flows.iter().map(|(_, rates)| *rates).collect();
         if alone.is_empty() && has_no_room(contract, &slices, &all) {
             let message = "the flows of this contract are guaranteed more together than `slice_rate` allows in any \
-                           slice, so a phone never has all of them in one slice";
+                           slice, so the first gNB of a phone never keeps to all of them in one slice";
             hints.add(rates.referenced, message.to_owned());
         }
         for at in alone {
             let message = "`slice_rate` never allows that much in the slices that phones with this contract get, so \
-                           gNBs refuse this flow";
+                           the first gNB of a phone never guarantees that";
             hints.add(at, message.to_owned());
         }
         for step in self.timeline.values() {
@@ -309,8 +309,8 @@ impl File {
             for (at, rates) in flows.filter_map(|flow| flow.value.guaranteed()) {
                 if has_no_room(contract, &slices, &[rates]) {
                     let message = format!(
-                        "the `slice_rate` of the contract {name} never allows that much here, so gNBs refuse this \
-                         flow for phones with it"
+                        "the `slice_rate` of the contract {name} never allows that much here, so the first gNB of a \
+                         phone with it never guarantees that"
                     );
                     hints.add(at, message);
                 }

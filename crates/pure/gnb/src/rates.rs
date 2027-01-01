@@ -58,6 +58,7 @@ impl Gnb {
             });
         };
         let now = ctx.now();
+        let is_kept = (self.not_kept.iter()).all(|(place, _)| *place != (id, session, flow));
         let own = self.maximum_of(id, session, flow, way);
         let guaranteed = own.as_ref().map(|(rates, ..)| match way {
             Way::Uplink => rates.guaranteed_uplink.get(),
@@ -75,7 +76,13 @@ impl Gnb {
         let in_slice = slice.and_then(|slice| self.connections.in_slices.get_mut(id, slice));
         if let Some(in_slice) = in_slice {
             let rest = Example { amount, ..traffic };
-            let less = in_slice.pass((session, flow), guaranteed, way, now, rest);
+            let less = in_slice.pass(
+                (session, flow),
+                guaranteed.filter(|_| is_kept),
+                way,
+                now,
+                rest,
+            );
             if less.packets < amount.packets {
                 (rate, amount) = (Rate::Slice, less);
             }

@@ -14,7 +14,7 @@ use rusty_core_codec::{
         HandoverCancelAcknowledge, HandoverCommand, HandoverFailure, HandoverNotify,
         HandoverPreparationFailure, HandoverRequest, HandoverRequestAcknowledge, HandoverRequired,
         HandoverRequiredTransfer, HandoverTarget, HandoverType, NasPdu, RanUeNgapId, SessionItem,
-        SessionToMove, SourceContainer, TargetContainer, VisitedCell,
+        SessionToMove, SetupRequestTransfer, SourceContainer, TargetContainer, VisitedCell,
     },
     rrc,
     xnap::{self, CauseRadioNetwork as SecondCause, UeXnapId},
@@ -828,13 +828,22 @@ impl Gnb {
     ) -> (Vec<SessionItem>, Vec<SessionItem>, Option<Cause>) {
         let (mut admitted, mut failed) = (Vec::new(), Vec::new());
         let mut why = None;
-        for wanted in &request.sessions {
+        let sessions = request.sessions.iter().map(|wanted| {
+            let transfer = SetupRequestTransfer::decode(&wanted.transfer.0);
+            (wanted, transfer.map_err(|error| error.setup_failure()))
+        });
+        let mut sessions: Vec<_> = sessions.collect();
+        sessions.sort_by_key(|(_, transfer)| {
+            (transfer.as_ref()).map_or(u8::MAX, |transfer| Self::importance(&transfer.flows))
+        });
+        for (wanted, transfer) in sessions {
             let session = wanted.session;
             let same = request.sessions.iter().filter(|it| it.session == session);
             let outcome = if same.count() > 1 {
                 Err(failure(CauseRadioNetwork::MultiplePduSessionIdInstances))
             } else {
-                self.admit_transfer(ran_ue_id, session, wanted.slice, &wanted.transfer, ctx)
+                let place = (ran_ue_id, session, wanted.slice);
+                transfer.and_then(|transfer| self.admit(place, transfer, false, ctx))
             };
             let (list, transfer) = match outcome {
                 Ok(admitted_session) => {

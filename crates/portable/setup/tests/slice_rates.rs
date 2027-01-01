@@ -107,3 +107,170 @@ fn without_a_rate_of_the_slice_everything_arrives() {
     assert_eq!(log.dropped, BTreeSet::new());
     assert_eq!(log.got[&true], 14 * 800_000);
 }
+
+/// A phone with two gNBs, and a flow with 2 Mbit/s in each of its two data sessions. It may use 3 in the slice.
+const TWO_AT_ONCE: &str = r#"format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1"], pcf: {}}
+radio: {environment: urban_macro, handover: {offset: 15, hysteresis: 15}, second_gnb: {automatic: false}}
+gnbs:
+  west: {id: 000001/24, tracking_area: "000001", position: {x: 0, y: 0}}
+  east: {id: 000002/24, tracking_area: "000001", position: {x: 600, y: 0}, channel: 650000}
+contracts:
+  c:
+    slice_rate: {"1": {uplink: 3Mbps, downlink: 3Mbps}}
+    flows:
+      low: {streams: [x], five_qi: 2, guaranteed: &two {uplink: 2Mbps, downlink: 2Mbps}, highest: *two, admission_priority: 9}
+      high: {streams: [y], five_qi: 2, guaranteed: *two, highest: *two, admission_priority: 2}
+phones: {}
+groups:
+  g:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [west, east]
+    two_gnbs: 100%
+    area: {from: {x: 250, y: 20}, to: {x: 250, y: 20}}
+    contract: c
+    open_session_after: 500ms
+    traffic:
+      x: {every: 100ms, uplink: {packets: 50, octets: 1000}, downlink: {packets: 50, octets: 1000}}
+      y: {every: 100ms, session: 2, uplink: {packets: 50, octets: 1000}, downlink: {packets: 50, octets: 1000}}
+timeline:
+  start: {at: 1s, who: g, do: register}
+  more: {at: 3s, who: g, do: add_second_gnb, to: east}
+  second: {at: 6s, who: g, do: open_session, session: 2}
+capture: {interfaces: []}
+stop: {at: 30s}
+"#;
+
+/// What gNBs say about guaranteed rates, and what the phone gets in the seconds 20 to 28 from each data session.
+#[derive(Default)]
+struct Guarantees {
+    lines: Vec<String>,
+    got: BTreeMap<u8, u64>,
+}
+
+impl Observer<AnyNode> for Guarantees {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        let second = event.time.as_nanos() / 1_000_000_000;
+        let EventKind::Reported(reported) = &event.kind else {
+            return;
+        };
+        let (what, full, importance) = match reported {
+            Event::Phone(ue::Event::TrafficReceived {
+                session, amount, ..
+            }) => {
+                if (20..29).contains(&second) {
+                    *self.got.entry(session.get()).or_default() += amount.octets;
+                }
+                return;
+            }
+            Event::Gnb(gnb::Event::RateNotKept {
+                full, importance, ..
+            }) => ("not kept", Some(*full), importance),
+            Event::Gnb(gnb::Event::RateKeptAgain { importance, .. }) => ("kept", None, importance),
+            Event::Gnb(gnb::Event::FlowRefused {
+                full, importance, ..
+            }) => ("refused", Some(*full), importance),
+            Event::Gnb(gnb::Event::FlowEnded {
+                full, importance, ..
+            }) => ("ended", Some(*full), importance),
+            _ => return,
+        };
+        let full = full.map_or_default(|full| format!(" {full:?}"));
+        let importance = importance.get();
+        (self.lines).push(format!("{second} {importance} {what}{full}"));
+    }
+}
+
+fn guarantees(yaml: &str, steps: &str) -> Guarantees {
+    let yaml = yaml.replace("capture:", &format!("{steps}capture:"));
+    let scenario = Scenario::parse(&yaml).unwrap_or_else(|problems| panic!("{problems:?}"));
+    let mut simulation = Simulation::new(&scenario).unwrap();
+    let mut log = Guarantees::default();
+    let end = Time::from_nanos(30_000_000_000);
+    simulation.sim.run_until(end, &mut log);
+    log
+}
+
+#[test]
+fn a_session_that_comes_back_from_the_second_gnb_counts_again() {
+    let back = "  less: {at: 11s, who: g, do: release_second_gnb}\n";
+    let lost = "  less: {at: 11s, who: east, do: restart}\n";
+    let small = "  less: {at: 11s, who: east, do: change_limits, downlink: 100kbps}\n";
+    for step in [back, lost, small] {
+        let log = guarantees(TWO_AT_ONCE, step);
+        let first = log.lines.iter().find(|line| line.contains("SliceRate"));
+        assert!(
+            first.unwrap().ends_with(" 9 not kept SliceRate"),
+            "{step} {:?}",
+            log.lines
+        );
+        // The more important flow has its 2 Mbit/s, which are 250,000 octets, and the other one the rest.
+        for (session, wanted) in [(2, 250_000), (1, 125_000)] {
+            let each_second = log.got[&session] / 9;
+            assert!(
+                (wanted * 97 / 100..=wanted * 103 / 100).contains(&each_second),
+                "{step} {session}: {each_second}"
+            );
+        }
+    }
+    // There, it does not count.
+    let again = format!("{back}  again: {{at: 20s, who: g, do: add_second_gnb, to: east}}\n");
+    let log = guarantees(TWO_AT_ONCE, &again);
+    assert_eq!(log.lines, ["11 9 not kept SliceRate", "20 9 kept"]);
+}
+
+/// Nobody asks the first gNB while the session is at the second one.
+#[test]
+fn a_rate_that_was_raised_at_the_second_gnb_counts_at_the_first_one() {
+    let steps = "  up: {at: 7s, who: pcf, do: change_policy, flows: {low: {streams: [x], five_qi: 2, \
+                 guaranteed: {uplink: 4Mbps, downlink: 4Mbps}, highest: {uplink: 4Mbps, downlink: 4Mbps}, admission_priority: 9}}}\n  \
+                 less: {at: 11s, who: g, do: release_second_gnb}\n";
+    let of_second = ["  second: {", "      y: {", "      high: {"];
+    let lines = TWO_AT_ONCE.lines();
+    let lines = lines.filter(|line| !of_second.iter().any(|start| line.starts_with(start)));
+    let alone: Vec<_> = lines.map(|line| format!("{line}\n")).collect();
+    let log = guarantees(&alone.concat(), steps);
+    assert_eq!(log.lines, ["11 9 not kept SliceRate"]);
+    let each_second = log.got[&1] / 9;
+    assert!((363_000..=387_000).contains(&each_second), "{each_second}");
+}
+
+/// The data session with it comes second.
+#[test]
+fn the_most_important_flow_gets_in_first_after_a_handover() {
+    let go = "  go: {at: 11s, who: g, do: hand_over, to: east}\n";
+    let without_xn =
+        TWO_AT_ONCE.replace("position: {x: 0, y: 0}", "position: {x: 0, y: 0}, xn: []");
+    let without_xn = without_xn.replace("    two_gnbs: 100%\n", "");
+    let no_second = |yaml: &str| {
+        yaml.replace(
+            "  more: {at: 3s, who: g, do: add_second_gnb, to: east}\n",
+            "",
+        )
+    };
+    let in_cell = no_second(TWO_AT_ONCE)
+        .replace(
+            "    slice_rate: {\"1\": {uplink: 3Mbps, downlink: 3Mbps}}\n",
+            "",
+        )
+        .replace(
+            "channel: 650000",
+            "channel: 650000, limits: {cell: {downlink: 3Mbps}}",
+        );
+    for (yaml, full) in [
+        (TWO_AT_ONCE, "SliceRate"),
+        (&no_second(&without_xn), "SliceRate"),
+        (&in_cell, "Cell"),
+    ] {
+        let log = guarantees(yaml, go);
+        let last = log.lines.last().map(String::as_str);
+        assert_eq!(
+            last,
+            Some(&*format!("11 9 refused {full}")),
+            "{:?}",
+            log.lines
+        );
+    }
+}

@@ -44,6 +44,10 @@ impl InSlices {
         self.0.insert(phone, slices.collect());
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     pub(crate) fn forget(&mut self, phone: RanUeNgapId) {
         self.0.remove(&phone);
     }

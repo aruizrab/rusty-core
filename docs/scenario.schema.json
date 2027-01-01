@@ -998,6 +998,11 @@
           "type": "string"
         },
         {
+          "const": "slice_rate",
+          "description": "The rate of all data sessions of a phone in a slice together.",
+          "type": "string"
+        },
+        {
           "const": "included_data",
           "description": "The data that the contract of a phone includes, if the phone is stopped once it is used up.",
           "type": "string"

@@ -94,6 +94,13 @@ impl Gnb {
         self.sessions.has_other_room = true;
     }
 
+    /// How important the most important flow with a guaranteed rate is. Whoever wants the lowest looks for room first.
+    pub(crate) fn importance(flows: &[QosFlow]) -> u8 {
+        let flows = flows.iter().filter(|flow| flow.rates.is_some());
+        let all = flows.map(|flow| flow.arp.priority.get());
+        all.min().unwrap_or(u8::MAX)
+    }
+
     /// Whether the gNB keeps to the guaranteed rate of a flow, if it has one.
     #[must_use]
     pub fn keeps_rate(&self, phone: NodeId, session: PduSessionId, flow: Qfi) -> bool {
@@ -118,26 +125,29 @@ impl Gnb {
             return;
         }
         let capacity = self.config.capacity;
-        if capacity == Capacity::default() && self.not_kept.is_empty() {
+        let in_slices = &self.connections.in_slices;
+        if capacity == Capacity::default() && in_slices.is_empty() && self.not_kept.is_empty() {
             return;
         }
         let mut placed = self.placed();
         // The most important ones first, and of those, the ones of the phones that came first.
         placed.sort_by_key(|it| (it.flow.arp.priority, it.phone, it.session, it.flow.id));
         let (mut sum, mut not_kept) = (Sum::default(), BTreeMap::new());
+        let mut of_slices = BTreeMap::<(RanUeNgapId, Snssai), Sum>::new();
         let before: BTreeMap<_, _> = core::mem::take(&mut self.not_kept).into_iter().gather();
         for it in placed {
-            let with = sum.with(it.rates);
             // The second gNB keeps to the rate then, or gives the session back.
-            let is_kept = it.is_elsewhere || with.fits(capacity);
-            if is_kept && !it.is_elsewhere {
-                sum = with;
-            }
+            let full = if it.is_elsewhere {
+                None
+            } else {
+                self.take_place(&it, &mut sum, &mut of_slices)
+            };
+            let is_kept = full.is_none();
             let place = (it.phone, it.session, it.flow.id);
             let known = before.get(&place).copied();
             let was_told = known.unwrap_or_default();
             let is_told = if is_kept == was_told {
-                self.tell_guarantee(&it, is_kept, known.is_none(), ctx)
+                self.tell_guarantee(&it, full, known.is_none(), ctx)
             } else {
                 was_told
             };
@@ -148,42 +158,68 @@ impl Gnb {
         self.not_kept = not_kept.into_iter().collect();
     }
 
-    /// Tells the SMF whether a guaranteed rate is kept (TS 38.413 §8.2.4.2), if it wants to know. Returns whether
-    /// that is done. If not, the phone is on its way to or from this gNB.
+    /// Adds a flow to those that the gNB keeps to, in the cell and in what its phone may use in the slice. Returns
+    /// where there is no room for it, if so.
+    fn take_place(
+        &self,
+        it: &Placed,
+        of_cell: &mut Sum,
+        of_slices: &mut BTreeMap<(RanUeNgapId, Snssai), Sum>,
+    ) -> Option<Room> {
+        let in_cell = of_cell.with(it.rates);
+        if !in_cell.fits(self.config.capacity) {
+            return Some(Room::Cell);
+        }
+        let of_slice = self.connections.in_slices.capacity(it.phone, it.slice);
+        if let Some(of_slice) = of_slice {
+            let place = (it.phone, it.slice);
+            let before = of_slices.get(&place).copied().unwrap_or_default();
+            let in_slice = before.with(it.rates);
+            if !in_slice.fits(of_slice) {
+                return Some(Room::SliceRate);
+            }
+            of_slices.insert(place, in_slice);
+        }
+        *of_cell = in_cell;
+        None
+    }
+
+    /// Tells the SMF whether a guaranteed rate is kept (TS 38.413 §8.2.4.2), if it wants to know. It is not if
+    /// something is `full`. Returns whether that is done. If not, the phone is on its way to or from this gNB.
     fn tell_guarantee(
         &mut self,
         it: &Placed,
-        is_kept: bool,
+        full: Option<Room>,
         is_new: bool,
         ctx: &mut Ctx<'_>,
     ) -> bool {
         let Placed {
             phone: id,
             session,
+            slice,
             flow,
             ..
         } = *it;
-        let slice = self.sessions.get(id, session).map(|data| data.slice);
+        let is_kept = full.is_none();
         let emit = |phone, ctx: &mut Ctx<'_>| {
-            let Some(slice) = slice else { return };
             let (flow, importance) = (flow.id, flow.arp.priority);
             ctx.emit(|| {
-                if is_kept {
-                    Event::RateKeptAgain {
+                let Some(full) = full else {
+                    return Event::RateKeptAgain {
                         phone,
                         session,
                         slice,
                         flow,
                         importance,
-                    }
-                } else {
-                    Event::RateNotKept {
-                        phone,
-                        session,
-                        slice,
-                        flow,
-                        importance,
-                    }
+                    };
+                };
+                Event::RateNotKept {
+                    full,
+                    phone,
+                    session,
+                    slice,
+                    flow,
+                    importance,
                 }
             });
         };
