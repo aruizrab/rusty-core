@@ -514,13 +514,19 @@ fn a_run_can_be_too_short_for_habits() {
     let watch = "{preset: smart_watch/1}";
     let none = Some("1% or less".to_owned());
     assert_eq!(hint(watch, "02:00", "1h"), none);
-    // The first ones begin their day an hour early.
+    // The first ones begin their day an hour early, and most of them later. In a simulation of 1,000 watches, 0, 1.4,
+    // 4.8 and 1.5% send something in the four runs after the first.
     assert_eq!(hint(watch, "02:00", "4h"), none);
+    assert_eq!(hint(watch, "05:00", "3601s"), none);
+    assert_eq!(hint(watch, "05:00", "70min"), Some("1%".to_owned()));
+    assert_eq!(hint(watch, "05:00", "90min"), Some("6%".to_owned()));
+    assert_eq!(hint(watch, "06:00", "10min"), Some("1%".to_owned()));
     assert_eq!(hint(watch, "02:00", "5h"), None);
     assert_eq!(hint(watch, "12:00", "30s"), Some("3%".to_owned()));
     assert_eq!(hint(watch, "12:00", "30min"), None);
-    // The last ones are an hour late, at the end of the day too.
-    assert_eq!(hint(watch, "23:30", "30min"), None);
+    // The last ones are an hour late, at the end of the day too: 19.6 and 5.3% in a simulation.
+    assert_eq!(hint(watch, "22:30", "30min"), None);
+    assert_eq!(hint(watch, "23:30", "30min"), Some("6%".to_owned()));
     assert_eq!(
         hint("{preset: connected_car/1}", "03:00", "2min"),
         Some("7%".to_owned())

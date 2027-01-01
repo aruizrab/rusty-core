@@ -33,6 +33,11 @@ const DAY: Duration = Duration::from_hours(24);
 /// How much earlier or later a phone can begin its day. With more, some would be nearer to the next one.
 const MAX_SHIFT: Duration = Duration::from_hours(12);
 
+/// With `early_or_late`, hints look at so many phones that are spread evenly over that time. This is our choice.
+const SHIFTS: u32 = 16;
+/// All phones, for the share that sends something.
+const WHOLE: u64 = 10_000;
+
 /// A time of day, from "00:00" to "23:59".
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, JsonSchema)]
 #[serde(try_from = "String")]
@@ -135,6 +140,54 @@ struct Behavior {
     lasts: Option<Value>,
     traffic: Option<(Location, TrafficFile)>,
     misbehave: Option<Misbehavior>,
+}
+
+impl Behavior {
+    /// About which part of the [`WHOLE`] sends or gets something in it during this time, if it has this share of it.
+    fn sends_within(&self, share: u8, time: Duration) -> u64 {
+        let Some((_, traffic)) = &self.traffic else {
+            return 0;
+        };
+        if share == 0 || time.is_zero() {
+            return 0;
+        }
+        let nanos = u64::try_from(time.as_nanos()).unwrap_or(u64::MAX);
+        // Those that are in such a turn at the beginning, and those that come to one until the end.
+        let lasts = self.lasts.as_ref();
+        let lasts = lasts.map(|lasts| lasts.extremes().1.max(1));
+        let coming = lasts.map_or(0, |lasts| {
+            u128::from(share) * u128::from(nanos) / u128::from(lasts)
+        });
+        let there = u64::try_from(coming).unwrap_or(u64::MAX);
+        let there = there.saturating_add(share.into()).min(100);
+        let begins = traffic.each();
+        let begins = begins.map(|(_, stream)| u64::from(stream.begins_within(nanos)));
+        there * begins.sum::<u64>().min(100)
+    }
+}
+
+/// How much of the `time` after this time of day is in each part of the day. They are in order.
+fn times_in<T>(parts: &[(Duration, T)], from: Duration, time: Duration) -> Vec<Duration> {
+    let days = u32::try_from(time.as_nanos() / DAY.as_nanos()).unwrap_or(u32::MAX);
+    let rest = time.saturating_sub(DAY.saturating_mul(days));
+    let until = from.saturating_add(rest);
+    let nexts = parts.iter().skip(1).map(|(next, _)| *next);
+    let first = parts.first().map_or(Duration::ZERO, |(first, _)| *first);
+    let nexts = nexts.chain([first.saturating_add(DAY)]);
+    let times = parts.iter().zip(nexts).map(|((begins, _), ends)| {
+        // The last part can go on after midnight, and the rest of the time too.
+        let within =
+            |begins: Duration, ends: Duration| ends.min(until).saturating_sub(begins.max(from));
+        let today = within(*begins, ends);
+        let before = within(begins.saturating_sub(DAY), ends.saturating_sub(DAY));
+        let after = within(begins.saturating_add(DAY), ends.saturating_add(DAY));
+        let whole = ends.saturating_sub(*begins).saturating_mul(days);
+        whole
+            .saturating_add(today)
+            .saturating_add(before)
+            .saturating_add(after)
+    });
+    times.collect()
 }
 
 /// The behaviors of a profile by name.
@@ -514,74 +567,40 @@ impl ProfileFile {
         let Some(behaviors) = &self.behaviors else {
             return 0;
         };
-        let nanos = u64::try_from(time.as_nanos()).unwrap_or(u64::MAX);
-        let shift = self
-            .early_or_late
-            .as_ref()
-            .map_or(Duration::ZERO, |it| it.value.0);
-        let chances = behaviors.value.all.iter().map(|(name, behavior)| {
-            let Some((_, traffic)) = &behavior.traffic else {
-                return 0;
-            };
-            let share = u128::from(self.largest_share(name, from, time, shift));
-            if share == 0 {
-                return 0;
-            }
-            // Those that are in such a turn at the beginning, and those that come to one until the end.
-            let lasts = behavior
-                .lasts
-                .as_ref()
-                .map(|lasts| lasts.extremes().1.max(1));
-            let coming = lasts.map_or(0, |lasts| share * u128::from(nanos) / u128::from(lasts));
-            let there = (share + coming).min(100);
-            let begins = traffic
-                .each()
-                .map(|(_, stream)| stream.begins_within(nanos));
-            let begins = begins.map(u128::from).sum::<u128>().min(100);
-            there * begins
-        });
-        let percent = chances.sum::<u128>() / 100;
-        u8::try_from(percent.min(100)).unwrap_or(100)
-    }
-
-    /// The largest share of the time that a behavior has in one of the parts of the day that some phone is in
-    /// meanwhile.
-    fn largest_share(&self, name: &Name, from: Duration, time: Duration, shift: Duration) -> u8 {
         let parts = self.habits.iter().flat_map(|habits| &habits.value.parts);
         let begins = |part: &Part| part.from.map_or(Duration::ZERO, |(_, from)| from);
-        let share = |part: &Part| {
-            let mut spend = part.spend.iter();
-            spend
-                .find(|(_, it, _)| it == name)
-                .map_or(0, |(.., share)| *share)
-        };
-        let mut parts: Vec<_> = parts.map(|part| (begins(part), share(part))).collect();
+        let mut parts: Vec<_> = parts
+            .map(|part| (begins(part), Some(&part.spend)))
+            .collect();
+        parts.sort_unstable_by_key(|(begins, _)| *begins);
         if parts.is_empty() {
-            return 100;
+            parts.push((Duration::ZERO, None));
         }
-        parts.sort_unstable();
-        let first = from.saturating_add(DAY).saturating_sub(shift);
-        let last = from
-            .saturating_add(DAY)
-            .saturating_add(shift)
-            .saturating_add(time);
-        if last.saturating_sub(first) >= DAY {
-            return parts.iter().map(|(_, share)| *share).max().unwrap_or(0);
-        }
-        // The one that goes on at the beginning, and those that begin later.
-        let first = first.as_nanos() % DAY.as_nanos();
-        let length = (shift.saturating_mul(2).saturating_add(time)).as_nanos();
-        let goes_on = parts.iter().rfind(|(at, _)| at.as_nanos() <= first);
-        let goes_on = goes_on.or(parts.last()).map(|(_, share)| *share);
-        let later = parts.iter().filter(|(at, _)| {
-            let after = (at.as_nanos() + DAY.as_nanos() - first) % DAY.as_nanos();
-            after < length
+        // Of each behavior, its share of a part of the day.
+        let share = |name: &Name, spend: Option<&Vec<(Location, Name, u8)>>| {
+            let Some(spend) = spend else { return 100 };
+            let found = spend.iter().find(|(_, it, _)| it == name);
+            found.map_or(0, |(.., share)| *share)
+        };
+        let shift = self.early_or_late.as_ref();
+        let shift = shift.map_or(Duration::ZERO, |it| it.value.0);
+        let count = if shift.is_zero() { 1 } else { SHIFTS };
+        let chances = (0..count).map(|number| {
+            // The middle of each of the equal parts of what `early_or_late` allows.
+            let later = shift.saturating_mul(2 * number + 1) / count;
+            let from = from.saturating_add(DAY).saturating_add(later);
+            let from = from.saturating_sub(shift);
+            let from = Duration::from_nanos_u128(from.as_nanos() % DAY.as_nanos());
+            let times = times_in(&parts, from, time);
+            let chances = parts.iter().zip(&times).map(|((_, spend), time)| {
+                let all = behaviors.value.all.iter();
+                all.map(|(name, behavior)| behavior.sends_within(share(name, *spend), *time))
+                    .sum::<u64>()
+            });
+            chances.sum::<u64>().min(WHOLE)
         });
-        goes_on
-            .into_iter()
-            .chain(later.map(|(_, share)| *share))
-            .max()
-            .unwrap_or(0)
+        let percent = chances.sum::<u64>() / u64::from(count) / (WHOLE / 100);
+        u8::try_from(percent).unwrap_or(100)
     }
 
     /// The streams that their turns are mostly too short for, each with its behavior.

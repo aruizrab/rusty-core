@@ -924,7 +924,7 @@ impl File {
             };
             let message = format!(
                 "the run is too short for the habits of these phones: only about {about} of them send or get \
-                 anything before the end. A longer run{other_time} helps"
+                 anything by habit before the end. A longer run{other_time} helps"
             );
             hints.add(portion.at, message);
         }

@@ -31,7 +31,7 @@ sources:
   behaviors.idle.traffic.apps.every: {kind: measured, from: "https://arxiv.org/abs/2212.13248 §3.2", note: "as everyday_phone, which comes about as often by day as phones did there, 26 times an hour. This one only comes about 20 times, because it does less besides"}
   behaviors.idle.traffic.push.every: {kind: measured, from: "https://arxiv.org/abs/2212.13248 §3.2", note: "as for apps"}
   behaviors.sleep: {kind: assumption, note: "as idle"}
-  behaviors.sleep.traffic.apps.every: {kind: measured, from: "https://arxiv.org/abs/2212.13248 §3.2", note: "chosen so that a phone comes about as often by night as phones did there, 12 times an hour"}
+  behaviors.sleep.traffic.apps.every: {kind: measured, from: "https://arxiv.org/abs/2212.13248 §3.2", note: "as everyday_phone, which comes about as often by night as phones did there, 12 times an hour. This one only comes 10 or 11 times, because it does less besides"}
   behaviors.sleep.traffic.push.every: {kind: measured, from: "https://arxiv.org/abs/2212.13248 §3.2", note: "as for apps"}
   behaviors.play.lasts: {kind: measured, from: "Mobile Gaming QoE Dataset, https://doi.org/10.5281/zenodo.24051689", note: "the average of the same 9 matches"}
   behaviors.play.traffic.moves: {kind: measured, from: "Mobile Gaming QoE Dataset, https://doi.org/10.5281/zenodo.24051689", note: "the averages of 9 matches of three shooters. Each phone keeps one value"}

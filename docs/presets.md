@@ -69,8 +69,9 @@ Know this before you use them for a study:
 - **We found no public measurement of the devices of the first row** in a mobile network, so we can't say how close they are.
 - **Real devices can be very quiet.** 40% of the meters report once a day, so a run of ten minutes has hardly a report.
   `validate` gives a hint if fewer than 10% of the phones get to begin a stream before the end, counted
-  from the moment at which the first of them can have its data session. It does not count steps that end sessions early. Then
-  make the run longer, or give the stream a shorter `every` on purpose.
+  from the moment at which the first of them can have its data session. It does not count what
+  steps do, such as ending sessions early or giving the phones other traffic. Then make the run longer, or give the stream a
+  shorter `every` on purpose.
 - **Pictures of a video all have the same size** here. Real ones have a large picture now and then, and small ones in between.
 - **Traffic is UDP**, so nothing slows down if the network is full, and what is lost is not sent again.
 - They do not [sleep](https://github.com/aruizrab/rusty-core/issues/721) to save power, or [try
@@ -391,7 +392,7 @@ traffic:
 #   behaviors.idle.traffic.apps.every: measured, https://arxiv.org/abs/2212.13248 §3.2. Note: as everyday_phone, which comes about as often by day as phones did there, 26 times an hour. This one only comes about 20 times, because it does less besides
 #   behaviors.idle.traffic.push.every: measured, https://arxiv.org/abs/2212.13248 §3.2. Note: as for apps
 #   behaviors.sleep: our own assumption. Note: as idle
-#   behaviors.sleep.traffic.apps.every: measured, https://arxiv.org/abs/2212.13248 §3.2. Note: chosen so that a phone comes about as often by night as phones did there, 12 times an hour
+#   behaviors.sleep.traffic.apps.every: measured, https://arxiv.org/abs/2212.13248 §3.2. Note: as everyday_phone, which comes about as often by night as phones did there, 12 times an hour. This one only comes 10 or 11 times, because it does less besides
 #   behaviors.sleep.traffic.push.every: measured, https://arxiv.org/abs/2212.13248 §3.2. Note: as for apps
 #   behaviors.play.lasts: measured, Mobile Gaming QoE Dataset, https://doi.org/10.5281/zenodo.24051689. Note: the average of the same 9 matches
 #   behaviors.play.traffic.moves: measured, Mobile Gaming QoE Dataset, https://doi.org/10.5281/zenodo.24051689. Note: the averages of 9 matches of three shooters. Each phone keeps one value
@@ -579,7 +580,7 @@ early_or_late: 1h
 #   behaviors.idle.traffic.apps.every: measured, https://arxiv.org/abs/2212.13248 §3.2. Note: as everyday_phone, which comes about as often by day as phones did there, 26 times an hour. This one only comes about 20 times, because it does less besides
 #   behaviors.idle.traffic.push.every: measured, https://arxiv.org/abs/2212.13248 §3.2. Note: as for apps
 #   behaviors.sleep: our own assumption. Note: as idle
-#   behaviors.sleep.traffic.apps.every: measured, https://arxiv.org/abs/2212.13248 §3.2. Note: chosen so that a phone comes about as often by night as phones did there, 12 times an hour
+#   behaviors.sleep.traffic.apps.every: measured, https://arxiv.org/abs/2212.13248 §3.2. Note: as everyday_phone, which comes about as often by night as phones did there, 12 times an hour. This one only comes 10 or 11 times, because it does less besides
 #   behaviors.sleep.traffic.push.every: measured, https://arxiv.org/abs/2212.13248 §3.2. Note: as for apps
 #   behaviors.watch.lasts: our own assumption
 #   behaviors.watch.traffic.video: our own assumption
