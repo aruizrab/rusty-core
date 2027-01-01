@@ -11,7 +11,7 @@ use rusty_core_codec::{
     },
     rate::Way,
     rrc::{HandoverCommand, InactiveRnti, SecondGnbCommand},
-    session::{Ambr, Protected, TrafficProtection},
+    session::{Ambr, ArpPriority, Protected, TrafficProtection},
     traffic::{Amount, IpPacket, TunnelDatagram},
     xnap,
 };
@@ -19,7 +19,7 @@ use rusty_core_node::{HideKeys, NodeId};
 use rusty_core_types::{PduSessionId, Qfi, STmsi, Snssai, Teid};
 use serde::{Deserialize, Serialize};
 
-use crate::Neighbor;
+use crate::{Capacity, Neighbor};
 
 /// What a gNB receives and sends.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,6 +143,8 @@ pub enum Command {
     },
     /// It takes this many phones from now on, or any number. If there are more, they stay.
     TakePhones(Option<u32>),
+    /// Its cell carries this much from now on. Flows with a guaranteed rate that have a place keep it.
+    Carry(Capacity),
 }
 
 /// What a phone tells the gNB over the radio.
@@ -489,6 +491,8 @@ pub enum Timer {
     /// Nothing more comes for the sessions that the phone with this number does not have here any
     /// more, although it is still a phone of two gNBs.
     GuestSessions(RanUeNgapId),
+    /// The first gNB of this guest was busy when this one wanted to give a session back.
+    GiveBack(RanUeNgapId),
     /// The core has not said whether it sends the packets for the phone with this number to the gNB
     /// that serves each session.
     Paths(RanUeNgapId),
@@ -596,6 +600,64 @@ pub enum Event {
     Full,
     /// It takes phones again.
     Free,
+    /// There is no room for the guaranteed rate of a flow, also not in place of less important ones. The
+    /// rest of its data session goes on, but not at a second gNB.
+    FlowRefused {
+        /// The phone, if it is here already.
+        phone: Option<NodeId>,
+        /// The data session.
+        session: PduSessionId,
+        /// Its slice.
+        slice: Snssai,
+        /// The flow.
+        flow: Qfi,
+        /// Whether it stays with the rate that it had, because it only wanted a higher one.
+        stays: bool,
+        /// How important it is.
+        importance: ArpPriority,
+    },
+    /// The gNB ended a flow with a guaranteed rate, because a more important one needs the room.
+    FlowEnded {
+        /// The phone.
+        phone: NodeId,
+        /// The data session.
+        session: PduSessionId,
+        /// Its slice.
+        slice: Snssai,
+        /// The flow.
+        flow: Qfi,
+        /// How important it is.
+        importance: ArpPriority,
+        /// How important the other one is.
+        other: ArpPriority,
+    },
+    /// The cell carries less than before, and the gNB can no longer keep the guaranteed rate of a flow. It
+    /// treats it as one without.
+    RateNotKept {
+        /// The phone.
+        phone: NodeId,
+        /// The data session.
+        session: PduSessionId,
+        /// Its slice.
+        slice: Snssai,
+        /// The flow.
+        flow: Qfi,
+        /// How important it is.
+        importance: ArpPriority,
+    },
+    /// It can keep the rate again.
+    RateKeptAgain {
+        /// The phone.
+        phone: NodeId,
+        /// The data session.
+        session: PduSessionId,
+        /// Its slice.
+        slice: Snssai,
+        /// The flow.
+        flow: Qfi,
+        /// How important it is.
+        importance: ArpPriority,
+    },
     /// The gNB has what it needs from the AMF to serve a phone.
     PhoneContextSetUp {
         /// The phone.

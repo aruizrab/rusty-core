@@ -134,6 +134,15 @@ pub struct FlowRates {
     pub maximum_uplink: BitRate,
 }
 
+impl FlowRates {
+    /// Whether these guarantee at least as much as the others, in both directions.
+    #[must_use]
+    pub fn guarantee(self, others: Self) -> bool {
+        self.guaranteed_downlink >= others.guaranteed_downlink
+            && self.guaranteed_uplink >= others.guaranteed_uplink
+    }
+}
+
 /// Says which packets of a session with IPv4 belong together, for example those of one app: all of
 /// the values that are there have to fit, in both directions. That is what the filters of 3GPP have in
 /// common, which are text for the UPF and octets for the phone.
@@ -199,6 +208,75 @@ impl FiveQi {
     #[must_use]
     pub const fn has_no_guaranteed_rate(self) -> bool {
         matches!(self.0, 5..=10 | 69 | 70 | 79 | 80)
+    }
+
+    /// The default priority level of this number (same table), or the last one of all if it is not in the
+    /// table.
+    #[must_use]
+    pub const fn priority_level(self) -> PriorityLevel {
+        PriorityLevel(match self.0 {
+            1 | 66 => 20,
+            2 => 40,
+            3 => 30,
+            4 => 50,
+            5 => 10,
+            6 => 60,
+            7 => 70,
+            8 => 80,
+            9 | 10 => 90,
+            65 => 7,
+            67 => 15,
+            69 => 5,
+            70 => 55,
+            71..=74 | 76 => 56,
+            79 => 65,
+            80 => 68,
+            82 => 19,
+            83 => 22,
+            84 => 24,
+            85 => 21,
+            86 => 18,
+            87..=90 => 25,
+            _ => 127,
+        })
+    }
+}
+
+/// Which flow goes first when there is not enough for all, from 1, the first, to 127 (TS 23.501 §5.7.3.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "u8", into = "u8")]
+pub struct PriorityLevel(u8);
+
+impl PriorityLevel {
+    /// The level, or `None` if it is not from 1 to 127.
+    #[must_use]
+    pub const fn new(level: u8) -> Option<Self> {
+        if level == 0 || level > 127 {
+            return None;
+        }
+        Some(Self(level))
+    }
+
+    /// The level.
+    #[must_use]
+    pub const fn get(self) -> u8 {
+        self.0
+    }
+}
+
+impl TryFrom<u8> for PriorityLevel {
+    type Error = InvalidValue;
+
+    fn try_from(level: u8) -> Result<Self, InvalidValue> {
+        Self::new(level).ok_or(InvalidValue {
+            expected: "a priority level from 1 to 127",
+        })
+    }
+}
+
+impl From<PriorityLevel> for u8 {
+    fn from(level: PriorityLevel) -> Self {
+        level.0
     }
 }
 

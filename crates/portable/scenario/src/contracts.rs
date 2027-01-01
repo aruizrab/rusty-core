@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use rusty_core_codec::session::{BitRate, FiveQi, FlowRates};
+use rusty_core_codec::session::{ArpPriority, BitRate, FiveQi, FlowRates, PriorityLevel};
 use rusty_core_types::{
     Gather as _, Supi,
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
@@ -23,6 +23,15 @@ pub struct Contract {
     /// The most of all data sessions of a phone together.
     #[serde(skip_serializing_if = "Rates::is_absent")]
     pub phone_rate: Rates,
+    /// How the ordinary flow of each data session is treated.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub five_qi: Option<FiveQi>,
+    /// When it is the turn of that flow in a full cell, if it is not what its 5QI says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub serving_priority: Option<PriorityLevel>,
+    /// Who gets in first when there is no room, for its data sessions and for flows that don't say it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub admission_priority: Option<ArpPriority>,
     /// How much data it includes. If absent, nothing is counted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data: Option<IncludedData>,
@@ -69,7 +78,7 @@ pub enum FirstRenewal {
 pub enum Then {
     /// All its traffic is dropped.
     Stop,
-    /// It has other rates. What is absent stays as before.
+    /// It gets slower or less important. What is absent stays as before.
     SlowDown {
         /// The most of each data session.
         #[serde(skip_serializing_if = "Rates::is_absent")]
@@ -77,6 +86,12 @@ pub enum Then {
         /// The most of all data sessions of the phone together.
         #[serde(skip_serializing_if = "Rates::is_absent")]
         phone_rate: Rates,
+        /// How the ordinary flow of each data session is treated.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        five_qi: Option<FiveQi>,
+        /// When it is the turn of that flow in a full cell.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        serving_priority: Option<PriorityLevel>,
     },
 }
 
@@ -114,6 +129,12 @@ pub struct Flow {
     pub streams: BTreeSet<Name>,
     /// How it is treated.
     pub five_qi: FiveQi,
+    /// When it is its turn in a full cell, if it is not what its 5QI says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serving_priority: Option<PriorityLevel>,
+    /// Whether it gets in first when there is no room, if it is not what the contract says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admission_priority: Option<ArpPriority>,
     /// What it may use, exactly if its 5QI has a guaranteed rate.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rates: Option<FlowRates>,

@@ -20,7 +20,7 @@ use rusty_core_codec::{
         nsmf::SmContextRef,
         nudm::DefaultQos,
     },
-    session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, PacketsOf, SessionType},
+    session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, PacketsOf, PriorityLevel, SessionType},
 };
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_pcf::{
@@ -42,6 +42,7 @@ const OPERATOR: NodeId = NodeId::new(3, 0);
 const ID: RequestId = RequestId(7);
 
 const SLOW: Change = Change {
+    priority: None,
     uplink: None,
     downlink: BitRate::new(2000),
     five_qi: None,
@@ -66,6 +67,7 @@ fn rule(uplink: u64, downlink: u64, five_qi: u8) -> SessionRule {
             uplink: BitRate::new(uplink).unwrap(),
         },
         default_qos: DefaultQos {
+            priority: None,
             five_qi: FiveQi::new(five_qi).unwrap(),
             arp: Arp {
                 priority: ArpPriority::new(8).unwrap(),
@@ -336,6 +338,24 @@ fn a_new_session_follows_the_change_of_its_slice() {
     }
 }
 
+#[test]
+fn a_change_can_make_sessions_go_first() {
+    let mut network = Network::new();
+    network.create(1, 5, 1);
+    let first = Change {
+        priority: PriorityLevel::new(3),
+        ..Change::default()
+    };
+    let expected = |priority| {
+        let mut rule = subscribed();
+        rule.default_qos.priority = PriorityLevel::new(priority);
+        rule
+    };
+    let notices = network.change(1, first);
+    assert_eq!(notices[0].1.operation.decision, expected(3));
+    assert_eq!(network.create(1, 6, 1).decision, expected(3));
+}
+
 /// TS 29.512 §4.2.3.2.
 #[test]
 fn open_sessions_follow_a_change_of_their_slice() {
@@ -390,6 +410,7 @@ fn flow(name: &str, port: u16, five_qi: u8) -> FlowRule {
         }],
         qos: rule(1, 1, five_qi).default_qos,
         rates: None,
+        notifies: false,
     }
 }
 

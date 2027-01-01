@@ -30,7 +30,7 @@ use rusty_core_codec::{
 };
 use rusty_core_node::{NodeId, TimerId};
 use rusty_core_types::{
-    Gather as _, PduSessionId,
+    Gather as _, PduSessionId, Qfi,
     collections::{BTreeMap, BTreeSet},
 };
 use serde::{Deserialize, Serialize};
@@ -65,6 +65,9 @@ pub(crate) struct Seconds {
     /// The gNBs that could not serve a phone as its second one.
     #[serde(default)]
     pub(crate) refusals: Refusals,
+    /// Whether a session went to a second gNB or came back since the last look at the guaranteed rates.
+    #[serde(skip)]
+    pub(crate) has_moved: bool,
 }
 
 /// Where the second gNB wants the packets of a session.
@@ -88,6 +91,9 @@ struct Pair {
     change: Option<Change>,
     /// The sessions that the core has changed, which the second gNB does not know yet.
     changed: Sessions,
+    /// The flows that ended in those.
+    #[serde(default)]
+    ended_flows: BTreeMap<PduSessionId, BTreeSet<Qfi>>,
     /// The sessions that the core has ended since no procedure was under way. New ones can have the
     /// same numbers, and are only at this gNB.
     ended: Sessions,
@@ -287,6 +293,7 @@ impl Seconds {
     fn end_now(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) -> Option<Second> {
         let pair = self.phones.get_mut(&id)?;
         let second = pair.now.take()?;
+        self.has_moved = true;
         let change = pair.change.take().map(|change| change.timer);
         for timer in change.into_iter().chain(second.awaited) {
             ctx.cancel_timer(timer);
@@ -300,6 +307,28 @@ impl Seconds {
         if let Some(pair) = self.phones.get_mut(&id) {
             pair.changed.insert(session);
         }
+    }
+
+    /// The core or this gNB has ended flows of a session.
+    pub(crate) fn note_ended_flows(
+        &mut self,
+        id: RanUeNgapId,
+        session: PduSessionId,
+        flows: &[Qfi],
+    ) {
+        if let Some(pair) = (self.phones.get_mut(&id)).filter(|_| !flows.is_empty()) {
+            let ended = pair.ended_flows.entry(session).or_default();
+            ended.extend(flows);
+        }
+    }
+
+    /// Whether the phone has the session at its second gNB, or is about to.
+    pub(crate) fn has_there(&self, id: RanUeNgapId, session: PduSessionId) -> bool {
+        self.phones.get(&id).is_some_and(|pair| {
+            let there = pair.now.as_ref();
+            let is_there = there.is_some_and(|second| second.sessions.contains_key(&session));
+            is_there && !pair.ended.contains(&session)
+        })
     }
 
     /// The core has ended a session.
@@ -354,6 +383,7 @@ impl Gnb {
             ending,
             paths,
             refusals: _,
+            has_moved: _,
         } = &self.seconds;
         let is_busy = phones.values().any(Pair::is_busy) || !paths.values().all(Paths::is_settled);
         // Each phone has one second gNB then, and a number there.
@@ -377,6 +407,7 @@ impl Gnb {
                     ctx.emit(|| Event::HandoverNotStarted { phone, to, why });
                 }
             }
+            Command::Carry(capacity) => self.carry(capacity),
             Command::AddSecond {
                 phone,
                 gnb,
@@ -598,6 +629,7 @@ impl Gnb {
             is_quiet: false,
         };
         self.seconds.by_number.insert(first_id, id);
+        self.seconds.has_moved = true;
         let pair = self.seconds.phones.entry(id).or_default();
         let for_phone = second.for_phone(&pair.ended);
         pair.now = Some(second);
@@ -778,14 +810,18 @@ impl Gnb {
             second_id,
         } = *peer;
         let mut changed = core::mem::take(&mut pair.changed);
+        let ended_flows = core::mem::take(&mut pair.ended_flows);
         changed.retain(|session| sessions.contains_key(session) && !to_release.contains(session));
         let to_change = changed.iter().filter_map(|session| {
             let data = self.sessions.get(id, *session)?;
+            let has = |flow: &Qfi| data.flows.iter().any(|it| it.id == *flow);
+            let released = ended_flows.get(session).into_iter().flatten();
             Some(SessionToChange {
                 session: *session,
                 ambr: data.ambr,
                 uplink: Some(data.uplink),
                 flows: data.flows.clone(),
+                released: released.copied().filter(|flow| !has(flow)).collect(),
             })
         });
         let to_change: Vec<_> = to_change.collect();
@@ -845,6 +881,7 @@ impl Gnb {
         } else {
             // They were about sessions that only this gNB has.
             pair.changed.clear();
+            pair.ended_flows.clear();
             pair.ended.clear();
         }
     }
@@ -881,6 +918,7 @@ impl Gnb {
             .retain(|it, _| !change.to_release.contains(it));
         let added = answer.changed.iter().flat_map(|it| places(&it.added));
         second.sessions.extend(added);
+        self.seconds.has_moved = true;
         if !second.sessions.keys().eq(&before) {
             let sessions = second.for_phone(ended);
             ctx.send(phone, Message::Downlink(Downlink::SecondServes(sessions)));
@@ -1000,6 +1038,7 @@ impl Gnb {
             .sessions
             .retain(|session, _| !released.contains(session));
         let sessions: Vec<_> = second.sessions.keys().copied().collect();
+        self.seconds.has_moved = true;
         let back = self.take_sessions_back(id, Some(&released), ctx);
         let confirm = SNodeModificationConfirm {
             first_id,

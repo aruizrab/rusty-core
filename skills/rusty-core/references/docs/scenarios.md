@@ -473,12 +473,12 @@ timeline:
 
 | Key of `change_policy` | Says | If absent |
 |---|---|---|
-| `slice` | The slice whose data sessions change, one of the network | Required, but see `phone_rate` below |
+| `slice` | The slice whose data sessions change, one of the network | Required, but see `phone_rate` and `flows` below |
 | `for` | After how long the change ends | It stays |
 | `session_rate` | The most that each data session may send as `uplink` and receive as `downlink`, or one of them. Each is a number up to 65535 with `kbps`, `Mbps`, `Gbps` or `Tbps`, and at most `4Tbps` | As before |
 | `five_qi` | How urgent its traffic is and how much of it may get lost, as a 5QI without a guaranteed rate from TS 23.501 table 5.7.4-1: 5 to 10, 69, 70, 79 or 80 | As before |
 
-A change needs at least one of the last two. If several changes of a slice overlap, the one that began last counts for
+A change needs `session_rate`, `five_qi` or both. If several changes of a slice overlap, the one that began last counts for
 what it says, and the others for the rest. When one is over, data sessions may do what the others say.
 Without such a step, they may do the same as without a PCF.
 
@@ -490,6 +490,7 @@ Without such a step, they may do the same as without a PCF.
   After more than eight minutes without an answer it gives up and reports `ChangeUnanswered`. Then the data session
   keeps what it has until the next change.
 - Nothing treats traffic with another `five_qi` differently so far.
+- A step with [`flows`](#flows-of-their-own) leaves all of that as it is, and gives some streams a flow of their own.
 
 The AMF also asks the PCF about each phone that registers (TS 29.507): how much all its data sessions may use together.
 That is 1 Gbit/s each way, or what a step with `phone_rate` says, which can be less or more:
@@ -509,9 +510,9 @@ AMF, the PCF does not know the phone, which then keeps the 1 Gbit/s of its subsc
 
 #### Rates that are kept
 
-**As soon as a scenario has a [contract](#contracts), or a step with `session_rate` or `phone_rate`, phones, gNBs and
-UPFs keep to all rates in the whole run**, and drop what is more. That includes the time before and after the step, and
-rates that neither a contract nor a step says, such as the usual 50 Mbit/s from a data session and 100 Mbit/s to it. In
+**As soon as a scenario has a [contract](#contracts), or a step with `session_rate`, `phone_rate` or `flows`, phones,
+gNBs and UPFs keep to all rates in the whole run**, and drop what is more. That includes the time before and after the
+step, and rates that neither a contract nor a step says, such as the usual 50 Mbit/s from a data session and 100 Mbit/s to it. In
 other runs, nobody drops anything because of a rate. If a contract or such a step [is added to a live
 run](control-api.md#calls), that counts from then on.
 
@@ -519,6 +520,7 @@ run](control-api.md#calls), that counts from then on.
 |---|---|
 | Of a data session | The phone for what it sends, and the UPF in both directions |
 | Of all data sessions of a phone together | The gNB in both directions |
+| `highest` of a [flow of its own](#flows-of-their-own) | The gNB and the UPF in both directions |
 
 - **A rate is an average over two seconds.** After a quiet time, a phone can use what two seconds allow at once.
   In two seconds, 1 Mbit/s are 250,000 octets of IP packets.
@@ -641,11 +643,12 @@ timeline:
 
 | Key | Says | If absent |
 |---|---|---|
-| `kind` | `sent` or `received` for a message, or `reported` for what a node says about itself | Required |
+| `kind` | `sent` or `received` for a message, `reported` for what a node says about itself, or `limit` for a [limit](#limits-of-the-network) that got full | Required |
 | `name` | What the message or report is called | Any |
 | `node` | Who sent it, got it or reported it: a node, `timeline`, or a group for any phone in it | Any |
 | `peer` | The other side of a message, in the same way | Any |
 | `interface` | Where the message is, such as `n2` or `xn` | Any |
+| `limit` | Which limit it is, only for the kind `limit` | Any |
 | `nth` | How many times it has to happen | Once |
 
 - **It looks from the start of the run**, or from the moment that `at`, `after` or `with` gives. What happened before
@@ -655,6 +658,14 @@ timeline:
 - **To find the words**, run the scenario without the step and look at its event tables. `validate` refuses an event that
   the nodes in the file can't have, and lists those that they can. Encrypted messages have no name there, so wait for
   a report instead, such as `{kind: reported, node: phone-1, name: Registered}`.
+- **For a [limit](#limits-of-the-network)**, `limit` is `downlink`, `uplink` or `phones` for a cell, `n2`, `n3`, `n4`, `n6` or `xn` for
+  a link, `function` or `user_plane` for a core function, `session_rate` or `phone_rate` for a
+  [rate](#rates-that-are-kept), `flow_rate` for that of a [flow of its own](#flows-of-their-own), and `included_data` for a phone that is stopped because its [data](#included-data) is used
+  up. `{kind: limit, node: town, limit: downlink, name: Full}`
+  waits until the cell of `town` is full. [Datasets](datasets.md#limits) lists the names. The rows `Full` and `Free` of a
+  cell or function have no `peer`. A message that only waits has no row, so no step can wait for it.
+  `validate` also refuses a limit that nothing in the file sets. Each direction of a link counts for itself: `node`
+  is who sends, `peer` who gets it.
 - **Only the simulation counts**, never a real clock. The same file and seed always give the same run.
 
 If it never happens, the step never begins, nor do those that name it. The event tables then have a row `NeverBegan` with
@@ -1205,6 +1216,7 @@ timeline:
 |---|---|---|
 | `session_rate` | The most that each data session may use, as `uplink`, `downlink` or both | 50 Mbit/s up, 100 Mbit/s down |
 | `phone_rate` | The most that all data sessions of a phone may use together | 1 Gbit/s in each direction |
+| `flows` | [Flows of their own](#flows-of-their-own) for some streams of the phone, by name | Everything is in one flow |
 | `data` | How much data it includes, and what comes then. See [Included data](#included-data) | Nothing is counted |
 
 - **`contract` is a name, a list for equal parts, or names with shares**, as `profile` is. A group can have it, or a
@@ -1260,6 +1272,8 @@ timeline:
 - **`stop` drops all traffic at the UPF.** The phone stays registered, keeps its data sessions and can open new ones. It
   notices only that nobody answers.
 - **`slow_down` replaces only the rates that it names.** `validate` prints a hint if one is not lower than before.
+- **[Flows of their own](#flows-of-their-own) use up the same amount**, and `stop` drops them too. `slow_down` leaves the rates
+  of a flow with a guaranteed rate as they are.
 - **A bit more than the amount gets through**, because the UPF reports when it is reached, and packets go on until the
   new rule arrives. A burst that stands for many packets counts as a whole.
 - **Open data sessions change at once.** A phone without a connection learns its new rate when it uses its data session
@@ -1292,6 +1306,60 @@ all traffic arrives.
 
 `left` in the reports of the PCF is what it knows. The UPF reports only when a part is used up or a data session ends,
 so more can be gone already.
+
+#### Flows of their own
+
+Usually, everything in a data session is treated alike and shares its rate. A flow is a part of a data session that is
+treated in another way (TS 23.501 §5.7.1), such as a call that must not suffer from a large download. Try
+[`calls.yaml`](../scenarios/calls.yaml).
+
+```yaml
+network:
+  # and everything else that a network needs
+  pcf: {}
+
+contracts:
+  caller:
+    session_rate: {uplink: 5Mbps, downlink: 5Mbps}
+    flows:
+      call:
+        streams: [voice]
+        five_qi: 1
+        guaranteed: {uplink: 32kbps, downlink: 32kbps}
+        highest: {uplink: 64kbps, downlink: 64kbps}
+
+timeline:
+  tournament: {at: 1h, for: 2h, who: pcf, do: change_policy, slice: "1", flows: {game: {streams: [game], five_qi: 80}}}
+```
+
+| Key of a flow | Says | If absent |
+|---|---|---|
+| `streams` | The names of the streams in [`traffic`](#traffic) that it carries | Required |
+| `five_qi` | How it is treated, as a 5QI from TS 23.501 table 5.7.4-1. For example, 1 is for calls, 2 for video calls, and 80 for games and other things that need quick answers | Required |
+| `guaranteed` | What it gets also when there is not enough for everybody, as `uplink` and `downlink`. A 5QI with a guaranteed rate needs it, and others cannot have it | Nothing is guaranteed |
+| `highest` | The most that it may use, in the same way. The same 5QIs need it, and others cannot have it. At least as much as `guaranteed` | It shares the rate of its data session |
+
+- **A flow is in each data session that one of its streams uses**, as long as that is open, also while the streams are
+  quiet. A phone without such a stream does not get it. `validate` prints a hint if nobody has one, or if those who do
+  may only use another slice than the step is for.
+- **A flow with a guaranteed rate has a rate of its own**: neither `session_rate` nor `phone_rate` counts it. One without
+  shares both with everything else.
+- **With `change_policy`**, the flows come on top of those of the contracts, in the data sessions of `slice`, or in all
+  without it. One with the same name replaces the other as a whole. A stream is in one flow only, so of several, the
+  newest gets it. Such a step has no `session_rate`, `five_qi` or `phone_rate`.
+- **Open data sessions change too**, and lose no packets because of that, with one exception: if
+  [N3 is slower](#limits-of-the-network) than N2 and N4, the UPF gives an old flow up before the last packets of the
+  phone in it arrive, and drops these with `no rule is about it`. The UPF counts the rate of the data session anew after a
+  change, so up to two seconds' worth of it can pass there once more. The gNB still counts everything, and drops
+  what is too much for a phone with one data session.
+- At most 15 streams of a data session can be in such flows, because phones have room for 16 packet filters
+  (TS 24.501 §6.4.1.3). A stream counts if any contract or step of the file has it in a flow, also if these are never
+  there at the same time.
+- **A full cell does not prefer such a flow so far**, so a guarantee only keeps it out of the other rates.
+  [#770](https://github.com/aruizrab/rusty-core/issues/770) will change that.
+
+In the events of a run, `DataSessionOpened` and `DataSessionChanged` of the SMF have all `flows` of a data session, with
+their names and numbers, and a change is `FlowsChanged` of the PCF.
 
 ### Movement
 
@@ -1702,7 +1770,7 @@ of its own. A packet takes as long as the slower of `packets` and `rate` says:
   [ADR 22](adr/0022-limits-and-congestion.md).
 
 As with faults, `sim` cannot say what should come out of a run with limits. So it exits with 0, and says what would be
-wrong without them.
+wrong without them. [Short delays](#runs-with-short-delays) are no such limits.
 
 ### Delays that vary
 
@@ -1740,6 +1808,56 @@ core functions can expire.
   them is only how they are distributed.
 - **The seed decides them.** The same seed gives the same delays.
 - **They are chosen, not measured**, so take numbers that fit your network.
+
+### Usual delays
+
+There is no single right value. These are for orientation, each for one direction:
+
+| Where | How long | Source |
+|---|---|---|
+| `cell` | 2 to 8 ms in private 5G networks | Measurements that [this study](https://arxiv.org/html/2511.21277v2) sums up |
+| `cell` | 4 ms as the target for normal mobile data, without sleeping phones | TR 38.913 §7.5 |
+| `cell`, with a satellite in between | up to 13 ms if it flies at 600 km, up to 271 ms if it is geostationary | TR 38.821 §4.2, which has twice that for both ways ([document](https://www.3gpp.org/ftp/Specs/archive/38_series/38.821/)) |
+| `n3`, from the gNB to the UPF that ends N6 | 20 ms is what 3GPP sets aside for most services, 1 to 5 ms for the most urgent ones | TS 23.501 §5.7.4, the notes below the table. It ends at the UPF, so `n6` comes on top |
+| Any link over a long distance | 0.5 ms for 100 km of fiber, without devices in between | Light needs about 5 µs for each kilometer there |
+| `n4` and `sbi`, between data centers of a region | below about 1 ms, because the way there and back should stay below about 2 ms | [Azure](https://learn.microsoft.com/en-us/azure/availability-zones/az-overview). [AWS](https://docs.aws.amazon.com/whitepapers/latest/aws-fault-isolation-boundaries/availability-zones.html) only says less than 10 ms |
+
+The targets of 3GPP are no measurements, and real networks can be slower. How much delays vary around such values depends on the
+network, and we found no public numbers for the links of an operator.
+
+### Runs with short delays
+
+A `delay` of at most 100 ms on each interface only changes when things happen, and not how a run ends. So if the network has no
+other limits, the run is checked as one without delays: something wrong at the end makes `sim` fail, and the dataset
+invalid. For a delay that varies, what counts is what only one of three million is above: about 15 times the average for
+`{average: ...}`. So an average of 6 ms is short, and one of 7 ms needs an `at_most` of 100 ms or less.
+
+With delays, things meet on the way that never meet without them. A packet can arrive at a gNB that the phone has just left,
+as in a real network. So these are not checked:
+
+- **How many pings and packets a phone got**, once one of them came too late or too early while the phone changed
+  something, such as its gNB, or had no room in a queue until the change was over. The same is true if one is still on
+  its way when the run ends.
+- **What a phone does shortly after it was told something else, or shortly before the end of the run.** If the two can
+  disturb each other, such as `close_session` and `ping`, nothing about the phone is checked until it is told to register
+  again. The same is true if `network_deregister` or `network_close_session` meets something that a phone does by itself,
+  such as waking up.
+- **A phone that opens or closes a data session while it goes to another gNB**, also if a `ping` makes it ask for the
+  session again. The message can get lost between the two gNBs, and the phone asks again only after 16 s (T3580 and T3582, TS 24.501
+  §10.3). Nothing is checked either, until it is told to register again.
+- **Whether the gNBs are connected**, shortly after the start, or after you added the first phones that move.
+- **A phone that comes before the network is ready**, shortly after the start. Its gNB turns it away until it
+  has reached the core, and the phone tries again after 10 s. Then too, nothing is checked until it is told to register again.
+
+Shortly is 64 times the average delay plus 16 times the longest one, on the slowest interface: 640 ms if all messages need
+8 ms, and 8 s if they need 100 ms. To have everything checked, leave that much time at the start, between the steps of a phone, and at
+the end, and give moving phones a `register` now and then. `sim` does not say what it did not check.
+
+Delays can decide whether a phone sleeps at the moment of a step. If the network closes the data session of a sleeping phone, the
+phone does not hear of it, and a later `open_session` fails, with delays as without.
+
+A step that makes a delay longer with a share, such as `delay: "200%"`, counts as a limit, however short the
+delay is then. Give the delay itself to keep the check.
 
 ### Limits that change
 
