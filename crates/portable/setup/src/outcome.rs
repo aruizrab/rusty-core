@@ -370,7 +370,7 @@ pub struct Totals {
     lost: u64,
     /// Packets that waited at a gNB for phones that rested, or had no room there.
     lost_at_rest: u64,
-    /// Packets for phones that slept, when too many waited already.
+    /// Packets for phones that slept or had just opened their session, when too many waited already.
     no_room: u64,
     /// Phones that were at a gNB that the UPF of their session does not reach, and packets that they
     /// missed because of that.
@@ -443,7 +443,7 @@ impl fmt::Display for Totals {
         if *no_room > 0 {
             write!(
                 f,
-                ", {no_room} packets dropped because too many waited for phones that slept"
+                ", {no_room} packets dropped because too many waited for a phone in the UPF"
             )?;
         }
         if *out_of_reach > 0 {

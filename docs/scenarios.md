@@ -1674,7 +1674,8 @@ last line says how many there were.
 For a stream that the host begins, the phone sends one packet when the stream starts, which tells the host what to
 send and when. That stands for signing in to a server that sends messages. The host goes on if the phone leaves without
 a word, as a real one would, and the UPF drops these packets. If the phone [sleeps](#quiet-phones), they
-wake it up. The UPF keeps only 32 messages for a phone that sleeps and drops the others. That is not a failure of the run either, and the
+wake it up. The UPF keeps only 32 messages for a phone that sleeps and drops the others. The same is true for the short time in which a
+data session is open for the phone, but the UPF does not know yet where its gNB is. That is not a failure of the run either, and the
 last line says how many packets these were.
 
 Each packet has a number, with which phones notice the ones that come twice, for example because of a

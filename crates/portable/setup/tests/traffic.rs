@@ -489,7 +489,7 @@ fn large_bursts_for_phones_that_sleep_lose_some() {
         .map(|counts| counts.wanted.packets - counts.received.packets)
         .sum();
     assert!(missing > 20, "{missing}");
-    let told = format!(", {missing} packets dropped because too many waited for phones that slept");
+    let told = format!(", {missing} packets dropped because too many waited for a phone in the UPF");
     assert!(run.totals.ends_with(&told), "{}", run.totals);
 
     // Here others are lost too.
