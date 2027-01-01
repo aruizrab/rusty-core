@@ -214,3 +214,37 @@ timeline: {start: {at: 10s, who: bots, do: register}}";
     let attacks = attacks.filter(|(_, seen)| *seen == Seen::Misbehaves);
     assert!(attacks.count() > 20);
 }
+
+/// Whoever hears in an attack that the network removes it stays away, like a phone at work.
+#[test]
+fn a_removed_phone_stays_away() {
+    for way in ["malformed", "wrong_keys", "take_over"] {
+        let (_, log) = run(&format!(
+            r#"
+starts_at: "10:00"
+groups:
+  bots:
+    count: 3
+    first_supi: imsi-999700000001001
+    gnbs: [town]
+    behaviors: {{attack: {{misbehave: {{do: {way}, every: 7s}}}}, rest: {{}}}}
+    habits: {{first: {{from: "10:00", spend: {{attack: "100%"}}}}, then: {{from: "10:01", spend: {{rest: "100%"}}}}}}
+timeline:
+  start: {{at: 1s, who: bots, do: register}}
+  removed: {{at: 20s, who: [bots-1, bots-2], do: network_deregister}}
+  back: {{at: 90s, who: bots-2, do: register}}
+stop: {{at: 2min}}
+"#
+        ));
+        let registers = log.seen.values().map(|seen| {
+            let late = seen.iter().filter(|(at, _)| *at > SECOND * 20);
+            let late = late.filter(|(_, seen)| *seen == Seen::Registered);
+            late.map(|(at, _)| at.as_secs()).collect::<Vec<_>>()
+        });
+        assert_eq!(
+            registers.collect::<Vec<_>>(),
+            [vec![], vec![90], vec![60]],
+            "{way}"
+        );
+    }
+}
