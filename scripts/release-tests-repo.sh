@@ -95,9 +95,12 @@ released() { # tag, commit
   : >"$CALLS"
   if PATH=$work/bin:$PATH scripts/check-release.sh "$1" "$2" 2>"$work/log"; then echo pass; else sed 's/^error: //' "$work/log"; fi
 }
-policy() { # head, author, branch, base, commit of the base
+policy() { # head, author, branch, base, commit of the base. Prints why pr-policy refuses it, because any reason would do otherwise.
   if PR_TITLE='chore: release 0.2.0' PR_BODY='' PR_AUTHOR=$2 PR_BRANCH=$3 PR_IS_FORK=false PR_BASE=${4:-main} \
-    BASE_SHA=${5:-main} HEAD_SHA=$1 PATH=$work/bin:$PATH scripts/check-pull-request.sh >/dev/null 2>&1; then echo pass; else echo fail; fi
+    BASE_SHA=${5:-main} HEAD_SHA=$1 PATH=$work/bin:$PATH scripts/check-pull-request.sh >"$work/log" 2>&1; then echo pass
+  else sed -n 's/^::error:://p' "$work/log"; fi
 }
+only_by() { echo "Only scripts/$1 may write this pull request."; }
+only_ours() { echo "Only our workflows may open a pull request from $1, and only into its own base."; }
 versions() { sed -n 's/^version = "\(.*\)"/\1/p' | paste -sd ' '; }
 

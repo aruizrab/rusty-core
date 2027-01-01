@@ -51,8 +51,8 @@ expect "whose links lead to them or to GitHub" \
 expect "it is what the scripts make" pass "$(prepared "$release")"
 expect "another commit is not" fail "$(prepared HEAD)"
 expect "it needs no issue" pass "$(policy "$release" 'github-actions[bot]' automation/release)"
-expect "one of another author does" fail "$(policy "$release" alex automation/release)"
-expect "one from another branch does" fail "$(policy "$release" 'github-actions[bot]' other)"
+expect "one of another author does" "$(only_ours automation/release)" "$(policy "$release" alex automation/release)"
+expect "one from another branch does" "Link the issue this closes in the description, for example 'Closes #12'." "$(policy "$release" 'github-actions[bot]' other)"
 changed=$(
   git checkout -q "$release"
   echo '# more' >>Cargo.toml
@@ -60,7 +60,7 @@ changed=$(
   git rev-parse HEAD
   git checkout -q main
 )
-expect "a change under it is noticed" fail "$(
+expect "a change under it is noticed" "$(only_by update-release.sh)" "$(
   git checkout -q --detach
   git commit -q --allow-empty -m 'chore: hide something'
   scripts/commit-release.sh 0.2.0 >/dev/null
@@ -82,7 +82,7 @@ expect "an entry that would break the changelog stops it" "refused, and nothing 
   git commit -q -m 'docs: break it'
   scripts/prepare-release.sh 0.2.0 2027-01-01 >/dev/null 2>&1 || echo "refused, and $(git diff --quiet && echo nothing) changed"
   git checkout -qf main)"
-expect "a change in it is noticed" fail "$(policy "$changed" 'github-actions[bot]' automation/release)"
+expect "a change in it is noticed" "$(only_by update-release.sh)" "$(policy "$changed" 'github-actions[bot]' automation/release)"
 
 edited=$(
   git checkout -q "$release"

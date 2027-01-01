@@ -111,7 +111,7 @@ echo 8 >"$CALLS.number"
 expect "it closes an open one" "pr close 8" "$(did update-release.sh)"
 : >"$CALLS.number"
 of_old_way=$(scripts/commit-release.sh 0.3.0; git rev-parse HEAD; git checkout -q main)
-expect "and pr-policy refuses it" fail "$(policy "$of_old_way" 'github-actions[bot]' automation/release)"
+expect "and pr-policy refuses it" "A release is under way on a branch of its own, so main makes none." "$(policy "$of_old_way" 'github-actions[bot]' automation/release)"
 
 without_tag='main has 0.3.0 without a tag, while a release is under way on a branch of its own. Revert what brought it to main'
 git push -q origin "$of_old_way:refs/heads/main"
@@ -178,10 +178,11 @@ bot='github-actions[bot]'
 base=$(of_branch 0.3.0)
 by_policy() { policy "$1" "$2" "$3" "$4" "$base"; }
 expect "it needs no issue" pass "$(by_policy "$proposed" "$bot" automation/release-0.3.0 release/0.3.0)"
-expect "but not with an older version" fail "$(by_policy "$proposed" "$bot" automation/release-0.2.0 release/0.2.0)"
-expect "but only for its own branch" fail "$(by_policy "$proposed" "$bot" automation/release-0.3.0 main)"
-expect "and with its own version" fail "$(by_policy "$proposed" "$bot" automation/release-0.4.0 release/0.4.0)"
-expect "and from our workflows" fail "$(by_policy "$proposed" somebody automation/release-0.3.0 release/0.3.0)"
+expect "but not with an older version" "$(only_by propose-release.sh)" "$(by_policy "$proposed" "$bot" automation/release-0.2.0 release/0.2.0)"
+expect "but only for its own branch" "$(only_ours automation/release-0.3.0)" "$(by_policy "$proposed" "$bot" automation/release-0.3.0 main)"
+expect "and with its own version" "$(only_by propose-release.sh)" "$(by_policy "$proposed" "$bot" automation/release-0.4.0 release/0.4.0)"
+expect "the one of main only for main" "$(only_ours automation/release)" "$(by_policy "$proposed" "$bot" automation/release release/0.3.0)"
+expect "and from our workflows" "$(only_ours automation/release-0.3.0)" "$(by_policy "$proposed" somebody automation/release-0.3.0 release/0.3.0)"
 alter() { # commit. Prints one that also changes a file.
   git checkout -q --detach "$1"
   echo x >>c
@@ -190,8 +191,8 @@ alter() { # commit. Prints one that also changes a file.
   git checkout -q main
 }
 changed=$(alter "$proposed")
-expect "and with nothing else" fail "$(by_policy "$changed" "$bot" automation/release-0.3.0 release/0.3.0)"
-expect "and on top of its branch" fail "$(policy "$proposed" "$bot" automation/release-0.3.0 release/0.3.0 "$cut")"
+expect "and with nothing else" "$(only_by propose-release.sh)" "$(by_policy "$changed" "$bot" automation/release-0.3.0 release/0.3.0)"
+expect "and on top of its branch" "$(only_by propose-release.sh)" "$(policy "$proposed" "$bot" automation/release-0.3.0 release/0.3.0 "$cut")"
 
 # Main has another version, from a release pull request that was merged all the same.
 another=$(sed 's/^## \[0\.2\.0\] - /## [0.4.0] - 2026-01-01\n\n&/' CHANGELOG.md >"$work/changed"; cp "$work/changed" CHANGELOG.md
@@ -251,12 +252,12 @@ change f 'docs: say f (#7)'
 expect "and again after each change" "pr edit 10" "$(did update-release.sh)"
 back=$(git rev-parse origin/automation/back-0.3.0)
 expect "its pull request needs no issue" pass "$(policy "$back" "$bot" automation/back-0.3.0)"
-expect "but only for main" fail "$(policy "$back" "$bot" automation/back-0.3.0 release/0.3.0)"
-expect "and with its own version" fail "$(policy "$back" "$bot" automation/back-0.4.0)"
-expect "and from our workflows" fail "$(policy "$back" somebody automation/back-0.3.0)"
+expect "but only for main" "$(only_ours automation/back-0.3.0)" "$(policy "$back" "$bot" automation/back-0.3.0 release/0.3.0)"
+expect "and with its own version" "$(only_by update-release.sh)" "$(policy "$back" "$bot" automation/back-0.4.0)"
+expect "and from our workflows" "$(only_ours automation/back-0.3.0)" "$(policy "$back" somebody automation/back-0.3.0)"
 changed=$(alter "$back")
-expect "and with nothing else" fail "$(policy "$changed" "$bot" automation/back-0.3.0)"
-expect "and on top of main" fail "$(policy "$back" "$bot" automation/back-0.3.0 main "$cut")"
+expect "and with nothing else" "$(only_by update-release.sh)" "$(policy "$changed" "$bot" automation/back-0.3.0)"
+expect "and on top of main" "$(only_by update-release.sh)" "$(policy "$back" "$bot" automation/back-0.3.0 main "$cut")"
 git read-tree -u --reset "$back"
 land 'chore: bring 0.3.0 back to main (#8)'
 close_all
