@@ -1,5 +1,5 @@
 // Starts a program of the core from its packed file, which is much smaller than what most servers
-// make of the plain one. If anything about that fails, the plain file is loaded.
+// make of the plain one. If it cannot be fetched, unpacked or instantiated, the plain file is loaded.
 
 /**
  * @param {(options?: object) => Promise<object>} init Of the JavaScript that wasm-bindgen made.

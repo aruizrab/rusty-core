@@ -26,8 +26,9 @@ Many servers, such as GitHub Pages, compress only with gzip, so the build packs 
 (`*.wasm.brotli`), and `unpack.js` unpacks it in the worker. Firefox from 147 and Safari from 18.4 do that
 [themselves](https://developer.mozilla.org/en-US/docs/Web/API/DecompressionStream). Others load a small decoder of
 ours first, `rusty_core_unpack`. A visitor downloads about 30% less than with the plain program and gzip. If a packed
-file or the decoder is missing or damaged, the plain `*.wasm` is loaded, and the console of the browser says why. So
-serve both. A server needs no setting for the packed files, and must not add `Content-Encoding: br` to them.
+file or the decoder is missing, or the file cannot be unpacked or instantiated, the plain `*.wasm` is loaded, and the
+console of the browser says why. So serve both. Brotli has no checksum, so damage that still gives a valid program
+goes unnoticed, and a packed file of another build can stop the core from starting. A server needs no setting for the packed files, and must not add `Content-Encoding: br` to them.
 
 ## Browsers
 
