@@ -2377,8 +2377,9 @@ reaches it.
   - What tells a host to begin or end [a stream](#traffic) waits for as long as it takes, and does not count. What such a
     stream missed in up to 10 seconds then comes at once.
   - If a phone loses its gNB while it still waits for the core to connect a session, that attempt fails, and it drops at
-    once all that waited for it, with `NoUserPlane`. That includes what tells a host to begin or end a stream, which then
-    counts as a burst that was not sent.
+    once all that waited for it, with `NoUserPlane`. That includes what tells a host to begin a stream, which then counts
+    as a burst that was not sent, and what tells it to end one, which nothing reports. Then the host goes on, and the phone
+    tells it again when it gets more of that stream.
   - The specifications do not say what a phone without a gNB does with its data, and we found no public measurements of real
     phones. So this is our choice: the longest time that a network can name for a phone to drop a packet that it cannot
     send, without the extensions and `infinity` (`discardTimer`, TS 38.331 §6.3.2, TS 38.323 §5.3). An app that sends again
