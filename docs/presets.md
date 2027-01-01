@@ -56,7 +56,7 @@ Every value has a source next to it, [below](#the-presets) and in what `rusty-co
 |---|---|---|
 | `camera_drone`, `factory_sensor`, `smart_meter`, `traffic_camera`, `vehicle_tracker` | Typical devices | Specifications. When they open their session, how their bursts are spread and most of how they move are our own assumptions |
 | `everyday_phone`, `streaming_phone`, `gaming_phone` | People | Measurements of apps, games and 36 people. The hours of `streaming_phone` and `gaming_phone` are our own assumptions |
-| `smart_watch` | A watch with a SIM | Measured, except how often it sends something, for which we found no measurement |
+| `smart_watch` | A watch with a SIM | Measurements of how long it is active each day and how much it sends then. When, how often and how it moves are our own assumptions |
 | `connected_car` | A car that reports by itself | A maker says how much. When it drives and how often it sends are our own assumptions |
 | `simple_camera`, `simple_phone`, `simple_sensor` | Trying things out | Round numbers of our own |
 
@@ -91,9 +91,9 @@ connections.
 
 | | Here | Real devices |
 |---|---|---|
-| `everyday_phone`: connections an hour, in the quietest and the busiest hour | 13 and 27 | 12 and 26, [23,388 phones](https://arxiv.org/abs/2212.13248) |
+| `everyday_phone`: connections an hour, in the quietest and the busiest hour | 13 and 28 | 12 and 26, [23,388 phones](https://arxiv.org/abs/2212.13248) |
 | `everyday_phone`: share of the time with a connection | 16% | 16%, the same phones |
-| `everyday_phone`: data a month | 43 GB | 25 GB, an [average smartphone](https://www.ericsson.com/en/reports-and-papers/mobility-report) in 2026 |
+| `everyday_phone`: data a month | 46 GB | 25 GB, an [average smartphone](https://www.ericsson.com/en/reports-and-papers/mobility-report) in 2026 |
 | `connected_car`: connections an hour, in the quietest and the busiest hour | 3 and 9 | 2.4 and 8.7, [9,308 cars](https://arxiv.org/abs/2212.13248) |
 | `connected_car`: share of the time with a connection | **2%** | **7%**, the same cars |
 
@@ -228,7 +228,7 @@ early_or_late: 1h
 #   behaviors.sleep: our own assumption. Note: as idle
 #   behaviors.sleep.traffic.apps.every: measured, https://arxiv.org/abs/2212.13248 §3.2. Note: chosen so that a phone comes about as often by night as phones did there, 12 times an hour
 #   behaviors.sleep.traffic.push.every: measured, https://arxiv.org/abs/2212.13248 §3.2. Note: as for apps
-#   behaviors.chat.lasts: measured, Mining Mobile Software Use in the Wild, https://doi.org/10.5281/zenodo.24133771. Note: each activity took 122 to 133 seconds on average, with 36 people
+#   behaviors.chat.lasts: measured, Mining Mobile Software Use in the Wild, https://doi.org/10.5281/zenodo.24133771. Note: each activity took 122 to 133 seconds on average, with 36 people. News and shopping count as browsing, and if one of these follows another, they are one turn
 #   behaviors.chat.traffic: measured, What-App?, https://doi.org/10.5281/zenodo.17722145. Note: the averages of 9 chat apps with text. Scripts used them, not people. We count the direction with more data as down, although the data calls it up
 #   behaviors.social.lasts: measured, Mining Mobile Software Use in the Wild, https://doi.org/10.5281/zenodo.24133771. Note: as for chat
 #   behaviors.social.traffic: measured, What-App?, https://doi.org/10.5281/zenodo.17722145. Note: 7 apps with feeds and short videos, used by scripts. That each size in this range is as likely is our own assumption
@@ -244,7 +244,7 @@ early_or_late: 1h
 #   behaviors.play.lasts: measured, Mining Mobile Software Use in the Wild, https://doi.org/10.5281/zenodo.24133771. Note: as for chat
 #   behaviors.play.traffic.moves: measured, Mobile Gaming QoE Dataset, https://doi.org/10.5281/zenodo.24051689. Note: the averages of 9 matches of three shooters. Each phone keeps one value
 #   behaviors.play.traffic.world: measured, Mobile Gaming QoE Dataset, https://doi.org/10.5281/zenodo.24051689. Note: as for moves
-#   habits: measured, Mining Mobile Software Use in the Wild, https://doi.org/10.5281/zenodo.24133771. Note: the average of 36 people over 3 days each, in whole percent. All other use counts as idle. Real people differ by a factor of five
+#   habits: measured, Mining Mobile Software Use in the Wild, https://doi.org/10.5281/zenodo.24133771. Note: the average of 36 people over 3 days each, in whole percent. News and shopping count as browsing. All other use, such as maps and the camera, counts as idle. Real people differ by a factor of five
 #   early_or_late: our own assumption
 based_on: everyday_phone/1
 open_session_after: 1s
@@ -332,7 +332,7 @@ behaviors:
         downlink: {packets: 1, octets: {from: 67, to: 196}}
         session: 1
 habits:
-  night: {from: "02:00", spend: {sleep: "98%", chat: "1%", social: "1%"}}
+  night: {from: "02:00", spend: {sleep: "98%", chat: "1%", browse: "1%"}}
   morning:
     from: "07:00"
     spend: {idle: "90%", chat: "2%", social: "3%", browse: "2%", watch: "1%", listen: "2%"}

@@ -36,7 +36,7 @@ const MAX_SHIFT: Duration = Duration::from_hours(12);
 /// With `early_or_late`, hints look at so many phones that are spread evenly over that time. This is our choice.
 const SHIFTS: u32 = 16;
 /// All phones, for the share that sends something.
-const WHOLE: u64 = 10_000;
+const WHOLE: u128 = 10_000;
 
 /// A time of day, from "00:00" to "23:59".
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, JsonSchema)]
@@ -143,26 +143,31 @@ struct Behavior {
 }
 
 impl Behavior {
-    /// About which part of the [`WHOLE`] sends or gets something in it during this time, if it has this share of it.
-    fn sends_within(&self, share: u8, time: Duration) -> u64 {
+    /// About which part of the [`WHOLE`] sends or gets something in it, if it has these shares in percent of these
+    /// times, one after another.
+    fn sends_within(&self, shares: impl Iterator<Item = (u8, Duration)>) -> u128 {
         let Some((_, traffic)) = &self.traffic else {
             return 0;
         };
-        if share == 0 || time.is_zero() {
+        // How many are in such a turn when one of the times begins, how long all are in one, and in how much time.
+        let (mut first, mut spent, mut time) = (0_u128, 0_u128, 0_u128);
+        for (share, lasts) in shares.filter(|(share, lasts)| *share > 0 && !lasts.is_zero()) {
+            let share = u128::from(share) * WHOLE / 100;
+            first += share;
+            spent += share * lasts.as_nanos();
+            time += lasts.as_nanos();
+        }
+        if first == 0 {
             return 0;
         }
-        let nanos = u64::try_from(time.as_nanos()).unwrap_or(u64::MAX);
-        // Those that are in such a turn at the beginning, and those that come to one until the end.
+        // With those that come to one until the end.
+        let there = |lasts: u64| (first + spent / u128::from(lasts.max(1))).min(WHOLE);
         let lasts = self.lasts.as_ref();
-        let lasts = lasts.map(|lasts| lasts.extremes().1.max(1));
-        let coming = lasts.map_or(0, |lasts| {
-            u128::from(share) * u128::from(nanos) / u128::from(lasts)
-        });
-        let there = u64::try_from(coming).unwrap_or(u64::MAX);
-        let there = there.saturating_add(share.into()).min(100);
+        let there = lasts.map_or(first.min(WHOLE), |lasts| lasts.average_of(there));
+        let time = u64::try_from(time).unwrap_or(u64::MAX);
         let begins = traffic.each();
-        let begins = begins.map(|(_, stream)| u64::from(stream.begins_within(nanos)));
-        there * begins.sum::<u64>().min(100)
+        let begins = begins.map(|(_, stream)| u128::from(stream.begins_within(time)));
+        there * begins.sum::<u128>().min(100) / 100
     }
 }
 
@@ -592,14 +597,13 @@ impl ProfileFile {
             let from = from.saturating_sub(shift);
             let from = Duration::from_nanos_u128(from.as_nanos() % DAY.as_nanos());
             let times = times_in(&parts, from, time);
-            let chances = parts.iter().zip(&times).map(|((_, spend), time)| {
-                let all = behaviors.value.all.iter();
-                all.map(|(name, behavior)| behavior.sends_within(share(name, *spend), *time))
-                    .sum::<u64>()
+            let all = behaviors.value.all.iter().map(|(name, behavior)| {
+                let shares = parts.iter().zip(&times);
+                behavior.sends_within(shares.map(|((_, spend), time)| (share(name, *spend), *time)))
             });
-            chances.sum::<u64>().min(WHOLE)
+            all.sum::<u128>().min(WHOLE)
         });
-        let percent = chances.sum::<u64>() / u64::from(count) / (WHOLE / 100);
+        let percent = chances.sum::<u128>() / u128::from(count) / (WHOLE / 100);
         u8::try_from(percent).unwrap_or(100)
     }
 

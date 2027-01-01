@@ -529,7 +529,7 @@ fn a_run_can_be_too_short_for_habits() {
     assert_eq!(hint(watch, "23:30", "30min"), Some("6%".to_owned()));
     assert_eq!(
         hint("{preset: connected_car/1}", "03:00", "2min"),
-        Some("7%".to_owned())
+        Some("8%".to_owned())
     );
     for name in ["everyday_phone", "gaming_phone", "streaming_phone"] {
         assert_eq!(
@@ -545,6 +545,14 @@ fn a_run_can_be_too_short_for_habits() {
         )
     };
     assert_eq!(hint(&own(""), "12:00", "1min"), Some("4%".to_owned()));
+    // Most phones have short turns, so they come to `work` often: 89% of 1,000 send something in two hours.
+    let differ = own("").replace(
+        "work: {lasts: 1h",
+        "work: {lasts: {one_of: {1min: \"99%\", 10h: \"1%\"}}",
+    );
+    assert_ne!(differ, own(""));
+    assert_eq!(hint(&differ, "12:00", "1min"), Some("7%".to_owned()));
+    assert_eq!(hint(&differ, "12:00", "2h"), None);
     let attacks = own(", misbehave: {do: flood, every: 1s}");
     assert_eq!(hint(&attacks, "12:00", "1min"), None);
 }
