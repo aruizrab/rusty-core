@@ -101,7 +101,7 @@ and use it like smartphones for up to a minute:
 | What | Measured | Limit in CI |
 | --- | --- | --- |
 | Download until the core answers, compressed with Brotli | 1.62 MB | 2.0 MB |
-| Download for the first recording, in addition | 1.76 MB | 1.9 MB |
+| Download for the first recording, in addition | 1.76 MB | 2.2 MB |
 | From `new Core()` to its first answer, files from the same machine | 0.07 s | 1 s |
 | 60 seconds of 2,000 phones, as fast as possible | 8 s | 30 s |
 | Slowest answer to another call meanwhile | 0.1 s | 0.3 s |

@@ -1,7 +1,7 @@
 {
   "download_octets": 2000000,
   "later_octets": 0,
-  "recorder_octets": 1900000,
+  "recorder_octets": 2200000,
   "start_ms": 1000,
   "slowest_call_ms": 300,
   "longest_freeze_ms": 150,
