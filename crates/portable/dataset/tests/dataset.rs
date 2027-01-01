@@ -976,6 +976,90 @@ fn anything_can_be_a_fault() {
     assert!(rows.iter().all(|row| row["kind"] != "fault"));
 }
 
+/// Habits go on whatever delays or hides them, so the label of that is on nothing that they do afterwards.
+#[test]
+fn what_phones_do_by_habit_is_no_part_of_a_fault() {
+    let traffic = "traffic: {
+        ask: {every: 1s, uplink: {size: 1kB}, downlink: {size: 2kB}}, push: {every: 1s, downlink: {size: 2kB}}}";
+    let one = format!("behaviors: {{work: {{lasts: 20s, {traffic}}}}}");
+    let several = format!(
+        "behaviors: {{work: {{lasts: 20s, {traffic}}}, rest: {{lasts: 20s}}}}
+    habits: {{all-day: {{spend: {{work: 50%, rest: 50%}}}}}}"
+    );
+    let bots = format!(
+        "behaviors: {{work: {{lasts: 20s, {traffic}}}, attack: {{lasts: 20s, misbehave: {{do: flood, every: 1s}}}}}}
+    habits: {{all-day: {{spend: {{work: 50%, attack: 50%}}}}}}"
+    );
+    for (behaviors, has_turns) in [(&one, false), (&several, true), (&bots, true)] {
+        for fault in [
+            "{at: 500ms, for: 10s, who: {interface: n2}, do: delay, by: 200ms}",
+            "{at: 500ms, for: 10s, who: {interface: n3}, do: delay, by: 200ms}",
+            "{at: 5s, for: 10s, who: g, do: change_traffic, traffic: none, fault: true}",
+        ] {
+            let yaml = format!(
+                "
+format: 2
+seed: 7
+network: {{plmn: 999-70, slices: [\"1\"]}}
+gnbs: {{town: {{id: 000001/24, tracking_area: \"000001\", inactivity_timer: 5s}}}}
+phones: {{}}
+groups:
+  g:
+    count: 10
+    first_supi: imsi-999700000001001
+    gnbs: [town]
+    open_session_after: 1s
+    {behaviors}
+timeline:
+  start: {{at: 1s, who: g, do: register, over: 1s}}
+  fault: {fault}
+capture: {{interfaces: []}}
+stop: {{at: 1min}}
+"
+            );
+            let rows = rows(&record(&yaml, ()));
+            let of = |kind: &str, name: &str| {
+                let rows = rows.iter();
+                let rows = rows.filter(|row| row["kind"] == kind && row["name"] == name);
+                rows.collect::<Vec<_>>()
+            };
+            let case = format!("{behaviors} {fault}");
+            assert!(rows.iter().any(|row| row.get("label").is_some()), "{case}");
+            let by_id = |id: &Value| {
+                let row = rows.binary_search_by_key(&id.as_u64(), |row| row["id"].as_u64());
+                row.map(|row| &rows[row])
+            };
+            let began = of("reported", "Behaves");
+            assert!(began.len() >= if has_turns { 15 } else { 10 }, "{case}");
+            for row in began {
+                assert_eq!(row.get("label"), None, "{case} {row}");
+                // That is why.
+                let timer = by_id(&row["cause"]).unwrap();
+                assert_eq!(timer["kind"], "timer_expired", "{case} {timer}");
+                let set = by_id(&timer["cause"]).unwrap();
+                assert_eq!(set.get("cause"), None, "{case} {set}");
+            }
+            let attacks = of("reported", "Misbehaves");
+            assert_eq!(
+                attacks.is_empty(),
+                !std::ptr::eq(behaviors, &raw const bots),
+                "{case}"
+            );
+            assert!(
+                attacks.iter().all(|row| row.get("label").is_none()),
+                "{case}"
+            );
+            // What the phones send, and what the host sends by itself. Only what the fault struck itself has a label.
+            let sent = [of("reported", "BurstSent"), of("timer_expired", "Push")];
+            for sent in sent {
+                assert!(sent.len() > 50, "{case}");
+                let labelled = sent.iter().find(|row| row.get("label").is_some());
+                assert_eq!(labelled, None, "{case}");
+            }
+        }
+    }
+}
+
 /// The same happens, but `fault: false` leaves no mark.
 #[test]
 fn a_fault_can_belong_to_the_plan() {

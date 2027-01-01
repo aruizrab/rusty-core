@@ -226,6 +226,10 @@ pub struct Schedule {
     /// Counts the orders for this turn of the stream. A later one replaces those before it, for example
     /// to end the stream.
     pub revision: u64,
+    /// Whether it is a habit of the phone. Then it goes on as planned whatever delayed the order, so that is not
+    /// the cause of its bursts.
+    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+    pub is_habit: bool,
 }
 
 impl Schedule {
@@ -383,13 +387,17 @@ impl Order {
             start: Duration::from_nanos(reader.number()?),
             until: Duration::from_nanos(reader.number()?),
             number: reader.number()?,
-            real: match reader.octet()? {
-                0 => false,
-                1 => true,
-                _ => return None,
-            },
+            real: false,
             burst: 0,
             revision: 0,
+            is_habit: false,
+        };
+        (schedule.real, schedule.is_habit) = match reader.octet()? {
+            0 => (false, false),
+            1 => (true, false),
+            2 => (false, true),
+            3 => (true, true),
+            _ => return None,
         };
         if !reader.0.is_empty() {
             schedule.burst = reader.number()?;
@@ -422,6 +430,7 @@ impl Order {
             number,
             burst,
             revision,
+            is_habit,
         } = self.schedule;
         let mut data = Vec::with_capacity(170);
         write_random(stream.every, &mut data);
@@ -445,7 +454,7 @@ impl Order {
         let [start, until] =
             [start, until].map(|time| u64::try_from(time.as_nanos()).unwrap_or(u64::MAX));
         write([key.stream, key.turn, start, until, number], &mut data);
-        data.push(real.into());
+        data.push(u8::from(real) | u8::from(is_habit) << 1);
         if (burst, revision) != (0, 0) {
             write([burst, revision], &mut data);
         }
@@ -554,6 +563,7 @@ mod tests {
             number: 0x1112_1314_1516,
             burst: 0,
             revision: 0,
+            is_habit: false,
         }
     }
 
@@ -597,9 +607,15 @@ mod tests {
                         uplink: None,
                         downlink: Some(size),
                     });
-                    let packet = order.encode();
-                    assert_eq!(Order::decode(&packet.octets), Some(order));
-                    assert_eq!(packet.octets.len(), 28 + 25 + 9 + 51 + 41);
+                    for (real, is_habit) in
+                        [(false, false), (true, false), (false, true), (true, true)]
+                    {
+                        let mut order = order;
+                        (order.schedule.real, order.schedule.is_habit) = (real, is_habit);
+                        let packet = order.encode();
+                        assert_eq!(Order::decode(&packet.octets), Some(order));
+                        assert_eq!(packet.octets.len(), 28 + 25 + 9 + 51 + 41);
+                    }
                 }
             }
         }

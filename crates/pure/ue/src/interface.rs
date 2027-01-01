@@ -538,6 +538,8 @@ pub enum Timer {
     Count(u8),
     /// The turn of what the phone does by itself is over.
     Turn,
+    /// The phone begins with what it does by itself.
+    Begin,
     /// Look further for the place where a stream that was hidden goes on.
     GoOn(u8),
     /// By now, something should have come of the stream with this number, which a host begins. If nothing did,

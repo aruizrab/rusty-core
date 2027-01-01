@@ -218,7 +218,7 @@ fn says_what_is_wrong() {
         (
             "gnb: a, server: near",
             "near",
-            "`server` needs the key `traffic`",
+            "`server` needs the key `traffic`, or `behaviors` of which one has `traffic`",
         ),
         (
             "gnb: a, profile: second, server: near",

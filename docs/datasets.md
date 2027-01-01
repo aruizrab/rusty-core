@@ -295,7 +295,7 @@ numbers have no sign. They can need all 64 bits, also in `data`, so do not read 
 | `sent` | It sent a message | What the node was handling |
 | `received` | A message arrived. With [limits](#limits), `data` can say how long it waited | Its `sent` row, or the last `fault` or `limit` that did something to it |
 | `lost` | A message or timer was for a node that does not exist | As if it had arrived |
-| `timer_set`, `timer_cancelled` | It set or cancelled a timer | What the node was handling. None for the end of a turn of its [habits](scenarios.md#habits), because that comes anyway |
+| `timer_set`, `timer_cancelled` | It set or cancelled a timer | What the node was handling. None for what goes on by [habit](scenarios.md#habits) whatever happens: the end of a turn (`Turn`), what a phone begins when its data session opens or a step is over (`Begin`), and the next burst that a server sends by itself (`Push`) |
 | `timer_expired` | A timer expired | Its `timer_set` row |
 | `reported` | The node says that its state changed, or that something went wrong | What the node was handling |
 | `fault` | A [fault](scenarios.md#faults) of the scenario struck a message of the node, or the node itself | The `sent` row of the message, or the `fault` that struck it before. None if it struck a node |
@@ -436,8 +436,10 @@ says it again after the step. A phone that has lost its session or is off does n
 
 What a phone does by habit has no fault label, unless it [misbehaves](scenarios.md#attacks-as-a-habit). Each attack then has a
 `Behaves` row and right after it a `Misbehaves` row, whose `id` is the [label](#labels) of all that follows from the attack. When
-it is over, the phone registers again, and that has no label any more. The cause of `Behaves` is then the row of the timer `Turn`, which has no
-cause itself. This counts how often phones began each behavior, by the hour of the run:
+it is over, the phone registers again, and that has no label any more. The cause of `Behaves` is the row of the timer `Turn` or `Begin`, which
+has no cause itself. So this is also true if a fault delays the data session of a phone, or if the step that hid the habits is a fault. Only
+what a fault does to a message has its label: that it comes late, for example, and a burst of a server that was overdue because its order came
+late. This counts how often phones began each behavior, by the hour of the run:
 
 ```sql
 SELECT time_ns // 3600000000000 AS hour, data->>'behavior' AS behavior, count(*) AS times
