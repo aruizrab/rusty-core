@@ -1751,7 +1751,8 @@ So a study of which phone suffers needs `real_packets: "100%"`.
 A stream starts when the phone opens its data session, stops when the phone loses that, and starts over with the next
 one, with other random numbers. All end one second before the run, so that everything arrives. A phone that cannot send a
 burst, for example because the core does not answer, reports that and drops it. That is not a failure of the run, but its
-last line says how many there were.
+last line says how many there were. A phone that hears [no gNB](#gnbs-that-fail) keeps up to 32 bursts and
+pings instead, sends them once it hears one, and drops what is more. That begins when it notices: what it sends in the second before is lost.
 
 For a stream that the host begins, the phone sends one packet when the stream starts, which tells the host what to
 send and when. That stands for signing in to a server that sends messages. The host goes on if the phone leaves without
