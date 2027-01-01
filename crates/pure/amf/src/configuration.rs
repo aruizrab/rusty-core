@@ -144,6 +144,11 @@ impl Amf {
             return;
         }
         let Some(mut slices) = self.new_slices(id) else {
+            // The NSACF can count it in a slice that went away again while it was asked.
+            if let Some(registration) = self.phones.registration_at(id) {
+                let has = registration.allowed_slices.clone();
+                self.leave_other_slices(id, &has, ctx);
+            }
             return;
         };
         if self.ask_for_seats(id, &slices.allowed, ctx) {

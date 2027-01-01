@@ -308,6 +308,29 @@ fn a_periodic_update_does_not_ask_again() {
     assert_eq!(accept.allowed_slices, Some(slices(&["2"])));
 }
 
+/// It names no slices, so it does not end the time to wait either (TS 24.501 §8.2.6.5).
+#[test]
+fn a_periodic_update_does_not_ask_for_a_full_slice() {
+    let (mut network, mut phone) = registered(&["2"], &["2"], &["2"]);
+    let request = RegistrationRequest {
+        kind: RegistrationKind::PeriodicUpdate,
+        security_capability: None,
+        requested_slices: None,
+        ..update(&network, &[])
+    };
+    let log = network.uplink(protected(&mut phone, request));
+    assert_eq!(log.nsacf, []);
+    let accept = updated(&mut phone, &log);
+    assert_eq!(accept.allowed_slices, Some(slices(&["1"])));
+    assert_eq!(accept.refused_slices, []);
+    let log = network.uplink(protected(&mut phone, RegistrationComplete));
+    assert_eq!((log.n2, log.nsacf), (vec![], vec![]));
+
+    let request = update(&network, &["2"]);
+    let log = network.uplink(protected(&mut phone, request));
+    assert_eq!(told(&log), all(Change::Enter, &["2"]));
+}
+
 /// With an NSSF, the slices of a phone can change at any time, but not while an update decides them.
 #[test]
 fn an_update_asks_only_once() {
@@ -353,30 +376,75 @@ fn a_counted_default_slice_of_the_nssf_is_not_for_a_phone_that_does_not_ask() {
 }
 
 /// The NSSF takes a slice away and brings it back. By then, others may have the place.
+/// A phone that lost slice 2, which has now come back. The question for room is in the log.
+fn back() -> (Network, SecurityContext, Log) {
+    let mut network = Network::with_config(Config {
+        nssf: Some(NSSF),
+        ..config_with(&["2"])
+    });
+    let log = network.n2(setup(1, "999-70"));
+    settle(&mut network, &log);
+    let (mut network, mut phone) = network.secure();
+    let log = network.finish(&mut phone, wants(&["1", "2"], false));
+    let log = network.select(&log, Ok(selected(&["1", "2"])));
+    let log = answer(&mut network, &log, &[]);
+    open_accept(&mut phone, &log);
+    network.uplink(protected(&mut phone, RegistrationComplete));
+
+    network.notify(there(&[(1, &["1"])]));
+    let confirmed = protected(&mut phone, nas::ConfigurationUpdateComplete);
+    let log = network.uplink(confirmed);
+    assert_eq!(told(&log), all(Change::Leave, &["2"]));
+    answer(&mut network, &log, &[]);
+
+    let log = network.notify_with(4, network.subscription, there(&[(1, &["1", "2"])]));
+    assert_eq!(told(&log), all(Change::Enter, &["2"]));
+    assert_eq!(log.n2, []);
+    (network, phone, log)
+}
+
+/// Like at a registration.
+#[test]
+fn a_phone_gets_a_slice_back_if_the_nsacf_does_not_answer() {
+    let (mut network, mut phone, _) = back();
+    let log = network.wait(Duration::from_secs(9));
+    assert_eq!((log.nsacf.len(), log.reported), (4, vec![]));
+    let log = network.wait(Duration::from_secs(1));
+    assert_eq!(log.nsacf, []);
+    assert_eq!(log.reported, [Event::SlicesNotCounted(network.id)]);
+    let command = phone.open(log.nas());
+    let Ok(nas::Message::ConfigurationUpdateCommand(command)) = command else {
+        panic!("unexpected {command:?}");
+    };
+    assert_eq!(command.allowed_slices, Some(slices(&["1", "2"])));
+}
+
+/// One answer counts, and then nobody waits for another.
+#[test]
+fn an_answer_to_a_repeated_question_counts() {
+    let (mut network, _, _) = back();
+    let log = network.wait(Duration::from_secs(2));
+    let log = answer(&mut network, &log, &[]);
+    assert_eq!(log.n2.len(), 1);
+    let later = network.wait(Duration::from_secs(5));
+    assert_eq!((later.nsacf, later.reported), (vec![], vec![]));
+}
+
+/// The place would stay taken otherwise.
+#[test]
+fn a_phone_does_not_count_in_a_slice_that_went_away_again() {
+    let (mut network, _, _) = back();
+    let log = network.notify_with(5, network.subscription, there(&[(1, &["1"])]));
+    assert_eq!(told(&log), all(Change::Leave, &["2"]));
+    answer(&mut network, &log, &[]);
+    let later = network.wait(Duration::from_secs(600));
+    assert_eq!((later.nsacf, later.reported), (vec![], vec![]));
+}
+
 #[test]
 fn a_slice_that_comes_back_needs_room_too() {
     for is_full in [false, true] {
-        let mut network = Network::with_config(Config {
-            nssf: Some(NSSF),
-            ..config_with(&["2"])
-        });
-        let log = network.n2(setup(1, "999-70"));
-        settle(&mut network, &log);
-        let (mut network, mut phone) = network.secure();
-        let log = network.finish(&mut phone, wants(&["1", "2"], false));
-        let log = network.select(&log, Ok(selected(&["1", "2"])));
-        let log = answer(&mut network, &log, &[]);
-        open_accept(&mut phone, &log);
-        network.uplink(protected(&mut phone, RegistrationComplete));
-
-        network.notify(there(&[(1, &["1"])]));
-        let confirmed = protected(&mut phone, nas::ConfigurationUpdateComplete);
-        let log = network.uplink(confirmed);
-        assert_eq!(told(&log), all(Change::Leave, &["2"]));
-
-        let log = network.notify_with(4, network.subscription, there(&[(1, &["1", "2"])]));
-        assert_eq!(told(&log), all(Change::Enter, &["2"]));
-        assert_eq!(log.n2, []);
+        let (mut network, mut phone, log) = back();
         let log = answer(&mut network, &log, if is_full { &["2"] } else { &[] });
         let command = phone.open(log.nas());
         let Ok(nas::Message::ConfigurationUpdateCommand(command)) = command else {

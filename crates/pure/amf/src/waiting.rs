@@ -27,7 +27,7 @@ pub(crate) const LAST_EXPIRY: u8 = 5;
 /// How long the AUSF, the UDM, the NSSF, the NSACF or the 5G-EIR may take before they are asked again (TS 29.500 §5.2.8).
 /// Our choice: until the last expiry, that is longer than the AUSF waits for the UDM, and shorter
 /// than a phone waits for the AMF (T3510).
-const FUNCTION_TIMEOUT: Duration = Duration::from_secs(2);
+pub(crate) const FUNCTION_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long a gNB may take to let a phone go, before it is told again. Our choice.
 const RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -59,7 +59,7 @@ impl Timer {
             Self::Configuration(_) => PHONE_TIMEOUT,
             Self::Report => availability::REPORT_TIMEOUT,
             Self::Function(_) => FUNCTION_TIMEOUT,
-            Self::Smf(_) | Self::Leave(_) => repeating::FIRST_PAUSE,
+            Self::Smf(_) | Self::Seats(_) => repeating::FIRST_PAUSE,
             Self::Release(_) => RELEASE_TIMEOUT,
             Self::Paging(_) => paging::ANSWER_TIMEOUT,
             Self::Reachability(_) => config.periodic_update + reachability::LONGER,
@@ -120,7 +120,7 @@ impl Amf {
         let id = match timer {
             Timer::Configuration(id) => return self.configuration_expired(id, ctx),
             Timer::Smf(id) => return self.smf_is_silent(id, ctx),
-            Timer::Leave(id) => return self.nsacf_is_silent(id, ctx),
+            Timer::Seats(id) => return self.nsacf_is_silent(id, ctx),
             Timer::Report => return self.report_expired(ctx),
             Timer::Paging(supi) => return self.not_answered(supi, ctx),
             Timer::Reachability(supi) => return self.still_silent(supi, ctx),
@@ -185,7 +185,7 @@ impl Amf {
             },
             // The connection does not wait for these.
             Timer::Smf(_)
-            | Timer::Leave(_)
+            | Timer::Seats(_)
             | Timer::Report
             | Timer::Paging(_)
             | Timer::Reachability(_)

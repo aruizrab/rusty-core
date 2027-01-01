@@ -33,6 +33,8 @@ struct Log {
     messages: usize,
     /// Which data sessions phones lost when they got into the slice after all, and which of them they opened again.
     moved: [BTreeSet<(NodeId, PduSessionId)>; 2],
+    /// How often a phone got the slice while it was registered.
+    returned: usize,
     /// The phones that are registered now.
     registered: BTreeSet<NodeId>,
 }
@@ -54,6 +56,9 @@ impl Observer<AnyNode> for Log {
             }
             EventKind::Reported(Event::Amf(amf::Event::SlicesNotCounted(_))) => {
                 self.not_counted[0] += 1;
+            }
+            EventKind::Reported(Event::Amf(amf::Event::SlicesChanged { allowed, .. })) => {
+                self.returned += usize::from(allowed.contains(&"2".parse().unwrap()));
             }
             EventKind::Reported(Event::Smf(smf::Event::DataSessionNotCounted { .. })) => {
                 self.not_counted[1] += 1;
@@ -141,6 +146,36 @@ stop: {{at: 200s}}
         assert_eq!(wrong, Vec::<String>::new());
         assert_eq!(log.most, [1, 0]);
         assert_eq!(log.admitted.len(), 2, "{kind} {seed}");
+    }
+}
+
+/// The slice comes back at 65 s. Without more questions, the phones would never hear of it.
+#[test]
+fn a_lost_message_keeps_nobody_out_of_a_slice_that_comes_back() {
+    for (path, time, not_counted) in [
+        ("from: nsacf", "5s", 0),
+        ("from: nsacf", "60s", 2),
+        ("from: amf, to: nsacf", "5s", 0),
+    ] {
+        let (log, wrong) = run(&format!(
+            r#"format: 2
+seed: 1
+network: {{plmn: 999-70, slices: ["1", "2"], nssf: {{}}, nsacf: {{slices: {{"2": {{phones: 5}}}}}}}}
+gnbs: {{west: {{id: 000001/24, tracking_area: "000001"}}}}
+phones: {{}}
+groups:
+  g: {{count: 2, first_supi: imsi-999700000000001, gnbs: [west], requested_slices: ["2"], open_session_after: 1s}}
+timeline:
+  join: {{at: 1s, who: g, do: register}}
+  away: {{at: 5s, for: 60s, who: nssf, do: withdraw_slice, slice: "2"}}
+  lose: {{at: 64s, for: {time}, who: {{interface: sbi, {path}}}, do: drop}}
+capture: {{interfaces: []}}
+stop: {{at: 200s}}
+"#
+        ));
+        assert_eq!(wrong, Vec::<String>::new());
+        assert_eq!(log.not_counted, [not_counted, 0], "{path} {time}");
+        assert_eq!(log.returned, 2, "{path} {time}");
     }
 }
 

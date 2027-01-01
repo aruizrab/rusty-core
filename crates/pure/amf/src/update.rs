@@ -104,7 +104,8 @@ impl Amf {
             && let Some(entitlement) = self.phones.entitlement(id)
         {
             let subscribed = entitlement.subscribed.clone();
-            let admission = Admission::new(request, allowed_slices, subscribed);
+            let mut admission = Admission::new(request, allowed_slices, subscribed);
+            admission.names_slices = update.kind != RegistrationKind::PeriodicUpdate;
             return self.admit(id, admission, &k_gnb, ctx);
         }
         self.accept(id, request, (allowed_slices, default_slice), &k_gnb, ctx);

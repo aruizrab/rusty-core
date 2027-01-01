@@ -123,8 +123,8 @@ pub enum Timer {
     Function(AmfUeNgapId),
     /// An SMF has to answer this question, or it gets it again.
     Smf(RequestId),
-    /// The NSACF has to answer that a phone left slices, or it hears it again.
-    Leave(RequestId),
+    /// The NSACF has to answer about slices that a phone left or gets back, or it hears it again.
+    Seats(RequestId),
     /// The NSSF has to answer what the AMF says about all areas, or the AMF says it again.
     Report,
     /// T3555: the phone has to confirm other slices.
