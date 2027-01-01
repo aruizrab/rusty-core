@@ -328,7 +328,7 @@ node, and `reason` is what left only this one after all the steps above it:
 | `OnlyOneNotFull` | The others have too much to do, and [asked for fewer sessions](scenarios.md#functions-that-ask-others-to-hold-back) |
 | `OnlyOneNotSpare` | The others have `weight: 0` |
 | `Nearest` | It reaches fewer gNBs than the others |
-| `FewestSessions` | Counted with this one, it has the fewest open data sessions of the slice for its `weight`, or as few as others with a later name |
+| `FewestSessions` | Counted with this one, it has the fewest open data sessions of the slice for its `weight`, or as few as others with a later name. Those that another UPF has because this one was [full](scenarios.md#functions-that-ask-others-to-hold-back) count for this one |
 
 `NoUpf` says that there is none, so that the data session is refused:
 

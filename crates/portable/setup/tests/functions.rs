@@ -43,6 +43,9 @@ impl Observer<AnyNode> for Seen {
             EventKind::Sent { to, .. } => {
                 self.sent.insert(event.id, (event.time, *to));
             }
+            // That is how a function hears about itself.
+            EventKind::Input(Input::Message { message, .. })
+                if matches!(message.with_keys(), Message::Overloaded(_)) => {}
             EventKind::Input(Input::Message { .. }) => {
                 let sent = event.cause.and_then(|cause| self.sent.get(&cause));
                 if let Some((sent, to)) = sent {
@@ -377,7 +380,8 @@ fn upfs_take_no_longer_if_few_phones_are_there() {
 /// What finds no room in the queue is lost too while a function is busy for phones that are not there.
 #[test]
 fn a_queue_is_full_while_a_function_is_busy_for_others() {
-    let limits = "{scale: 1%, functions: {amf: {time: 20ms, queue: 100}}}";
+    let limits =
+        "{scale: 1%, functions: {amf: {time: 20ms, queue: 100, back_off: none, ask_gnbs: none}}}";
     let yaml = CROWD
         .replacen("{functions: {amf: {time: 5ms}}}", limits, 1)
         .replacen("count: 600", "count: 10", 1)
@@ -547,6 +551,8 @@ struct Told {
     by: BTreeMap<NodeId, u8>,
     /// How many phones and sessions were refused.
     refused: usize,
+    /// How many sessions wait for a UPF.
+    waits: usize,
 }
 
 impl Observer<AnyNode> for Told {
@@ -585,9 +591,30 @@ impl Observer<AnyNode> for Told {
                     ..
                 }),
             ) => self.refused += 1,
+            EventKind::Reported(Event::Smf(smf::Event::DataSessionWaits { .. })) => self.waits += 1,
             _ => {}
         }
     }
+}
+
+/// What waited is gone with a restart, so the function has room at once.
+#[test]
+fn a_function_that_restarts_has_room_again() {
+    let yaml = CROWD
+        .replacen("time: 5ms", "time: 50ms", 1)
+        .replacen("count: 600", "count: 20", 1)
+        .replacen("over: 4s", "over: 100ms", 1)
+        .replacen(
+            "timeline: {",
+            "timeline: {again: {at: 2s, who: amf, do: restart}, ",
+            1,
+        );
+    let mut simulation = simulation(&yaml);
+    let mut seen = Seen::default();
+    simulation
+        .sim
+        .run_until(Time::from_nanos(2_500_000_000), &mut seen);
+    assert_eq!(seen.turns[1..2], [("free", 2000)], "{:?}", seen.turns);
 }
 
 /// TS 29.500 §6.4.3 and TS 29.244 §6.2.4: each function that has too much to do says so, and the AMF and the SMF ask it less.
@@ -596,10 +623,14 @@ fn every_function_can_ask_others_to_hold_back() {
     let whole = CROWD
         .replacen(
             "slices: [\"1\"]",
-            "slices: [\"1\"], nssf: {}, pcf: {}, eir: {}",
+            "slices: [\"1\"], nssf: {}, pcf: {}, eir: {}, nsacf: {slices: {\"1\": {phones: 9999, sessions: 9999}}}",
             1,
         )
-        .replacen("gnbs: [town]", "gnbs: [town], open_session_after: 1s", 1);
+        .replacen(
+            "gnbs: [town]",
+            "gnbs: [town], open_session_after: 1s, requested_slices: [\"1\"]",
+            1,
+        );
     let run = |name: &str, tells: &str| {
         // The SMF turns nobody away itself, so that only the AMF does.
         let back_off = if name == "smf" {
@@ -616,7 +647,7 @@ fn every_function_can_ask_others_to_hold_back() {
         let by = by.map(|(node, most)| (simulation.names[node].clone(), *most));
         (by.collect::<Vec<_>>(), told.refused)
     };
-    for name in ["ausf", "udm", "nssf", "pcf", "eir", "smf", "upf"] {
+    for name in ["ausf", "udm", "nssf", "pcf", "eir", "nsacf", "smf", "upf"] {
         let (by, refused) = run(name, "");
         assert_eq!(by, [(name.to_owned(), 99)]);
         assert!(refused > 100, "{name}: {refused}");
@@ -670,23 +701,77 @@ fn busy_upfs_that_share_their_phones_go_on() {
         let mut lost = Lost::default();
         let end = Time::from_nanos(60_000_000_000);
         simulation.sim.run_until(end, &mut lost);
-        assert_eq!(lost.0, 0, "with seed {seed}");
+        assert_eq!(lost.upfs, 0, "with seed {seed}");
     }
 }
 
-/// How often the SMF took a UPF for dead.
+/// A UPF that takes longer than the others falls behind, but does not get all new sessions for that. So it is not lost.
+#[test]
+fn a_slow_upf_next_to_fast_ones_gets_no_more_than_it_asks_for() {
+    let servers = "{servers: [internet]}";
+    let upfs =
+        format!("slices: [\"1\"], upfs: {{one: {servers}, other: {servers}, slow: {servers}}}");
+    for seed in 1..=3 {
+        let yaml = CROWD
+            .replacen("seed: 1", &format!("seed: {seed}"), 1)
+            .replacen("slices: [\"1\"]", &upfs, 1)
+            .replacen("amf: {time: 5ms}", "slow: {time: 25ms}", 1)
+            .replacen("count: 600", "count: 900", 1)
+            .replacen("gnbs: [town]", "gnbs: [town], open_session_after: 500ms", 1);
+        let mut simulation = simulation(&yaml);
+        let mut lost = Lost::default();
+        let end = Time::from_nanos(60_000_000_000);
+        simulation.sim.run_until(end, &mut lost);
+        assert_eq!(lost.upfs, 0, "with seed {seed}");
+        let slow = node(&simulation, "slow");
+        let all = lost.opened.values().sum::<usize>();
+        assert_eq!(all, 900);
+        // Alone with 300 phones, it takes 60 to 90 of them.
+        assert!(lost.opened[&slow] < 120, "{:?}", lost.opened);
+    }
+}
+
+/// What a UPF asked for before it restarted holds no longer, so sessions wait for it instead of being refused.
+#[test]
+fn sessions_wait_for_a_busy_upf_that_restarted() {
+    let yaml = CROWD
+        .replacen("amf: {time: 5ms}", "upf: {time: 30ms}", 1)
+        .replacen("count: 600", "count: 150", 1)
+        .replacen("gnbs: [town]", "gnbs: [town], open_session_after: 500ms", 1)
+        .replacen(
+            "timeline: {",
+            "timeline: {again: {at: 3s, who: upf, do: restart}, ",
+            1,
+        );
+    let mut simulation = simulation(&yaml);
+    let mut lost = Lost::default();
+    let second = |second: u64| Time::from_nanos(second * 1_000_000_000);
+    simulation.sim.run_until(second(5), &mut lost);
+    assert_eq!(lost.upfs, 1);
+    let mut told = Told::default();
+    // The SMF asks it again after 5 seconds.
+    simulation.sim.run_until(second(7), &mut told);
+    assert_eq!(told.refused, 0);
+    assert!(told.waits > 10, "{}", told.waits);
+}
+
+/// How often the SMF took a UPF for dead, and how many sessions it gave to each.
 #[derive(Default)]
-struct Lost(usize);
+struct Lost {
+    upfs: usize,
+    opened: BTreeMap<NodeId, usize>,
+}
 
 impl Observer<AnyNode> for Lost {
     fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
         let EventKind::Reported(Event::Smf(said)) = &event.kind else {
             return;
         };
-        self.0 += usize::from(matches!(
-            said,
-            rusty_core_smf::Event::AssociationLost { .. }
-        ));
+        match said {
+            smf::Event::AssociationLost { .. } => self.upfs += 1,
+            smf::Event::UpfChosen { upf, .. } => *self.opened.entry(*upf).or_default() += 1,
+            _ => {}
+        }
     }
 }
 

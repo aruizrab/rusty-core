@@ -207,17 +207,14 @@ impl Core<'_> {
             nsacf: NSACF,
             slices,
         });
-        let protection = user_plane::protection(user_traffic);
+        let times = [session_inactivity_timer, defenses.smf_back_off];
         let smf = user_plane::smf(
             slices,
             smf_address,
             &upfs,
             upf_choice,
             (has_pcf.then_some(PCF), sessions),
-            (
-                protection,
-                [session_inactivity_timer, defenses.smf_back_off],
-            ),
+            (user_plane::protection(user_traffic), times),
             epoch,
         );
         // Only simulated phones say what to send. Strangers could ask for more than there is time for.
@@ -237,11 +234,7 @@ impl Core<'_> {
         nodes.extend(upfs);
         nodes.extend(hosts);
         if has_nssf {
-            let nssf = Nssf::new(nssf::Config {
-                plmn,
-                slices: slices.iter().copied().gather(),
-            });
-            nodes.push((NSSF, NSSF_NAME.to_owned(), AnyNode::Nssf(Box::new(nssf))));
+            nodes.push(nssf(plmn, slices));
         }
         if has_pcf {
             nodes.push(pcf(allowances, flows));
@@ -251,6 +244,15 @@ impl Core<'_> {
         defenses.tell_others(&mut nodes);
         Ok(nodes)
     }
+}
+
+/// The function that chooses slices.
+fn nssf(plmn: Plmn, slices: &[Snssai]) -> (NodeId, String, AnyNode) {
+    let nssf = Nssf::new(nssf::Config {
+        plmn,
+        slices: slices.iter().copied().gather(),
+    });
+    (NSSF, NSSF_NAME.to_owned(), AnyNode::Nssf(Box::new(nssf)))
 }
 
 /// The function that decides about data sessions, with what it knows about phones.

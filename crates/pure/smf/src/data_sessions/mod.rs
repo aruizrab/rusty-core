@@ -1040,3 +1040,43 @@ impl Smf {
         ctx.send(amf, answer.telling(overload).into());
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{AddressRange, policy::Share};
+
+    /// Once a session ends that another UPF has for a full one, it counts for neither of them.
+    #[test]
+    fn a_session_that_ends_counts_for_no_upf() {
+        let (slice, dnn) = ("1".parse().unwrap(), "internet".parse::<Dnn>().unwrap());
+        let (full, other) = (NodeId::new(5, 1), NodeId::new(5, 2));
+        let first = Ipv4Addr::new(10, 0, 0, 1);
+        let range = AddressRange::new(first, Ipv4Addr::new(10, 0, 0, 9)).unwrap();
+        let mut sessions = DataSessions::default();
+        let of_slice = sessions.pools.entry(slice).or_default();
+        let pools = of_slice.entry(dnn.clone()).or_default();
+        let pool = pools.entry(other).or_default();
+        let addresses = [(); 3].map(|()| pool.take(range, 0).unwrap());
+        for address in &addresses[1..] {
+            pool.takes_for(*address, full);
+        }
+        pools.entry(full).or_default().elsewhere = 2;
+        let mut shares = |address| {
+            sessions.give_back(slice, &dnn, address);
+            let pools = &sessions.pools[&slice][&dnn];
+            [other, full].map(|upf| {
+                let Share {
+                    open,
+                    for_others,
+                    elsewhere,
+                } = pools[&upf].share();
+                (open, for_others, elsewhere)
+            })
+        };
+        assert_eq!(shares(addresses[0]), [(2, 2, 0), (0, 0, 2)]);
+        assert_eq!(shares(addresses[1]), [(1, 1, 0), (0, 0, 1)]);
+        assert_eq!(shares(addresses[1]), [(1, 1, 0), (0, 0, 1)]);
+        assert_eq!(shares(addresses[2]), [(0, 0, 0), (0, 0, 0)]);
+    }
+}

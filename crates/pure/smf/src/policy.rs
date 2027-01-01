@@ -94,7 +94,7 @@ pub enum UpfReason {
     /// It is the nearest.
     Nearest,
     /// With this one, it has the fewest sessions of the slice and data network for its weight, or as
-    /// few as the others and comes first.
+    /// few as the others and comes first. Those that another one took for it count too.
     FewestSessions,
 }
 

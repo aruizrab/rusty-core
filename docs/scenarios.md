@@ -2033,16 +2033,17 @@ of its own. A packet takes as long as the slower of `packets` and `rate` says:
 - **`full_after`** in `limits` says after how long something that waits makes a limit [count as
   full](datasets.md#limits), `100ms` if absent.
 - **`scale` makes a small run of a big place.** To simulate 5% of its phones, write its real limits and
-  `scale: "5%"`, from `0.001%` to `100%`. Then everything that phones share is 5% of what the file says, also in the
-  `limits` of gNBs and UPFs and in steps: rates, `packets`, `phones`, and the queues of links and functions. What one phone has
+  `scale: "5%"`, from `0.001%` to `100%`. Then everything in `limits` that phones share is 5% of what the file says,
+  also in the `limits` of gNBs and UPFs and in steps: rates, `packets`, `phones`, and the queues of links and functions. What one phone has
   for itself stays, such as delays and the queue of a cell. Whole numbers, such as `phones`, are rounded down, but never to
-  less than 1, and the queue of a link or for user packets never gets smaller than 2kB, also in a step with a share. A function handles as many messages at once and answers one as fast, but can then do 5% as much. So a phone
+  less than 1, and the queue of a link or for user packets never gets smaller than 2kB, also in a step with a share. The `phones` and `sessions` of [slices that can be
+  full](#slices-that-are-full) are not in `limits`, so make these smaller yourself. A function handles as many messages at once and answers one as fast, but can then do 5% as much. So a phone
   that needs several of them in a row, such as for a registration, waits longer. Messages about a gNB or a UPF itself
   and not about a phone, such as when a gNB starts, take only their own time. So keep all gNBs in the scenario. With few phones, chance matters more, and one
   phone alone can fill what is left. So that a function does not count as full only by chance, its `full_after` is divided by the
   square root of the scale: with 5%, a message has to wait for 447 ms instead of 100. That fits big runs
   with little to do, and a rush. In between, a small run turns more phones away: with an SMF that needs `10ms` for a message,
-  97% of 1,000 phones that came within 100 seconds got a data session, but 73% of 100 phones with `10%`. Simulate more
+  97% of 1,000 phones that came within 100 seconds got a data session, but about 70% of 100 phones with `10%`. Simulate more
   phones if you study that.
 - **Core functions defend themselves.** The AMF [turns phones away](#phones-that-the-core-turns-away), the SMF
   [refuses data sessions](#data-sessions-that-the-core-refuses), and the others
@@ -2284,14 +2285,15 @@ makes the others wait longer. Give both the same if you change it.
 
 #### Functions that ask others to hold back
 
-An SMF, AUSF, UDM, NSSF, PCF, EIR or UPF that is full says so in its answers, and by how many percent others should
+An SMF, AUSF, UDM, NSSF, PCF, EIR, NSACF or UPF that is full says so in its answers, and by how many percent others should
 reduce their requests (TS 29.500 §6.4.3, and TS 29.244 §6.2.4 for UPFs). Functions here do not send some requests less, but refuse what would lead to them:
 
 | Full function | Who holds back | What it refuses, with a time to wait |
 |---|---|---|
 | AUSF, UDM, NSSF, PCF, EIR | AMF | Phones that come for the first time or were away, as if it were [full itself](#phones-that-the-core-turns-away) |
+| NSACF | AMF | The same, but only phones that want a slice that [can be full](#slices-that-are-full), and only once they have shown who they are |
 | SMF | AMF | New data sessions, with the cause `Congestion` |
-| UDM, PCF, UPF | SMF | New data sessions, for a UPF only those that no other UPF can take, as if it were [full itself](#data-sessions-that-the-core-refuses) |
+| UDM, PCF, NSACF, UPF | SMF | New data sessions, for an NSACF only those in a slice that can be full, and for a UPF only those that no other UPF can take, as if it were [full itself](#data-sessions-that-the-core-refuses) |
 
 - **First half of them, then more**, with the same steps as for [gNBs](#phones-that-the-core-turns-away), one after each
   `tell_others`. If several functions are full, the highest number counts. Which ones are refused is chance.
@@ -2300,8 +2302,13 @@ reduce their requests (TS 29.500 §6.4.3, and TS 29.244 §6.2.4 for UPFs). Funct
 - **Who holds back needs a `back_off`.** With `back_off: none`, the AMF or the SMF ignores what others ask for.
 - **What goes on is not held back**, such as handovers, updates and phones that leave. Neither are urgent requests.
 - **Another UPF takes the sessions** that a full one does not get, also if it is farther away or a [spare](#upfs-and-servers), because the
-  SMF considers the load (TS 23.501 §6.3.3.3). If there is none, the SMF refuses them. If several are full, each gets
-  as much less as it asks for. If one that restarted is about to come back, the session waits for it.
+  SMF considers the load (TS 23.501 §6.3.3.3). If there is none, the SMF refuses them. If several are full, each
+  gets as much less as it asks for, but those that ask for less also take what the others do not get. What others took counts
+  for the full one until these data sessions end. So it does not get all new ones afterwards, although it has the fewest.
+- **Let all UPFs that share phones ask**, or none. One with `tell_others: none` gets what the others do not take, and can be
+  lost for that.
+- **If a UPF restarts and no other one has room, sessions wait for it.** All that waited go on at once. That can be too much
+  for a slow one, or for another one if the UPF never comes back. A real SMF has the same problem.
 - **A UPF that is far too full is lost anyway.** If an answer takes longer than all tries of the SMF, the SMF takes the UPF
   for dead and ends its sessions ([#1104](https://github.com/aruizrab/rusty-core/issues/1104)).
 - **An AUSF asks the UDM as before**, because the AMF has already held back for both. An AMF asks nobody, because it has
