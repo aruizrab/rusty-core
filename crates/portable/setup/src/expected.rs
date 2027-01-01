@@ -40,7 +40,7 @@ pub struct Expected {
     /// absent.
     pub answered_pings: BTreeMap<NodeId, u64>,
     /// The phones of which nobody can say in which state they are, because they
-    /// misbehaved after they last registered, or because all of their slices go away at times.
+    /// misbehaved after they last registered or do so by themselves at times, or because all of their slices go away at times.
     pub unpredictable: BTreeSet<NodeId>,
     /// The phones that ever connected to a gNB. If one of them hears none later, nobody can say what the core knows
     /// about it.
@@ -70,6 +70,8 @@ pub struct Expected {
     /// The phones whose slices go away at times, with the one that does.
     #[serde(with = "crate::pairs")]
     without_slices: BTreeMap<NodeId, Snssai>,
+    /// The phones that misbehave by themselves at times, which nobody can foresee here.
+    misbehave: BTreeSet<NodeId>,
     /// Whether the network has limits, from the start or because of a step, so that nobody can say what happens. Short
     /// delays are none.
     pub has_limits: bool,
@@ -192,6 +194,7 @@ impl Expected {
         };
         expected.settle(scenario);
         expected.expect_outages(scenario);
+        expected.expect_misbehavior(scenario);
         expected
     }
 
@@ -225,6 +228,7 @@ impl Expected {
         self.settle(all);
         self.traffic.extend(traffic);
         self.expect_outages(all);
+        self.expect_misbehavior(all);
         if self.now.time == now {
             // Nobody knows how far the phones got with what they were told before.
             self.now.is_mixed = true;
@@ -235,7 +239,8 @@ impl Expected {
     fn is_apart(&mut self, node: NodeId, order: &Order) -> bool {
         match order {
             Order::Move { .. } | Order::ChangeData(_) => true,
-            Order::ChangeTraffic { .. } | Order::Phone(Command::EndTraffic { .. }) => {
+            Order::ChangeTraffic { .. }
+            | Order::Phone(Command::ChangeTraffic { .. } | Command::EndTraffic { .. }) => {
                 // Any of its sessions can have traffic from now on.
                 self.changed_traffic.insert(node);
                 true
@@ -255,10 +260,7 @@ impl Expected {
         if self.is_apart(node, order) {
             return;
         }
-        let is_new = self.refused.get(node).is_none() && !self.had_contact.contains(&node);
-        if is_new && matches!(order, Order::Phone(Command::Register)) {
-            self.awaited.insert(node);
-        }
+        self.await_contact(node, order);
         if time != self.now.time {
             self.now = Now {
                 time,
@@ -360,8 +362,15 @@ impl Expected {
             }
         }
         self.expect_lost_answers(node);
-        if self.without_slices.contains_key(&node) {
+        if self.without_slices.contains_key(&node) || self.misbehave.contains(&node) {
             self.expect_anything(node);
+        }
+    }
+
+    fn await_contact(&mut self, phone: NodeId, order: &Order) {
+        let is_new = self.refused.get(phone).is_none() && !self.had_contact.contains(&phone);
+        if is_new && matches!(order, Order::Phone(Command::Register)) {
+            self.awaited.insert(phone);
         }
     }
 
@@ -628,6 +637,23 @@ impl Expected {
                 self.uncounted_pings.insert(node);
                 self.without_slices.insert(node, slice);
             }
+        }
+    }
+
+    /// Whether the phone misbehaves at times without being told to. Then nobody can say what it can do, also after it was
+    /// told to register.
+    #[must_use]
+    pub fn misbehaves_by_itself(&self, phone: NodeId) -> bool {
+        self.misbehave.contains(&phone)
+    }
+
+    /// Some phones misbehave now and then because of their habits, and register again afterwards.
+    fn expect_misbehavior(&mut self, scenario: &Scenario) {
+        for phone in scenario.misbehaving_phones().map(phone_node) {
+            self.expect_anything(phone);
+            self.uncounted_pings.insert(phone);
+            self.uncounted_traffic.insert(phone);
+            self.misbehave.insert(phone);
         }
     }
 

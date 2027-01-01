@@ -26,6 +26,7 @@ mod events;
 mod faults;
 mod file;
 mod groups;
+mod habits;
 mod limits;
 mod live;
 mod presets;
@@ -51,6 +52,7 @@ pub use events::{
 pub use faults::{FaultInterface, MessageEffect, MessageFault};
 pub use file::{Added, Growth, OpenScenario, duration};
 pub use groups::{Group, Member, traffic_end};
+pub use habits::{DayPart, GroupBehavior, GroupHabits};
 pub use limits::{
     CellChange, CellLimits, FunctionChange, FunctionLimits, LimitChange, Limited, LinkChange,
     LinkLimits, NetworkLimits, NewLimit, Quantity, UserPlaneChange, UserPlaneLimits,
@@ -69,7 +71,7 @@ pub use timeline::{
     Decibels, FlowChange, NamedStep, Part, PhoneRate, PolicyChange, RateChange, Repeat, Spread,
     Stage, Step, What, Who, Withdrawal,
 };
-pub use traffic::{BurstSize, FirstBurst, GroupStream, GroupTraffic, stream_key, traffic_key};
+pub use traffic::{BurstSize, FirstBurst, GroupStream, GroupTraffic, Source, traffic_key};
 pub use user_plane::{Upf, UpfChoice, UpfLimits};
 pub use value::Value;
 
@@ -113,6 +115,13 @@ pub struct Scenario {
     pub timeline: BTreeMap<Name, Step>,
     /// What to record.
     pub capture: Capture,
+    /// The time of day at the start of the run, if the file says it. The habits of phones need it if they
+    /// change during the day.
+    #[serde(
+        serialize_with = "as_nanos_if_there",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub starts_at: Option<Duration>,
     /// When the run ends.
     pub stop: Stop,
 }
@@ -409,6 +418,8 @@ pub enum Action {
     Move(Mobility),
     /// The phone has this traffic in place of what it had, or none.
     ChangeTraffic(Option<GroupTraffic>),
+    /// The phone has this behavior in place of what it had, which is one of its own.
+    Behave(Name),
     /// The phone goes on with its own traffic, whatever steps had changed.
     ResumeHabits,
     /// The phone may use this many more octets before its included data counts as used up.
@@ -428,7 +439,7 @@ pub enum Action {
 pub struct Misbehavior {
     /// What it does.
     pub how: MisbehaviorKind,
-    /// How many messages it sends. Until the end of the run if absent.
+    /// How many messages it sends. If absent, until the end of the run, or of the turn if it is a habit.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub times: Option<u32>,
     /// The time between two messages.

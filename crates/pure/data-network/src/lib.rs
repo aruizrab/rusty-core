@@ -240,8 +240,14 @@ impl DataNetwork {
     ) {
         let key = schedule.key;
         let at = before.after(schedule.stream.wait(key, burst));
-        let due = (at < Time::ZERO.after(schedule.until))
-            .then(|| ctx.set_timer(at.since(ctx.now()), Timer::Push(key.stream)));
+        let due = (at < Time::ZERO.after(schedule.until)).then(|| {
+            let (wait, timer) = (at.since(ctx.now()), Timer::Push(key.stream));
+            if schedule.is_habit && at > ctx.now() {
+                ctx.set_own_timer(wait, timer)
+            } else {
+                ctx.set_timer(wait, timer)
+            }
+        });
         let push = Push {
             upf,
             phone,

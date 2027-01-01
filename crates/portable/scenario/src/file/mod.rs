@@ -36,6 +36,7 @@ mod functions;
 mod gnb_groups;
 mod groups;
 mod growth;
+mod habits;
 mod limits;
 mod moves;
 mod old;
@@ -56,6 +57,7 @@ use contracts::ContractFiles;
 use gnb_groups::GnbGroups;
 use groups::GroupFile;
 pub use growth::Growth;
+use habits::TimeOfDay;
 use limits::{GnbLimitsFile, LimitsFile};
 pub use open::{Added, OpenScenario};
 use phones::{PhoneFile, WrittenPhone};
@@ -101,6 +103,11 @@ pub(crate) struct File {
     /// the same bytes.
     #[schemars(with = "u64")]
     seed: Spanned<u64>,
+    /// The time of day at the start of the run, such as "06:00". Only `habits` with several parts of the day
+    /// need it. Steps count from the start of the run anyway.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "TimeOfDay", transform = without_default)]
+    starts_at: Option<Spanned<TimeOfDay>>,
     /// The core network.
     network: NetworkFile,
     /// How well phones hear the gNBs. Needed for groups that move.
@@ -560,6 +567,7 @@ pub(crate) fn parse_with_hints(yaml: &str) -> Result<(Scenario, Vec<Problem>), V
     let chosen = file.chosen_kinds();
     let (serving, admission) = (file.serving_priority(), file.admission_priority());
     let guaranteed: Vec<_> = file.guaranteed().collect();
+    let has_slice_rates = file.has_slice_rates();
     let scenario = file.into_scenario();
     let largest = scenario.largest_cell();
     for (at, rates) in guaranteed {
@@ -577,6 +585,8 @@ pub(crate) fn parse_with_hints(yaml: &str) -> Result<(Scenario, Vec<Problem>), V
         }
     }
     let is_limited = scenario.has_limited_cell();
+    // Not only a cell can have no room for a guaranteed rate.
+    let admission = admission.filter(|(_, can_matter)| !can_matter || !has_slice_rates);
     for (at, can_matter) in serving.map(|at| (at, true)).into_iter().chain(admission) {
         let message = if !can_matter {
             "this changes nothing, because no flow has a guaranteed rate, and everything else always gets in"
@@ -1066,6 +1076,7 @@ impl File {
         self.check_profiles(problems);
         self.check_contracts(problems);
         self.check_flows(problems);
+        self.check_time_of_day(problems);
         self.check_groups(problems);
         self.check_radio(problems);
         self.check_limits(problems);
@@ -1260,6 +1271,7 @@ impl File {
                 measure_every: (self.capture.measure_every)
                     .map_or(MEASURE_EVERY, |every| every.value.0),
             },
+            starts_at: self.starts_at.map(|time| time.value.0),
             stop: Stop { at: self.stop.at.0 },
         }
     }

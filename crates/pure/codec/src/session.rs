@@ -6,11 +6,13 @@
 
 use alloc::{
     borrow::ToOwned,
+    boxed::Box,
     format,
     string::{String, ToString},
 };
 use core::{fmt, net::Ipv4Addr, num::NonZeroU64};
 
+use rusty_core_types::Snssai;
 use serde::{Deserialize, Serialize};
 
 /// What a data session carries (TS 24.501 §9.11.4.11).
@@ -119,6 +121,38 @@ pub struct Ambr {
     pub downlink: BitRate,
     /// From the phone.
     pub uplink: BitRate,
+}
+
+/// The most that all flows of a phone in one slice may use together (UE-Slice-MBR, TS 23.501 §5.7.2.6). Unlike
+/// [`Ambr`] elsewhere, that includes the flows with a guaranteed rate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SliceRate {
+    /// The slice.
+    pub slice: Snssai,
+    /// The most in each direction.
+    pub most: Ambr,
+}
+
+/// The highest rates of a phone in those of its slices that have one. It is never empty.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SliceRates(pub(crate) Box<[SliceRate]>);
+
+impl SliceRates {
+    /// The most of them that fit into one message to a gNB (TS 38.413 §9.3.1.231, TS 38.423 §9.2.3.167).
+    pub const MOST: usize = 8;
+
+    /// Takes [`Self::MOST`] of them. `None` if there are none.
+    #[must_use]
+    pub fn new(rates: impl IntoIterator<Item = SliceRate>) -> Option<Self> {
+        let rates: Box<[_]> = rates.into_iter().take(Self::MOST).collect();
+        (!rates.is_empty()).then_some(Self(rates))
+    }
+
+    /// All of them.
+    pub fn iter(&self) -> impl Iterator<Item = &SliceRate> {
+        self.0.iter()
+    }
 }
 
 /// What a flow with a guaranteed rate may send, in each direction (TS 23.501 §5.7.2.5).

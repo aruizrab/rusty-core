@@ -665,10 +665,13 @@ fn command_name(command: &ue::Command) -> String {
         ue::Command::Ping { session, to } => {
             format!("command to ping {to} in data session {session}")
         }
-        ue::Command::ChangeTraffic { traffic, .. } if traffic.apps.is_empty() => {
-            "command to stop its traffic".to_owned()
-        }
-        ue::Command::ChangeTraffic { .. } => "command to change its traffic".to_owned(),
+        ue::Command::ChangeTraffic { to, .. } => match to {
+            ue::NewTraffic::Streams(traffic) if traffic.apps.is_empty() => {
+                "command to stop its traffic".to_owned()
+            }
+            ue::NewTraffic::Streams(_) => "command to change its traffic".to_owned(),
+            ue::NewTraffic::Behavior { name, .. } => format!("command to {name}"),
+        },
         ue::Command::EndTraffic { change: Some(_) } => {
             "command to go on with the traffic of before".to_owned()
         }
@@ -1676,13 +1679,15 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             flow,
             stays,
             importance,
-            ..
+            slice,
+            full,
         } => {
             let of = phone
                 .as_ref()
                 .map_or_default(|phone| format!(" of {}", name(phone)));
             format!(
-                "has no room for {} flow {flow} of data session {session}{of} is guaranteed, with priority {}",
+                "has no room{} for {} flow {flow} of data session {session}{of} is guaranteed, with priority {}",
+                in_rate(*full, *slice),
                 if *stays { "more than" } else { "what" },
                 importance.get()
             )
@@ -1693,21 +1698,31 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             flow,
             importance,
             other,
-            ..
+            slice,
+            full,
         } => format!(
-            "ended flow {flow} of data session {session} of {}, with priority {}, to make room for one with {}",
+            "ended flow {flow} of data session {session} of {}, with priority {}, to make room{} for one with {}",
             name(phone),
             importance.get(),
+            in_rate(*full, *slice),
             other.get()
         ),
         gnb::Event::RateNotKept {
+            full,
             phone,
             session,
+            slice,
             flow,
             ..
         } => format!(
-            "can no longer keep what flow {flow} of data session {session} of {} is guaranteed",
-            name(phone)
+            "can no longer keep what flow {flow} of data session {session} of {} is guaranteed{}",
+            name(phone),
+            match full {
+                gnb::Room::Cell => String::new(),
+                gnb::Room::SliceRate => {
+                    format!(", because its phone may not use that much in slice {slice}")
+                }
+            }
         ),
         gnb::Event::RateKeptAgain {
             phone,
@@ -1915,7 +1930,7 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             way,
             rate,
             amount,
-            slice: _,
+            slice,
         } => format!(
             "dropped {} {} {} in data session {session}: {}",
             size(*amount),
@@ -1925,6 +1940,10 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
                 gnb::Rate::Phone => "the phone may not use more".to_owned(),
                 gnb::Rate::Sessions => "all its data sessions together may not use more".to_owned(),
                 gnb::Rate::Flow(flow) => format!("flow {flow} may not use more"),
+                gnb::Rate::Slice => format!(
+                    "the phone may not use more in {}",
+                    slice.map_or_else(|| "this slice".to_owned(), |slice| format!("slice {slice}"))
+                ),
             }
         ),
         gnb::Event::UnreadableTunnelPacket(error) => {
@@ -1957,6 +1976,14 @@ fn released(why: gnb::ReleaseReason) -> String {
         gnb::ReleaseReason::PathNotSwitched => "the core did not send its packets here",
     }
     .to_owned()
+}
+
+/// Where a guaranteed rate has no room, if it is not the cell.
+fn in_rate(full: gnb::Room, slice: Snssai) -> String {
+    match full {
+        gnb::Room::Cell => String::new(),
+        gnb::Room::SliceRate => format!(" in the rate of its phone in slice {slice}"),
+    }
 }
 
 const fn dropped_by_gnb(reason: gnb::DropReason) -> &'static str {
@@ -2110,6 +2137,14 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
             let size = size(*amount);
             format!("sent {size} of {stream} in data session {session}")
         }
+        ue::Event::Behaves {
+            behavior,
+            part: None,
+        } => format!("does this from now on: {behavior}"),
+        ue::Event::Behaves {
+            behavior,
+            part: Some(part),
+        } => format!("does this from now on, as usual in the part {part} of its day: {behavior}"),
         ue::Event::TrafficChanged { streams } if streams.is_empty() => {
             "has no traffic from now on".to_owned()
         }
@@ -2342,6 +2377,20 @@ timeline:
                     streams: vec![stream.clone(), "chat".into()],
                 },
                 "has this traffic from now on: video, chat",
+            ),
+            (
+                Event::Behaves {
+                    behavior: "rest".into(),
+                    part: None,
+                },
+                "does this from now on: rest",
+            ),
+            (
+                Event::Behaves {
+                    behavior: "rest".into(),
+                    part: Some("night".into()),
+                },
+                "does this from now on, as usual in the part night of its day: rest",
             ),
             (
                 Event::TrafficChanged { streams: vec![] },

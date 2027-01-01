@@ -197,6 +197,7 @@ fn derives_the_same_keys_as_other_cores() {
             movement: None,
             enforces_rates: false,
             traffic: None,
+            habits: None,
         });
         bench.register();
 

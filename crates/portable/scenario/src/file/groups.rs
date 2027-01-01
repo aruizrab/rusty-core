@@ -13,6 +13,7 @@ use serde::Deserialize;
 use serde_saphyr::Location;
 
 use super::contracts::into_mix;
+use super::habits::{BehaviorFile, BehaviorsFile, HabitsFile, MAX_BEHAVIORS, MAX_PARTS, PartFile};
 use super::profiles::{
     MixFile, Part, PortionFile, ProfileFile, Profiles, with_profile_keys, without_traffic,
 };
@@ -146,6 +147,9 @@ impl From<WrittenGroup> for GroupFile {
                 requested_slices: group.requested_slices,
                 open_session_after: group.open_session_after,
                 traffic: group.traffic,
+                behaviors: group.behaviors,
+                habits: group.habits,
+                early_or_late: group.early_or_late,
                 server: group.server,
                 contract: group.contract,
                 mobility: group.mobility,

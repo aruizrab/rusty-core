@@ -27,8 +27,8 @@ use rusty_core_ue::Command;
 use serde::{Deserialize, Serialize};
 
 pub(crate) use people::{ByPhone, Directory, Kinds, Row};
-pub(crate) use steps::Order;
 use steps::{Does, Members, Pace, Planned, habit};
+pub(crate) use steps::{Order, way_to_misbehave};
 
 use crate::{
     AnyNode, Between, Event, Expected, Faults, Message, SetupError, Timer,
@@ -1438,7 +1438,10 @@ impl Timeline {
                     && end < self.stop
                 {
                     let does = self.step(step).map(|step| &step.does);
-                    if let Some(Does::Tell(Order::ChangeTraffic { .. })) = does {
+                    if let Some(Does::Tell(
+                        Order::ChangeTraffic { .. } | Order::Phone(Command::ChangeTraffic { .. }),
+                    )) = does
+                    {
                         // Rounds never overlap, so this is the end of this one.
                         let returns = Happens::TrafficReturns(node, step);
                         self.enqueue(end, Turn::Undone, self.rank(step), returns);
