@@ -103,6 +103,10 @@ request.
   withdraw a blocking one.
 - **`CHANGES NEEDED` needs another review** after the fixes, by another fresh
   reviewer.
+- **That review is a short one if only texts or tests were wrong.** The reviewer then looks at what changed since the last
+  review, and not at the whole change again. It is short only if no finding that blocked was about what the program does, and
+  nothing has changed since except documentation, comments and tests, besides clean merges from `main`. The reviewer checks
+  this, not the author.
 - **`PASS` covers the commit it names.** Any later commit needs a new review,
   except a clean merge from `main`. Whoever merges the pull request confirms
   that the merge commit adds nothing of its own. Its parents must be the

@@ -16,7 +16,8 @@ CI runs the first 500. It reports a run that
 
 Of other failures it only names the numbers:
 
-- Those that also happen without the delays come from known bugs. More than one in twenty of them is wrong too.
+- Those that also happen without the delays come from known bugs, or from a removed phone that slept and that a later
+  order met. More than one in twenty of them is wrong too.
 - Those in which only packets of the traffic are missing, and not if the run ends 7 s later, come from #1154.
 - A phone that sleeps does not hear that the network removes it, so it is right that it registers again
   (docs/scenarios.md). Whether it sleeps at that moment can depend on a delay.
