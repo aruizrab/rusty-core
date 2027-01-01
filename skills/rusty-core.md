@@ -307,17 +307,16 @@ SELECT name, phone, count(DISTINCT fault) AS struck
 FROM (SELECT *, unnest([node, peer]) AS phone FROM back) WHERE phone SIMILAR TO '(phone|meters)-[0-9]+' -- Your names.
 GROUP BY ALL ORDER BY ALL;
 -- When nothing that a phone sent reached a UPF for more than 6 s. Choose more than its streams pause by themselves.
--- `nothing_after` is the last arrival, or the first burst that it wanted to send if none had arrived yet. Without `until`, nothing came
--- up to the end, so each phone has such a row: compare it with the end of the run. A phone that had no bursts to send is missing.
-WITH RECURSIVE events AS (FROM 'runs/first/events.parquet'),
-sent AS (SELECT node, min(time_ns) AS time_ns FROM events WHERE name IN ('BurstSent', 'BurstNotSent') GROUP BY node),
+-- `nothing_after` is the last arrival, or the first row of the recording if there was none yet. Without `until`, nothing came up to the end.
+-- It does not say why: a phone may not have had a data session yet, or nothing to send. So compare it with the scenario and with the end of the run.
+WITH RECURSIVE events AS (FROM 'runs/first/events.parquet'), phones AS (SELECT phone FROM 'runs/first/phones.parquet'),
 back AS (
   SELECT time_ns, node, cause FROM events WHERE kind = 'received' AND interface = 'n3' AND name = 'Data'
-    AND node IN (SELECT node FROM events WHERE interface = 'n4')
-  UNION ALL SELECT back.time_ns, e.node, e.cause FROM events e JOIN back ON e.id = back.cause
-  WHERE back.node NOT IN (SELECT node FROM sent)),
-points AS (SELECT node, time_ns FROM sent UNION SELECT node, time_ns FROM back WHERE node IN (SELECT node FROM sent))
-SELECT node AS phone, time_ns / 1e9 AS nothing_after, lead(time_ns) OVER (PARTITION BY node ORDER BY time_ns) / 1e9 AS until
+    AND node IN (SELECT node FROM events WHERE interface IN ('n4', 'n6'))
+  UNION ALL SELECT back.time_ns, e.node, e.cause FROM events e JOIN back ON e.id = back.cause WHERE back.node NOT IN (FROM phones)),
+points AS (SELECT phone, (SELECT min(time_ns) FROM events) AS time_ns FROM phones
+  UNION SELECT node, time_ns FROM back WHERE node IN (FROM phones))
+SELECT phone, time_ns / 1e9 AS nothing_after, lead(time_ns) OVER (PARTITION BY phone ORDER BY time_ns) / 1e9 AS until
 FROM points QUALIFY until IS NULL OR until - nothing_after > 6 ORDER BY ALL;
 ```
 
@@ -330,10 +329,10 @@ Python or `jq`.
 - **Phone and core can disagree.** After a restart of the AMF, a phone thinks that it is registered until it next sends something. The reports
   of phones say what the phones think, and the measurement `RM.RegisteredSubNbrMean` what the AMF knows. (For the interval in which it crashes, take neither: `Mean` is an average, and `Max` the value from before. Read the next one.) The last line of `sim` counts a
   phone only if both agree. Say which one you mean.
-- **No row says who can send data at a moment.** Take what arrived, with the last query above, and say that you did. It only sees phones that
-  had bursts to send. `BurstSent` is no proof, because it says that a phone sent something, not that it arrived: if a fault drops messages between
-  gNB and core, a phone that is connected and only sends bursts reports it as always. Others can notice and report `PingNotAnswered`, `RegistrationFailed` or
-  `Disconnected`, so look at those too.
+- **No row says who can send data at a moment.** Take what arrived, with the last query above, and say that you did. It shows what reached a UPF,
+  so for faults on N6, look at `TrafficReceived` of the server instead. `BurstSent` is no proof, because it says that a phone sent something, not that it arrived: if a fault drops messages between
+  gNB and core, a phone that is connected and only sends bursts reports it as always. Others can notice and report `PingNotAnswered`, `RegistrationFailed`,
+  `Disconnected` or `NoCell`, so look at those too.
 - Many rows have the same time. To find the last state of a phone, order by `id`, not by `time_ns`.
 - One message has several rows: `sent`, `received`, and `fault` if one struck it. Count only one `kind`.
 - Names of events can change with each version, so look at which ones there are before you filter by one.
