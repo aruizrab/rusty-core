@@ -2,7 +2,8 @@
 
 use std::slice;
 
-use rusty_core_node::{NodeId, Time};
+use rusty_core_gnb::Uplink;
+use rusty_core_node::{EventKind, NodeId, RunEvent, Time};
 use rusty_core_scenario::{Phone, Scenario, What};
 use rusty_core_types::{
     Gather as _, PduSessionId, Snssai,
@@ -12,6 +13,8 @@ use rusty_core_ue::{self as ue, Command};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    Event, Message, Timer,
+    settling::{self, Settling},
     simulation::phone_node,
     timeline::{ByPhone, Order},
     waiting::Missing,
@@ -59,12 +62,24 @@ pub struct Expected {
     /// The phones whose slices go away at times, with the one that does.
     #[serde(with = "crate::pairs")]
     without_slices: BTreeMap<NodeId, Snssai>,
-    /// Whether the network has limits, from the start or because of a step, so that nobody can say what happens.
+    /// Whether the network has limits, from the start or because of a step, so that nobody can say what happens. Short
+    /// delays are none.
     pub has_limits: bool,
     /// Whether packets of phones were dropped because of a rate, so that nobody can say how much of what they send and
     /// ask for arrives.
     pub(crate) has_dropped: bool,
     now: Now,
+    pub(crate) settling: Settling,
+    /// The phones of which nobody can say what they are able to do, because orders to them met on the way, or they
+    /// came too early, since they were last told to register.
+    interrupted: BTreeSet<NodeId>,
+    /// When each phone was last told something. Only with short delays.
+    told_lately: BTreeMap<NodeId, Lately>,
+    /// When each phone was last told to open each session. Only with short delays.
+    #[serde(with = "crate::pairs")]
+    opened_lately: BTreeMap<(NodeId, PduSessionId), Time>,
+    /// When the core was last told to remove each phone, or to end a session of it. Only with short delays.
+    changed_by_core: BTreeMap<NodeId, Time>,
 }
 
 /// What phones were told at this moment, because some of it has another effect if it comes at the
@@ -78,6 +93,8 @@ struct Now {
     /// Who was told something.
     told: BTreeMap<NodeId, Told>,
     registering: BTreeSet<NodeId>,
+    /// Those who start anew after they were [interrupted](Expected::interrupted).
+    recovering: BTreeSet<NodeId>,
     opened: BTreeSet<(NodeId, PduSessionId)>,
     closed: BTreeSet<(NodeId, PduSessionId)>,
     /// How many pings should be answered.
@@ -85,12 +102,22 @@ struct Now {
     pings: BTreeMap<(NodeId, PduSessionId), u64>,
 }
 
+/// When a phone was last told something.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct Lately {
+    time: Time,
+    /// Whether it was something that ends what the phone has. What it is told shortly afterwards meets that, and then
+    /// nothing is certain until it registers again.
+    is_ending: bool,
+}
+
 /// The most that a phone was told at one moment.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 enum Told {
+    /// Something that needs a data session, but leaves everything as it is.
+    Ping,
     Register,
-    /// Something that needs a data session, or opens one.
-    UseSession,
+    OpenSession,
     /// Something that ends what the phone has.
     Other,
 }
@@ -99,7 +126,8 @@ impl Told {
     const fn new(order: &Order) -> Self {
         match order {
             Order::Phone(Command::Register) => Self::Register,
-            Order::Phone(Command::OpenSession { .. } | Command::Ping { .. }) => Self::UseSession,
+            Order::Phone(Command::OpenSession { .. }) => Self::OpenSession,
+            Order::Phone(Command::Ping { .. }) => Self::Ping,
             Order::Phone(
                 Command::CloseSession(_)
                 | Command::ChangeTraffic { .. }
@@ -134,8 +162,25 @@ impl Expected {
             has_limits: scenario.has_limits(),
             ..Self::default()
         };
+        expected.settle(scenario);
         expected.expect_outages(scenario);
         expected
+    }
+
+    /// Also if a step limits the network later, because what happens before that is judged.
+    fn settle(&mut self, scenario: &Scenario) {
+        let before = self.settling.within();
+        self.settling.set(scenario.settles_within());
+        if before.is_zero() && !self.settling.within().is_zero() {
+            let time = self.now.time;
+            let told = self.now.told.iter().map(|(&node, &told)| {
+                let is_ending = told == Told::Other;
+                (node, Lately { time, is_ending })
+            });
+            self.told_lately = told.gather();
+            let opened = self.now.opened.iter().map(|&session| (session, time));
+            self.opened_lately = opened.gather();
+        }
     }
 
     /// Something is added to the run now. `all` has everything, and the others are about the new
@@ -149,11 +194,25 @@ impl Expected {
     ) {
         self.refused.extend(refused);
         self.has_limits |= all.has_limits();
+        self.settle(all);
         self.traffic.extend(traffic);
         self.expect_outages(all);
         if self.now.time == now {
             // Nobody knows how far the phones got with what they were told before.
             self.now.is_mixed = true;
+        }
+    }
+
+    /// Whether neither the registration of a phone nor its sessions depend on this order.
+    fn is_apart(&mut self, node: NodeId, order: &Order) -> bool {
+        match order {
+            Order::Move { .. } | Order::ChangeData(_) => true,
+            Order::ChangeTraffic { .. } | Order::Phone(Command::EndTraffic { .. }) => {
+                // Any of its sessions can have traffic from now on.
+                self.changed_traffic.insert(node);
+                true
+            }
+            _ => false,
         }
     }
 
@@ -166,13 +225,7 @@ impl Expected {
         (node, asks_at_once): (NodeId, bool),
         order: &Order,
     ) {
-        if matches!(order, Order::Move { .. } | Order::ChangeData(_)) {
-            // Neither its registration nor its sessions depend on that.
-            return;
-        }
-        if let Order::ChangeTraffic { .. } | Order::Phone(Command::EndTraffic { .. }) = order {
-            // Nor does this, but any of its sessions can have traffic from now on.
-            self.changed_traffic.insert(node);
+        if self.is_apart(node, order) {
             return;
         }
         if time != self.now.time {
@@ -183,30 +236,57 @@ impl Expected {
         }
         self.now.is_mixed |= is_reaction;
         let new = Told::new(order);
-        let before = self.now.told.get(&node).copied();
-        self.now
-            .told
-            .insert(node, before.map_or(new, |before| before.max(new)));
+        // What it was told a moment ago may still be on its way.
+        self.now.is_mixed |= !self.settling.within().is_zero();
+        let before = if self.settling.within().is_zero() {
+            let before = self.now.told.get(&node).copied();
+            let most = before.map_or(new, |before| before.max(new));
+            self.now.told.insert(node, most);
+            before
+        } else {
+            self.told_before(time, node, order)
+        };
         if self.now.is_mixed
             && let Some(before) = before
         {
-            if before == Told::Other || new != Told::UseSession {
+            if before == Told::Other || matches!(new, Told::Register | Told::Other) {
                 // Nobody can say how far the phone and the network were with the other orders.
-                self.expect_anything(node);
-                self.uncounted_pings.insert(node);
-                self.uncounted_traffic.insert(node);
+                self.interrupt(node);
                 return;
             }
-            if before == Told::UseSession {
+            if before == Told::OpenSession {
                 // Nor whether its data session was open yet.
-                self.uncounted_pings.insert(node);
-                self.uncounted_traffic.insert(node);
+                self.uncount(node);
             }
+        }
+        let is_by_core = matches!(
+            order,
+            Order::NetworkDeregister | Order::NetworkCloseSession(_)
+        );
+        if is_by_core && !self.settling.within().is_zero() {
+            // One part of the core may get a request of the phone before it hears of this. A phone that was removed has to
+            // register anew then, and one without its session may never hear of that.
+            self.changed_by_core.insert(node, time);
+            if self.settling.is_changing(node, time) {
+                self.interrupt(node);
+                return;
+            }
+        }
+        let asks = matches!(
+            order,
+            Order::Phone(Command::OpenSession { .. } | Command::CloseSession(_))
+        );
+        if asks && !self.settling.within().is_zero() && self.settling.asks(node, time) {
+            self.interrupt(node);
+            return;
         }
         let is_registering = self.now.registering.contains(&node);
         match order {
             Order::Phone(Command::Register) => {
                 self.unpredictable.remove(&node);
+                if self.interrupted.remove(&node) {
+                    self.now.recovering.insert(node);
+                }
                 // It starts without any session.
                 self.expect_gone(node);
                 self.now.registering.insert(node);
@@ -259,15 +339,13 @@ impl Expected {
 
     /// The phone hears no gNB while it is told something. It may do that later, in part or never.
     pub(crate) fn hears_nothing(&mut self, node: NodeId) {
-        self.uncounted_pings.insert(node);
-        self.uncounted_traffic.insert(node);
+        self.uncount(node);
         self.expect_anything(node);
     }
 
     /// A gNB of the phone goes off, or is on again. What the phone sent meanwhile may be lost.
     pub(crate) fn loses_signal(&mut self, node: NodeId, phone: &ue::Phone) {
-        self.uncounted_pings.insert(node);
-        self.uncounted_traffic.insert(node);
+        self.uncount(node);
         let is_open = |session| phone.data_sessions().any(|(own, _)| own == session);
         let has_all =
             phone.is_registered() && (self.sessions_of(node)).all(|(_, session)| is_open(session));
@@ -275,6 +353,100 @@ impl Expected {
             // It was in the middle of something, and nobody can say when it tries that again.
             self.expect_anything(node);
         }
+    }
+
+    /// The most of what the phone was told shortly before and what this order can meet, and remembers the order.
+    fn told_before(&mut self, now: Time, node: NodeId, order: &Order) -> Option<Told> {
+        let new = Told::new(order);
+        let is_recent = |since: Time| self.settling.may_go_on(since, now);
+        let lately = Lately {
+            time: now,
+            is_ending: new == Told::Other,
+        };
+        let before = self.told_lately.insert(node, lately);
+        let before = before.filter(|before| is_recent(before.time));
+        let session = match order {
+            Order::Phone(Command::OpenSession { session, .. } | Command::Ping { session, .. }) => {
+                Some((node, *session))
+            }
+            _ => None,
+        };
+        let opened = session.and_then(|session| self.opened_lately.get(&session));
+        let most = if before.is_some_and(|before| before.is_ending) {
+            Some(Told::Other)
+        } else if opened.copied().is_some_and(is_recent) {
+            Some(Told::OpenSession)
+        } else {
+            // What else it was told changes nothing for a session.
+            before.map(|_| Told::Ping)
+        };
+        if let Some(session) = session.filter(|_| new == Told::OpenSession) {
+            self.opened_lately.insert(session, now);
+        }
+        most
+    }
+
+    /// Something happens in the run. The answer is whether it is a report of a phone that could not do what it was told
+    /// because orders met on their way, or because it came too early.
+    pub(crate) fn observe(&mut self, event: &RunEvent<'_, Message, Timer, Event>) -> bool {
+        if let Some(phone) = self.settling.observe(event) {
+            self.uncount(phone);
+        }
+        if self.settling.within().is_zero() {
+            return false;
+        }
+        if let Some(phone) = self.settling.loses_signaling(event) {
+            self.interrupt(phone);
+        }
+        if let EventKind::Sent { message, .. } = &event.kind
+            && matches!(message.with_keys(), Message::Uplink(Uplink::Connect { .. }))
+            && let Some(&changed) = self.changed_by_core.get(&event.node)
+            && self.settling.may_go_on(changed, event.time)
+        {
+            // It does not know yet what the core has done.
+            self.interrupt(event.node);
+        }
+        let EventKind::Reported(Event::Phone(report)) = &event.kind else {
+            return false;
+        };
+        let phone = event.node;
+        if settling::is_too_early(report) && self.settling.may_go_on(Time::ZERO, event.time) {
+            self.interrupt(phone);
+        }
+        settling::is_undone(report) && self.has_met(phone, report, event.time)
+    }
+
+    /// Whether the phone could not do this because of another order that was still on its way, or of what followed.
+    fn has_met(&self, phone: NodeId, report: &ue::Event, now: Time) -> bool {
+        let is_recovering = self.now.time == now && self.now.recovering.contains(&phone);
+        let opened = match report {
+            ue::Event::PingNotSent { session, .. } => self.opened_lately.get(&(phone, *session)),
+            _ => None,
+        };
+        is_recovering
+            || self.interrupted.contains(&phone)
+            || opened.is_some_and(|&since| self.settling.may_go_on(since, now))
+    }
+
+    /// Orders to the phone met, so nothing is certain until it registers again.
+    fn interrupt(&mut self, phone: NodeId) {
+        self.expect_anything(phone);
+        self.interrupted.insert(phone);
+        self.uncount(phone);
+    }
+
+    /// Nobody can say how many pings and packets this phone gets, also because a gNB of it goes off, or is on again.
+    pub(crate) fn uncount(&mut self, phone: NodeId) {
+        self.uncounted_pings.insert(phone);
+        self.uncounted_traffic.insert(phone);
+    }
+
+    /// Whether the phone may still be in the middle of something, because messages need time, so that nobody can
+    /// say how it should be now.
+    pub(crate) fn is_unsettled(&self, phone: NodeId, now: Time) -> bool {
+        let told = self.told_lately.get(&phone);
+        told.is_some_and(|told| self.settling.may_go_on(told.time, now))
+            || self.settling.is_changing(phone, now)
     }
 
     pub(crate) fn sessions_of(
@@ -430,5 +602,368 @@ impl Expected {
             self.sessions.remove(&session);
             self.expect_lost_traffic(session);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::Ipv4Addr;
+    use std::time::Duration;
+
+    use rusty_core_codec::{
+        nas::sm::{PduAddress, SmCause},
+        ngap::{NasPdu, RrcEstablishmentCause},
+        session::SessionType,
+        traffic::IpPacket,
+    };
+    use rusty_core_gnb as gnb;
+    use rusty_core_node::{EventId, Input, Observed};
+
+    use super::*;
+
+    const PHONE: NodeId = NodeId::new(200, 1);
+
+    fn session() -> PduSessionId {
+        PduSessionId::new(1).unwrap()
+    }
+
+    fn open() -> Command {
+        Command::OpenSession {
+            session: session(),
+            session_type: SessionType::Ipv4,
+            dnn: None,
+        }
+    }
+
+    fn ping() -> Command {
+        Command::Ping {
+            session: session(),
+            to: Ipv4Addr::new(198, 51, 100, 1),
+        }
+    }
+
+    /// What to expect after these orders, each with its time in milliseconds, if it takes so many seconds until
+    /// everything is done.
+    fn after(within: u64, orders: &[(u64, Command)]) -> Expected {
+        let mut expected = Expected::default();
+        expected.settling.set(Duration::from_secs(within));
+        for (millis, order) in orders {
+            let time = Time::from_nanos(millis * 1_000_000);
+            expected.told((time, false), (PHONE, true), &Order::Phone(order.clone()));
+        }
+        expected
+    }
+
+    /// Whether nobody can say how the phone is in the end, and how many answers it gets.
+    fn is_open(expected: &Expected) -> [bool; 2] {
+        let of = |phones: &BTreeSet<NodeId>| phones.contains(&PHONE);
+        assert_eq!(
+            of(&expected.uncounted_pings),
+            of(&expected.uncounted_traffic)
+        );
+        [of(&expected.unpredictable), of(&expected.uncounted_pings)]
+    }
+
+    #[test]
+    fn orders_meet_on_their_way_if_messages_need_time() {
+        let (register, leave) = (|| Command::Register, || Command::Deregister);
+        for (first, second, met) in [
+            (register(), open(), [false, false]),
+            (register(), ping(), [false, false]),
+            (open(), ping(), [false, true]),
+            (ping(), ping(), [false, false]),
+            (ping(), open(), [false, false]),
+            (open(), register(), [true, true]),
+            (ping(), register(), [true, true]),
+            (ping(), leave(), [true, true]),
+            (leave(), ping(), [true, true]),
+            (leave(), register(), [true, true]),
+        ] {
+            let orders = |millis: u64| [(5000, first.clone()), (5000 + millis, second.clone())];
+            let what = format!("{first:?}, {second:?}");
+            assert_eq!(is_open(&after(1, &orders(1000))), met, "{what}");
+            // This is what holds without delays.
+            let apart = is_open(&after(0, &orders(1000)));
+            assert_eq!(is_open(&after(1, &orders(1001))), apart, "{what}");
+        }
+    }
+
+    /// The most that it was told still counts, although something else came between.
+    #[test]
+    fn what_was_told_before_the_last_order_counts_too() {
+        let orders = [(0, Command::Deregister), (900, ping()), (1800, ping())];
+        assert_eq!(is_open(&after(1, &orders)), [true, true]);
+        let other_session = |order| match order {
+            Command::Ping { to, .. } => Command::Ping {
+                session: PduSessionId::new(2).unwrap(),
+                to,
+            },
+            order => order,
+        };
+        let orders = [(0, open()), (900, other_session(ping())), (1000, ping())];
+        assert_eq!(is_open(&after(1, &orders)), [false, true]);
+    }
+
+    /// Pings that follow each other closely do not make the time longer, and one over another session does not meet it.
+    #[test]
+    fn what_was_told_long_ago_does_not_count() {
+        let pings = [900, 1800, 2700].map(|millis| (millis, ping()));
+        let left = [(0, Command::Deregister)];
+        let after_left = after(1, &[&left[..], &pings[1..]].concat());
+        assert_eq!(is_open(&after_left), is_open(&after(0, &left)));
+        let opened = [(0, Command::Register), (1, open())];
+        let orders = [&opened[..], &pings[1..]].concat();
+        assert_eq!(is_open(&after(1, &orders)), [false, false]);
+        let other = Command::OpenSession {
+            session: PduSessionId::new(2).unwrap(),
+            session_type: SessionType::Ipv4,
+            dnn: None,
+        };
+        let orders = [&[(500, other)], &pings[..]].concat();
+        assert_eq!(is_open(&after(1, &orders)), [false, false]);
+    }
+
+    /// A packet that met a change on the way makes only the pings and the traffic of its phone uncertain.
+    #[test]
+    fn a_late_packet_is_not_counted() {
+        let (gnb, upf) = (NodeId::new(100, 0), NodeId::new(1, 0));
+        let address = Ipv4Addr::new(10, 0, 0, 1);
+        let opened = Event::from(ue::Event::SessionOpened {
+            session: session(),
+            session_type: SessionType::Ipv4,
+            address: Some(PduAddress::V4(address)),
+            dnn: None,
+        });
+        let signaling = Message::Uplink(Uplink::Nas(NasPdu(vec![])));
+        // Version and length, and that it has 20 octets.
+        let mut octets = vec![0x45, 0, 0, 20, 0, 0, 0, 0, 0, 17, 0, 0];
+        octets.extend(
+            [Ipv4Addr::new(198, 51, 100, 1), address]
+                .map(|it| it.octets())
+                .concat(),
+        );
+        let packet = Message::N6(IpPacket {
+            octets,
+            stands_for: None,
+        });
+        let dropped = Event::from(gnb::Event::PacketDropped(gnb::DropReason::UnknownSession));
+        let mut expected = after(1, &[]);
+        for (node, kind) in [
+            (PHONE, EventKind::Reported(&opened)),
+            (
+                PHONE,
+                EventKind::Sent {
+                    to: gnb,
+                    message: Observed::new(&signaling),
+                },
+            ),
+            (
+                gnb,
+                EventKind::Input(Input::Message {
+                    from: upf,
+                    message: Observed::new(&packet),
+                }),
+            ),
+            (gnb, EventKind::Reported(&dropped)),
+        ] {
+            assert_eq!(is_open(&expected), [false, false]);
+            expected.observe(&RunEvent {
+                id: EventId::default(),
+                cause: None,
+                time: Time::from_nanos(5_000_000_000),
+                node,
+                kind,
+                is_excused: false,
+            });
+        }
+        assert_eq!(is_open(&expected), [false, true]);
+    }
+
+    /// What the phone reports after these orders, if it takes one second until everything is done. The second answer is whether
+    /// the last report has an excuse.
+    fn reports(
+        orders: &[(u64, Command)],
+        reports: impl IntoIterator<Item = (u64, ue::Event)>,
+    ) -> (Expected, bool) {
+        let mut expected = after(1, orders);
+        let mut is_excused = false;
+        for (millis, report) in reports {
+            is_excused = expected.observe(&RunEvent {
+                id: EventId::default(),
+                cause: None,
+                time: Time::from_nanos(millis * 1_000_000),
+                node: PHONE,
+                kind: EventKind::Reported(&report.into()),
+                is_excused: false,
+            });
+        }
+        (expected, is_excused)
+    }
+
+    /// What a phone could not do because of orders that met is not wrong until it has registered again.
+    #[test]
+    fn orders_that_met_explain_what_a_phone_cannot_do() {
+        let session = session();
+        let not_open = ue::Event::PingNotSent {
+            session,
+            reason: ue::SendFailure::NotOpen,
+        };
+        let reason = ue::SessionFailure::InUse;
+        let not_opened = || ue::Event::SessionNotOpened { session, reason };
+        let not_closed = ue::Event::SessionNotClosed { session, reason };
+        let (leave, close) = (Command::Deregister, Command::CloseSession(session));
+        let register = |millis| (millis, Command::Register);
+        let met = [(5000, open()), (5500, close)];
+        let again = [met.clone().as_slice(), &[register(8000)]].concat();
+        let opening = [(5000, open()), (5500, ping())];
+        let other_session = ue::Event::PingNotSent {
+            session: PduSessionId::new(2).unwrap(),
+            reason: ue::SendFailure::NotOpen,
+        };
+        let registering = [register(5000), (5500, ping())];
+        let left = [(5000, leave.clone()), (5500, leave)];
+        for (orders, report, is_explained) in [
+            (&met[..], (5500, not_opened()), true),
+            (&met, (9000, not_opened()), true),
+            (&met, (9000, not_closed), true),
+            (&met, (9000, not_open.clone()), true),
+            (&met[..1], (5500, not_opened()), false),
+            // It says only now that it gave up what it was told before.
+            (&again, (8000, not_opened()), true),
+            (&again, (8001, not_opened()), false),
+            (&opening, (6000, not_open.clone()), true),
+            // Another ping since then changes nothing.
+            (&opening, (6001, not_open.clone()), false),
+            (&opening, (5500, other_session), false),
+            (&opening, (6000, not_opened()), false),
+            (&registering, (5500, not_open), false),
+            (&left, (5500, ue::Event::NothingToLeave), true),
+        ] {
+            let what = format!("{orders:?}, {report:?}");
+            let (_, is_excused) = reports(orders, [report]);
+            assert_eq!(is_excused, is_explained, "{what}");
+        }
+    }
+
+    /// Shortly after the start, a gNB may not have reached the core yet, and the SMF not its UPF.
+    #[test]
+    fn a_phone_can_come_too_early() {
+        let turned_away = || ue::Event::RegistrationFailed(ue::Failure::NoConnection);
+        let refused = |cause| ue::Event::SessionNotOpened {
+            session: session(),
+            reason: ue::SessionFailure::Rejected(cause),
+        };
+        let no_upf = || refused(SmCause::InsufficientResources);
+        for (millis, report, is_too_early) in [
+            (1000, turned_away(), true),
+            (1001, turned_away(), false),
+            (1000, no_upf(), true),
+            (1001, no_upf(), false),
+            (1000, refused(SmCause::MissingOrUnknownDnn), false),
+        ] {
+            let what = format!("{report:?} after {millis} ms");
+            let (expected, _) = reports(&[(0, Command::Register)], [(millis, report)]);
+            assert_eq!(is_open(&expected), [is_too_early; 2], "{what}");
+        }
+    }
+
+    #[test]
+    fn a_phone_is_unsettled_for_a_while() {
+        let expected = after(1, &[(5000, Command::Register)]);
+        let at = |millis: u64| Time::from_nanos(millis * 1_000_000);
+        assert!(expected.is_unsettled(PHONE, at(6000)));
+        assert!(!expected.is_unsettled(PHONE, at(6001)));
+        let expected = after(0, &[(5000, Command::Register)]);
+        assert!(!expected.is_unsettled(PHONE, at(5000)));
+    }
+
+    /// If the core removes a phone that signals, it may get a request of the phone afterwards. Of another order, this makes
+    /// nothing uncertain.
+    #[test]
+    fn a_phone_that_signals_can_meet_its_removal() {
+        let message = Message::Uplink(Uplink::Nas(NasPdu(vec![])));
+        let time = |millis: u64| Time::from_nanos(millis * 1_000_000);
+        for (order, millis, met) in [
+            (Order::NetworkDeregister, 6000, true),
+            (Order::NetworkDeregister, 6001, false),
+            (Order::Phone(ping()), 6000, false),
+        ] {
+            let mut expected = after(1, &[(0, Command::Register)]);
+            expected.settling.observe(&RunEvent {
+                id: EventId::default(),
+                cause: None,
+                time: time(5000),
+                node: PHONE,
+                kind: EventKind::Sent {
+                    to: NodeId::new(100, 0),
+                    message: Observed::new(&message),
+                },
+                is_excused: false,
+            });
+            expected.told((time(millis), false), (PHONE, true), &order);
+            assert_eq!(is_open(&expected), [met; 2], "{order:?} at {millis} ms");
+        }
+    }
+
+    /// A sleeping phone may be called when the core removes it, and only connects afterwards.
+    #[test]
+    fn a_phone_that_connects_can_meet_its_removal() {
+        let connect = || Uplink::Connect {
+            cause: RrcEstablishmentCause::MtAccess,
+            s_tmsi: None,
+            nas: NasPdu(vec![]),
+            attempt: None,
+            can_use_two: false,
+        };
+        let time = |millis: u64| Time::from_nanos(millis * 1_000_000);
+        for (order, uplink, millis, met) in [
+            (Order::NetworkDeregister, connect(), 6000, true),
+            (Order::NetworkDeregister, connect(), 6001, false),
+            // It says that it leaves.
+            (
+                Order::NetworkDeregister,
+                Uplink::Nas(NasPdu(vec![])),
+                5500,
+                false,
+            ),
+            (Order::Phone(ping()), connect(), 5500, false),
+        ] {
+            let mut expected = after(1, &[(0, Command::Register)]);
+            expected.told((time(5000), false), (PHONE, true), &order);
+            let what = format!("{order:?}, {uplink:?} at {millis} ms");
+            expected.observe(&RunEvent {
+                id: EventId::default(),
+                cause: None,
+                time: time(millis),
+                node: PHONE,
+                kind: EventKind::Sent {
+                    to: NodeId::new(100, 0),
+                    message: Observed::new(&Message::Uplink(uplink)),
+                },
+                is_excused: false,
+            });
+            assert_eq!(is_open(&expected), [met; 2], "{what}");
+        }
+    }
+
+    /// Phones also signal without an order, for example when they move to another gNB.
+    #[test]
+    fn a_phone_that_signals_is_unsettled() {
+        let mut expected = after(1, &[]);
+        let time = |millis: u64| Time::from_nanos(millis * 1_000_000);
+        let message = Message::Uplink(Uplink::Nas(NasPdu(vec![])));
+        expected.settling.observe(&RunEvent {
+            id: EventId::default(),
+            cause: None,
+            time: time(5000),
+            node: PHONE,
+            kind: EventKind::Sent {
+                to: NodeId::new(100, 0),
+                message: Observed::new(&message),
+            },
+            is_excused: false,
+        });
+        assert!(expected.is_unsettled(PHONE, time(6000)));
+        assert!(!expected.is_unsettled(PHONE, time(6001)));
     }
 }
