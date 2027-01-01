@@ -140,8 +140,7 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                 let is_settled = !expected.is_unsettled(id, now);
                 let is_counted = is_settled && !exchanging.contains(&id) && !expected.has_dropped;
                 // Nobody can say when the core gives up a phone that hears no gNB.
-                let own_gnb = phone.noticed_gnbs().next();
-                let has_cell = !own_gnb.is_some_and(|gnb| sim.is_off(gnb));
+                let has_cell = !(phone.noticed_gnbs().next()).is_some_and(|gnb| sim.is_off(gnb));
                 let is_predictable =
                     has_cell && is_settled && !expected.unpredictable.contains(&id);
                 match (is_registered, expected.registered.contains(&id)) {
