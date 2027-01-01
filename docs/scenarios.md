@@ -525,9 +525,11 @@ run](control-api.md#calls), that counts from then on.
 |---|---|
 | Of a data session | The phone for what it sends, and the UPF in both directions |
 | Of all data sessions of a phone together | The gNB in both directions |
+| Of all data sessions of a phone in one slice, if its contract has a `slice_rate` | The gNB in both directions |
 | `highest` of a [flow of its own](#flows-of-their-own) | The gNB and the UPF in both directions |
 
-- **A rate is an average over two seconds.** After a quiet time, a phone can use what two seconds allow at once.
+- **A rate is an average over two seconds.** After a quiet time, a phone can use what two seconds allow at once. So it
+  can too at a gNB that begins to count, which is after each handover and whenever a sleeping phone connects again.
   In two seconds, 1 Mbit/s are 250,000 octets of IP packets.
 - **A higher rate counts from now on.** A phone that has used up a rate has also used it up right after it rises, so a
   burst in the first two seconds can still lose packets. The same goes for the rate of the whole phone when another data
@@ -663,14 +665,14 @@ timeline:
 - **To find the words**, run the scenario without the step and look at its event tables. `validate` refuses an event that
   the nodes in the file can't have, and lists those that they can. Encrypted messages have no name there, so wait for
   a report instead, such as `{kind: reported, node: phone-1, name: Registered}`.
-- **For a [limit](#limits-of-the-network)**, `limit` is `downlink`, `uplink` or `phones` for a cell, `n2`, `n3`, `n4`, `n6` or `xn` for
-  a link, `function` or `user_plane` for a core function, `session_rate` or `phone_rate` for a
-  [rate](#rates-that-are-kept), `flow_rate` for that of a [flow of its own](#flows-of-their-own), and `included_data` for a phone that is stopped because its [data](#included-data) is used
-  up. `{kind: limit, node: town, limit: downlink, name: Full}`
-  waits until the cell of `town` is full. [Datasets](datasets.md#limits) lists the names. The rows `Full` and `Free` of a
-  cell or function and `Refused` of a cell have no `peer`. A message that only waits has no row, so no step can wait for it.
-  `validate` also refuses a limit that nothing in the file sets. Each direction of a link counts for itself: `node`
-  is who sends, `peer` who gets it.
+- **For a [limit](#limits-of-the-network)**, `limit` is `downlink`, `uplink` or `phones` for a cell, `n2`, `n3`, `n4`,
+  `n6` or `xn` for a link, `function` or `user_plane` for a core function, `session_rate` or `phone_rate` for a
+  [rate](#rates-that-are-kept), `flow_rate` for that of a [flow of its own](#flows-of-their-own), `slice_rate` for that
+  of a phone in a slice, and `included_data` for a phone that is stopped because its [data](#included-data) is used up.
+  `{kind: limit, node: town, limit: downlink, name: Full}` waits until the cell of `town` is full.
+  [Datasets](datasets.md#limits) lists the names. The rows `Full` and `Free` of a cell or function and
+  `Refused` of a cell have no `peer`. A message that only waits has no row, so no step can wait for it. `validate` also refuses a limit that nothing in the
+  file sets. Each direction of a link counts for itself: `node` is who sends, `peer` who gets it.
 - **Only the simulation counts**, never a real clock. The same file and seed always give the same run.
 
 If it never happens, the step never begins, nor do those that name it. The event tables then have a row `NeverBegan` with
@@ -1283,6 +1285,7 @@ timeline:
 |---|---|---|
 | `session_rate` | The most that each data session may use, as `uplink`, `downlink` or both | 50 Mbit/s up, 100 Mbit/s down |
 | `phone_rate` | The most that all data sessions of a phone may use together | 1 Gbit/s in each direction |
+| `slice_rate` | The most that all data sessions of a phone in one slice may use together, by slice, such as `{"2": {downlink: 5Mbps}}` | No such limit |
 | `five_qi` | How the traffic of its data sessions is treated, with the same numbers as in [`change_policy`](#policies-that-change) | 9, or that of the subscriber |
 | `serving_priority` | What goes first in a [full cell](#who-goes-first-in-a-full-cell), 1 to 127. Lower goes first | That of the 5QI, which is 90 for 9 |
 | `admission_priority` | Whose flows [get in first](#who-gets-in-when-a-cell-is-full) when a cell has no room for all guaranteed rates, 1 to 15. Lower gets in first | 8 |
@@ -1301,6 +1304,12 @@ timeline:
 - **A step `change_policy` wins over the contract**, for the time that it holds and only for what it says.
 - **A phone with one data session never gets more than its `session_rate`**, also if `phone_rate` is higher. `validate`
   prints a hint about that.
+- **`slice_rate` counts everything in the slice**, unlike the other two: also [flows](#flows-of-their-own) with a
+  guaranteed rate (TS 23.501 §5.15.13). Such a flow always gets what it is guaranteed, and the rest of the phone's traffic in the
+  slice then gets less. So all that a phone is guaranteed in a slice has to fit into this rate. The gNB
+  [refuses](#who-gets-in-when-a-cell-is-full) what is too much, also in an empty cell. `validate` refuses a contract
+  with a flow that fits in no slice or with rates for more than eight slices, because gNBs take no more of them
+  (TS 38.413 §9.3.1.231), and prints a hint about flows that only fit alone or that a step asks for.
 
 Prices will follow. [ADR 23](adr/0023-contracts.md) has the plan.
 
@@ -1662,8 +1671,8 @@ timeline:
   release. The run goes on, and does not fail because of that.
 - **What the phone sends to its second gNB just before it leaves it can be lost**, also if the radio decides. The slower the
   radio, the more ([#1194](https://github.com/aruizrab/rusty-core/issues/1194)).
-- **The `phone_rate` of a [contract](#contracts) only holds at its first gNB** so far, so the sessions at the second one are
-  not counted ([#1051](https://github.com/aruizrab/rusty-core/issues/1051)). `session_rate` holds at both.
+- **The `phone_rate` and `slice_rate` of a [contract](#contracts) only hold at its first gNB** so far, so the sessions at the
+  second one are not counted ([#1051](https://github.com/aruizrab/rusty-core/issues/1051)). `session_rate` holds at both.
 
 A handover ends the use of the second gNB. The phone gets another one as soon as it hears one well enough. The first gNB asks the
 core to send the packets of a session to the second one, and until then passes them on (TS 37.340 §10.2.2). A
@@ -1991,15 +2000,23 @@ rescuers get the places of others.
 - **The data session goes on without the flow.** Its streams then share the ordinary flow with everything else, also
   its rate. The flow does not come back by itself when there is room again. It gets another chance when the phone goes
   to another cell or connects again, when a step changes the flows of the data session, or with a new data session.
+- **What a phone is guaranteed in a slice also needs room in its [`slice_rate`](#contracts)**, if its contract has one.
+  There, a flow can only take the place of others of the same phone in the slice. `full` in the event says where there
+  was no room: `Cell` or `SliceRate`.
 - **Everything without a guaranteed rate always gets in.** So `admission_priority` does not count for it, and not for
   the number of `phones` either, because a gNB does not know it yet when a phone connects.
-- **Flows that a phone brings from another cell** are treated as new ones.
+- **Flows that a phone brings from another cell** are treated as new ones. If it has several data sessions, the one with
+  the most important flow looks for room first, with all its flows. The same goes for a phone that rested and comes back
+  in another cell, and for one that gets a second gNB.
 - **With [two gNBs at once](#two-gnbs-at-once)**, a flow counts in the cell of the gNB that has its data session. The
   second gNB takes a data session only with all its flows. If it has no room for one of them, the session stays at the
   first gNB, with the flow, and the same goes for a step that asks for more. A second gNB never ends such a flow for
   another one. If its cell gets smaller and it can no longer keep the rate, it reports `RateNotKept` and gives the
   session back. A first gNB always takes a session back. If its own cell has no room for all guaranteed rates by then,
-  it reports `RateNotKept` for the flows that it cannot keep to.
+  it reports `RateNotKept` for the flows that it cannot keep to. The same goes for the [`slice_rate`](#contracts) of the
+  phone. Until then, nobody counts what the phone is guaranteed at its second gNB for that rate, also if a step asks for
+  more there. A step that adds a flow with a guaranteed rate brings the data session back to the first gNB, which looks
+  for room right away.
 - **When a step makes the cell smaller**, all flows stay in, but the gNB keeps to as many guaranteed rates as it can,
   those with the lowest `admission_priority` first, and of those with the same one, the ones of the phones that came
   first. The others go by their priority level for as long as that lasts. The gNB says so to the core, also when it
@@ -2014,12 +2031,12 @@ guaranteed rate may and can.
 
 In the events of a run, `FlowRefused`, `FlowEnded`, `RateNotKept` and `RateKeptAgain` of the gNB say what happened to
 which flow. In them, `importance` is the `admission_priority` of the flow, and `other` that of the one that took its
-place. `FlowRefused` with `stays: true` means that the flow only wanted a higher rate and goes on with the one that it
-had. A gNB does not know yet whose flow it is while it prepares for a phone that comes from another gNB or uses it as
-the second one, so `phone` is empty then. `DataSessionChanged` of the SMF has the flows that are left, with the phone,
-and `priority` in it is the `serving_priority`. `GuaranteeChanged` says whether the SMF takes a guaranteed rate for kept.
-After a handover to a gNB with room for the flow it does (TS 23.501 §5.7.2.4.1a). Phones only hear that a flow ends, as
-of every other change.
+place. `full` in the first three says where there was no room. `FlowRefused` with `stays: true` means that the flow only
+wanted a higher rate and goes on with the one that it had. A gNB does not know yet whose flow it is while it prepares
+for a phone that comes from another gNB or uses it as the second one, so `phone` is empty then. `DataSessionChanged` of
+the SMF has the flows that are left, with the phone, and `priority` in it is the `serving_priority`. `GuaranteeChanged`
+says whether the SMF takes a guaranteed rate for kept. After a handover to a gNB with room for the flow it does (TS
+23.501 §5.7.2.4.1a). Phones only hear that a flow ends, as of every other change.
 
 ### Delays that vary
 

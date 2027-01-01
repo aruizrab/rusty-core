@@ -8,12 +8,15 @@ use rusty_core_types::{PduSessionId, Plmn};
 
 use super::{
     Forwarding, UeContext,
-    elements::{read_radio_key, write_radio_key},
+    elements::{SLICE_RATES, read_radio_key, write_radio_key},
 };
 use crate::{
     ngap::{
-        CellIdentity,
-        aper::{Aper, Decoder, Read, Unreadable, Write, begin_sequence, write_bits, write_list},
+        CellIdentity, Criticality,
+        aper::{
+            Aper, Decoder, Read, Unreadable, Write, begin_sequence, write_bits, write_extension,
+            write_list,
+        },
         elements::message_list,
         session::MAX_SESSIONS,
     },
@@ -124,7 +127,7 @@ pub struct RestedContext(pub UeContext);
 
 impl Aper for RestedContext {
     fn read(from: &mut Decoder<'_>) -> Read<Self> {
-        from.sequence(|from, [has_restrictions, has_frequency]| {
+        let fields = |from: &mut Decoder<'_>, [has_restrictions, has_frequency]: [bool; 2]| {
             let amf_ue_id = Aper::read(from)?;
             from.choice(1)?;
             let amf_address = Aper::read(from)?;
@@ -139,7 +142,7 @@ impl Aper for RestedContext {
             if has_frequency {
                 from.reader.unsigned(1, 256, false)?;
             }
-            Ok(Self(UeContext {
+            Ok(UeContext {
                 amf_ue_id,
                 amf_address,
                 security_capabilities,
@@ -148,13 +151,21 @@ impl Aper for RestedContext {
                 ambr,
                 sessions,
                 rrc,
-            }))
-        })
+                slice_rates: None,
+            })
+        };
+        let (context, slice_rates) = from.sequence_with_extension(SLICE_RATES, fields)?;
+        Ok(Self(UeContext {
+            slice_rates,
+            ..context
+        }))
     }
 
     fn write(&self, to: &mut Writer<'_>) -> Write {
         let Self(context) = self;
-        begin_sequence(to, [false; 2]);
+        for is_present in [false, false, false, context.slice_rates.is_some()] {
+            to.bit(is_present);
+        }
         context.amf_ue_id.write(to)?;
         to.index(0, 2, false);
         context.amf_address.write(to)?;
@@ -162,7 +173,11 @@ impl Aper for RestedContext {
         write_radio_key(&context.key, context.chaining_count, to)?;
         context.ambr.write(to)?;
         write_list(&context.sessions, MAX_SESSIONS, to)?;
-        context.rrc.write(to)
+        context.rrc.write(to)?;
+        match &context.slice_rates {
+            Some(rates) => write_extension(SLICE_RATES, Criticality::Ignore, rates, to),
+            None => Ok(()),
+        }
     }
 }
 

@@ -1668,13 +1668,15 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             flow,
             stays,
             importance,
-            ..
+            slice,
+            full,
         } => {
             let of = phone
                 .as_ref()
                 .map_or_default(|phone| format!(" of {}", name(phone)));
             format!(
-                "has no room for {} flow {flow} of data session {session}{of} is guaranteed, with priority {}",
+                "has no room{} for {} flow {flow} of data session {session}{of} is guaranteed, with priority {}",
+                in_rate(*full, *slice),
                 if *stays { "more than" } else { "what" },
                 importance.get()
             )
@@ -1685,21 +1687,31 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             flow,
             importance,
             other,
-            ..
+            slice,
+            full,
         } => format!(
-            "ended flow {flow} of data session {session} of {}, with priority {}, to make room for one with {}",
+            "ended flow {flow} of data session {session} of {}, with priority {}, to make room{} for one with {}",
             name(phone),
             importance.get(),
+            in_rate(*full, *slice),
             other.get()
         ),
         gnb::Event::RateNotKept {
+            full,
             phone,
             session,
+            slice,
             flow,
             ..
         } => format!(
-            "can no longer keep what flow {flow} of data session {session} of {} is guaranteed",
-            name(phone)
+            "can no longer keep what flow {flow} of data session {session} of {} is guaranteed{}",
+            name(phone),
+            match full {
+                gnb::Room::Cell => String::new(),
+                gnb::Room::SliceRate => {
+                    format!(", because its phone may not use that much in slice {slice}")
+                }
+            }
         ),
         gnb::Event::RateKeptAgain {
             phone,
@@ -1907,7 +1919,7 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             way,
             rate,
             amount,
-            slice: _,
+            slice,
         } => format!(
             "dropped {} {} {} in data session {session}: {}",
             size(*amount),
@@ -1917,6 +1929,10 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
                 gnb::Rate::Phone => "the phone may not use more".to_owned(),
                 gnb::Rate::Sessions => "all its data sessions together may not use more".to_owned(),
                 gnb::Rate::Flow(flow) => format!("flow {flow} may not use more"),
+                gnb::Rate::Slice => format!(
+                    "the phone may not use more in {}",
+                    slice.map_or_else(|| "this slice".to_owned(), |slice| format!("slice {slice}"))
+                ),
             }
         ),
         gnb::Event::UnreadableTunnelPacket(error) => {
@@ -1949,6 +1965,14 @@ fn released(why: gnb::ReleaseReason) -> String {
         gnb::ReleaseReason::PathNotSwitched => "the core did not send its packets here",
     }
     .to_owned()
+}
+
+/// Where a guaranteed rate has no room, if it is not the cell.
+fn in_rate(full: gnb::Room, slice: Snssai) -> String {
+    match full {
+        gnb::Room::Cell => String::new(),
+        gnb::Room::SliceRate => format!(" in the rate of its phone in slice {slice}"),
+    }
 }
 
 const fn dropped_by_gnb(reason: gnb::DropReason) -> &'static str {

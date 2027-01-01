@@ -584,6 +584,7 @@ impl<'a> Seen<'a> {
                             gnb::Rate::Phone => EventLimit::PhoneRate,
                             gnb::Rate::Sessions => EventLimit::SessionRate,
                             gnb::Rate::Flow(_) => EventLimit::FlowRate,
+                            gnb::Rate::Slice => EventLimit::SliceRate,
                         };
                         (SeenKind::Limit, Some(*phone), Some(limit))
                     }

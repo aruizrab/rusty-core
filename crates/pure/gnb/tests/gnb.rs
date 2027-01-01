@@ -63,6 +63,7 @@ fn context_request(amf: u64, ran: u32) -> ngap::InitialContextSetupRequest {
         },
         key: ngap::KGnb::from_bytes([0xAB; 32]),
         nas: Some(nas(0x42)),
+        slice_rates: None,
     }
 }
 

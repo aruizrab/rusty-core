@@ -506,9 +506,9 @@ A burst that stands for many packets can arrive in parts. Each has a `received` 
 and says in `stands_for` how many packets it is and how many of the burst came `before`. `over_ns` is how long it took
 at its last limit, because its packets went one after the other. The part arrives with the last of them.
 
-Rows with `SessionRate`, `PhoneRate` or `FlowRate` as `limit` say that packets were more than a
-[rate](scenarios.md#rates-that-are-kept) of a data session, of all those of a phone together, or of a
-[flow of its own](scenarios.md#flows-of-their-own). Those with `IncludedData` say that the phone has used up the
+Rows with `SessionRate`, `PhoneRate`, `SliceRate` or `FlowRate` as `limit` say that packets were more than a
+[rate](scenarios.md#rates-that-are-kept) of a data session, of all those of a phone together, of those in one slice, or
+of a [flow of its own](scenarios.md#flows-of-their-own). Those with `IncludedData` say that the phone has used up the
 [data](scenarios.md#included-data) of its contract, which stops it then. They are always `Dropped`, and nothing waits. `node` is the
 phone, gNB or UPF that dropped them. At a gNB, `peer` is the phone. There `SessionRate` means the rates of all its data
 sessions together. The gNB counts for itself, so it can drop what the phone and the UPF let through, such as after a

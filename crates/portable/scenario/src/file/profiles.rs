@@ -475,6 +475,13 @@ impl<'a> PortionFile<'a> {
         slice.map(|slice| slice.value)
     }
 
+    /// What they ask for when they register.
+    pub(super) fn requested_slices(&self) -> impl Iterator<Item = Snssai> + use<'a> {
+        let requested = self.either(|keys| &keys.requested_slices);
+        let slices = requested.into_iter().flat_map(|slices| &slices.value);
+        slices.map(|slice| slice.value)
+    }
+
     /// Which contracts they have, if a key says it. That of the group is for all its phones together,
     /// and that of a profile for all phones with it.
     pub(super) fn contract(&self) -> Option<&'a Spanned<MixFile<Name>>> {

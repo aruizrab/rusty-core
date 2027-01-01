@@ -567,6 +567,7 @@ pub(crate) fn parse_with_hints(yaml: &str) -> Result<(Scenario, Vec<Problem>), V
     let chosen = file.chosen_kinds();
     let (serving, admission) = (file.serving_priority(), file.admission_priority());
     let guaranteed: Vec<_> = file.guaranteed().collect();
+    let has_slice_rates = file.has_slice_rates();
     let scenario = file.into_scenario();
     let largest = scenario.largest_cell();
     for (at, rates) in guaranteed {
@@ -584,6 +585,8 @@ pub(crate) fn parse_with_hints(yaml: &str) -> Result<(Scenario, Vec<Problem>), V
         }
     }
     let is_limited = scenario.has_limited_cell();
+    // Not only a cell can have no room for a guaranteed rate.
+    let admission = admission.filter(|(_, can_matter)| !can_matter || !has_slice_rates);
     for (at, can_matter) in serving.map(|at| (at, true)).into_iter().chain(admission) {
         let message = if !can_matter {
             "this changes nothing, because no flow has a guaranteed rate, and everything else always gets in"

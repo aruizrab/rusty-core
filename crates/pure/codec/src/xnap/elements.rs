@@ -21,7 +21,7 @@ use crate::{
         handover::{MAX_CELLS, NgRanCell, read_listed_flows, write_listed_flows},
         session::{MAX_FLOWS, MAX_SESSIONS, PriorityRange},
     },
-    session::{Ambr, CheckedRates, SecurityPolicy, SessionType, TrafficProtection},
+    session::{Ambr, CheckedRates, SecurityPolicy, SessionType, SliceRates, TrafficProtection},
 };
 
 /// `maxnoofsupportedTACs`, and the other limits of TS 38.423 §9.3.7.
@@ -223,6 +223,8 @@ pub struct UeContext {
     /// What the old gNB says about the radio (`HandoverPreparationInformation`, TS 38.331
     /// §11.2.2).
     pub rrc: Transfer,
+    /// The most that the phone may use in some slices.
+    pub slice_rates: Option<SliceRates>,
 }
 
 /// The algorithms in the order that NGAP has, or that `XnAP` has: there is one bit between them,
@@ -269,7 +271,8 @@ pub(super) fn write_radio_key(key: &KGnb, count: ChainingCount, to: &mut Writer<
 
 impl Aper for UeContext {
     fn read(from: &mut Decoder<'_>) -> Read<Self> {
-        from.sequence(|from, [has_frequency, has_reports, has_restrictions]| {
+        let fields = |from: &mut Decoder<'_>, present: [bool; 3]| {
+            let [has_frequency, has_reports, has_restrictions] = present;
             let amf_ue_id = Aper::read(from)?;
             from.choice(1)?;
             let amf_address = Aper::read(from)?;
@@ -287,16 +290,24 @@ impl Aper for UeContext {
                 ambr: Aper::read(from)?,
                 sessions: from.list(MAX_SESSIONS)?,
                 rrc: Aper::read(from)?,
+                slice_rates: None,
             };
             if has_reports || has_restrictions {
                 return Err(Unreadable::NotUnderstood);
             }
             Ok(context)
+        };
+        let (context, slice_rates) = from.sequence_with_extension(SLICE_RATES, fields)?;
+        Ok(Self {
+            slice_rates,
+            ..context
         })
     }
 
     fn write(&self, to: &mut Writer<'_>) -> Write {
-        begin_sequence(to, [false; 3]);
+        for is_present in [false, false, false, false, self.slice_rates.is_some()] {
+            to.bit(is_present);
+        }
         self.amf_ue_id.write(to)?;
         to.index(0, 2, false);
         self.amf_address.write(to)?;
@@ -304,7 +315,11 @@ impl Aper for UeContext {
         write_radio_key(&self.key, self.chaining_count, to)?;
         self.ambr.write(to)?;
         write_list(&self.sessions, MAX_SESSIONS, to)?;
-        self.rrc.write(to)
+        self.rrc.write(to)?;
+        match &self.slice_rates {
+            Some(rates) => write_extension(SLICE_RATES, Criticality::Ignore, rates, to),
+            None => Ok(()),
+        }
     }
 }
 
@@ -334,6 +349,9 @@ pub struct SessionToSetUp {
 
 /// `id-MaxIPrate-DL`.
 const RATE_DOWNLINK: u16 = 114;
+
+/// `id-UESliceMaximumBitRateList`.
+pub(super) const SLICE_RATES: u16 = 358;
 
 /// `SecurityIndication` (TS 38.423 §9.2.3.52), in which the rates are a SEQUENCE of their own.
 pub(super) struct Policy(pub(super) SecurityPolicy);
