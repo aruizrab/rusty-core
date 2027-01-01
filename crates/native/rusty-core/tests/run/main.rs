@@ -120,7 +120,7 @@ subscribers: [{{supi: {SUPI}, k: {K}, opc: {OPC}}}]
     }
 
     /// Tells the phone to do something, each second again, until that is done. The gNB may not
-    /// be ready yet, and the UPF loses answers until it knows the tunnel to the gNB.
+    /// be ready yet.
     fn repeat(&mut self, command: &Command, is_done: impl Fn(&Phone) -> bool) {
         self.repeat_until(command, |run| is_done(radio::phone(&run.radio)));
     }
