@@ -120,7 +120,7 @@ stop:
   for its link to the core every 5 s, so it can be back up to that much later than the end of `for`. Without `for`, it connects again at once. `do: fail` switches it
   off instead. Then its state is lost, and phones and core notice that only after a while: `grep -n -A 50 '^### gNBs that fail' references/docs/scenarios.md`.
   For all faults: `grep -n -A 60 '^## Faults' references/docs/scenarios.md`.
-- **Phones know other gNBs than their own only if the file has `radio`**, with places of gNBs and phones. Without it, phones of a gNB that fails wait until it is
+- **Phones know other gNBs than their own only if the file has `radio`**, with places of gNBs and phones, and if `gnbs` of their group lists them too. Otherwise, phones of a gNB that fails wait until it is
   back, and cannot move. So if the user has several gNBs, ask or say which of the two you chose.
 - A fault strikes an `interface`: `radio` between phones and gNBs, `n2` between gNBs and the AMF, `n3` between gNBs and the UPF, `n4` between SMF and UPF, `xn` between
   gNBs, `sbi` and `n6`. So "everything between a gNB and the core" takes one step for `n2` and one for `n3`.
@@ -305,6 +305,14 @@ WITH RECURSIVE events AS (FROM 'runs/first/events.parquet'), back AS (
 SELECT name, phone, count(DISTINCT fault) AS struck
 FROM (SELECT *, unnest([node, peer]) AS phone FROM back) WHERE phone SIMILAR TO '(phone|meters)-[0-9]+' -- Your names.
 GROUP BY ALL ORDER BY ALL;
+-- When each phone got nothing through to a UPF: pauses of more than 6 s. Choose more than its streams pause by themselves. Without a next one, nothing came until the end.
+WITH RECURSIVE events AS (FROM 'runs/first/events.parquet'), back AS (
+  SELECT time_ns, node, cause FROM events WHERE kind = 'received' AND interface = 'n3' AND node LIKE 'upf%'
+  UNION ALL SELECT back.time_ns, e.node, e.cause FROM events e JOIN back ON e.id = back.cause
+  WHERE NOT back.node SIMILAR TO '(phone|meters)-[0-9]+')
+SELECT node AS phone, time_ns / 1e9 AS last_arrival, lead(time_ns) OVER (PARTITION BY node ORDER BY time_ns) / 1e9 AS next_arrival
+FROM back WHERE node SIMILAR TO '(phone|meters)-[0-9]+' -- Your names, twice.
+QUALIFY next_arrival IS NULL OR next_arrival - last_arrival > 6 ORDER BY ALL;
 ```
 
 If there is no DuckDB and nothing may be installed, add `tables: [jsonl]` to `capture`, run again, and read `events.jsonl` with
@@ -314,10 +322,10 @@ Python or `jq`.
 - **A label misses some effects.** A dropped message has no followers. To find all effects, run the same scenario and seed without
   the fault and compare. See "Labels" in `references/docs/datasets.md`.
 - **Phone and core can disagree.** After a restart of the AMF, a phone thinks that it is registered until it next sends something. The reports
-  of phones say what the phones think, and the measurement `RM.RegisteredSubNbrMean` what the AMF knows. (Its `Max` still has the value from before, in the interval after a crash.) The last line of `sim` counts a
+  of phones say what the phones think, and the measurement `RM.RegisteredSubNbrMean` what the AMF knows. (For the interval in which it crashes, take neither: `Mean` is an average, and `Max` the value from before. Read the next one.) The last line of `sim` counts a
   phone only if both agree. Say which one you mean.
-- **No row says who can send data at a moment.** Work it out for each phone, and say how. It cannot from the failure itself, which it notices only later, with
-  `RadioLinkFailed`, `BurstNotSent` or `SessionClosed`, until its next `SessionOpened` or `ServiceAccepted`. Compare that with the `BurstSent` rows.
+- **No row says who can send data at a moment.** Take what arrived, with the last query above, and say that you did. It only sees phones that had something to send. What phones report is no proof: `BurstSent`
+  says that a phone sent something, not that it arrived. If a fault drops messages between gNB and core, no phone notices.
 - Many rows have the same time. To find the last state of a phone, order by `id`, not by `time_ns`.
 - One message has several rows: `sent`, `received`, and `fault` if one struck it. Count only one `kind`.
 - Names of events can change with each version, so look at which ones there are before you filter by one.
