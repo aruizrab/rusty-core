@@ -47,7 +47,8 @@ struct Function {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Messages {
-    server: Server<Carried<Message>>,
+    /// The name of a message is its kind.
+    server: Server<Carried<Message>, Option<String>>,
     fullness: Fullness,
     /// After how long something that waits makes it full.
     full_after: Duration,
@@ -143,8 +144,8 @@ impl Functions {
             return;
         };
         if let Some(messages) = &mut function.messages {
-            let takes = |waiting: &Carried<Message>| limits.time_of(&waiting.message);
-            messages.server.change(now, limits.at_once, takes);
+            let takes = |name: &Option<String>| limits.time_of_kind(name.as_deref());
+            (messages.server).change(now, limits.at_once, kind, takes);
             messages.count(now);
             if messages.fullness.is_full() && messages.server.waiting() == 0 {
                 messages.freed = Some(now);
@@ -204,6 +205,7 @@ impl Functions {
         let mut lost = Vec::new();
         if let Some(messages) = &mut function.messages {
             lost = messages.server.restart(now);
+            messages.count(now);
             messages.free(of_messages(node), reports);
         }
         if let Some(pipe) = &mut function.user_plane {
@@ -318,7 +320,7 @@ impl Messages {
     /// Notes how much there is to do from now on.
     fn count(&mut self, now: Time) {
         let waiting = self.server.waiting();
-        let handled = (self.server.count() - waiting) as u64;
+        let handled = self.server.handles(now) as u64;
         // It ends what it has begun, also if it can do less from now on.
         // If it can do any number at once, none of them takes anything from another one.
         let busy = match self.server.at_once() {
@@ -347,14 +349,16 @@ impl Messages {
         reports: &mut Reports<'_, Event>,
     ) -> Option<Carried<Message>> {
         let at = of_messages(node);
-        let Some(done) = self.server.pop(now) else {
+        let done = self.server.pop(now, kind);
+        // It can have begun with something also if it is done with nothing.
+        self.count(now);
+        let Some(done) = done else {
             if self.too_long().is_some_and(|time| time <= now) {
                 self.fullness.fill(at, reports);
             }
             self.free(at, reports);
             return None;
         };
-        self.count(now);
         let carried = done.item;
         let stay = Stay::of_one(done.waited);
         let usage = &mut self.fullness.usage;
@@ -388,13 +392,22 @@ impl Messages {
     }
 }
 
+fn kind(carried: &Carried<Message>) -> Option<String> {
+    let name = carried.message.without_keys().name();
+    name.map(str::to_owned)
+}
+
 impl FunctionLimits {
     /// How long a function needs for a message.
     fn time_of(&self, message: &Message) -> Duration {
         if self.times.is_empty() {
             return self.time;
         }
-        let name = message.without_keys().name();
+        self.time_of_kind(message.without_keys().name())
+    }
+
+    /// The same for one with this name.
+    fn time_of_kind(&self, name: Option<&str>) -> Duration {
         let own = name.and_then(|name| self.times.get(name));
         own.copied().unwrap_or(self.time)
     }

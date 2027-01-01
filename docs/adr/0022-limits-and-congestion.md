@@ -420,16 +420,14 @@ December 2026.
 |---|---|---|
 | What one phone gets from a cell, down | 819 Mbit/s on average with 80 MHz and a good signal. 880 Mbit/s by day with 100 MHz | [Europe and US, 2023](https://arxiv.org/pdf/2310.11000), [China, 2020](https://www.cs.princeton.edu/courses/archive/spring21/cos563/papers/5G_measurement.pdf) |
 | The same, up | Mostly 20 to 80 Mbit/s, and little more than 100 at best | [Europe and US, 2023](https://arxiv.org/pdf/2310.11000) |
-| The most phones in a cell | 1,753 connected at once, with 100 MHz. The median of 293 cells over 12 weeks is 15 | [Counters of an operator, 2025](https://doi.org/10.5281/zenodo.17815388), CC BY 4.0 |
-| What a whole cell carries down | 336 Mbit/s in the median, if what it carried is divided by the share of the radio that it used, where that was over 20%. 269 with 200 phones and more | The same, worked out by us |
-| What a whole cell carries up in a crowd | 20 Mbit/s in the median of the quarters of an hour with 20 phones and more that send at once | The same |
 | Delay between gNB and the UPF that ends N6 | 20 ms are set aside for it for most traffic. That is a budget, not a measurement | TS 23.501 table 5.7.4-1 |
-| A stadium with 77,622 people | One operator fell from a median of 270 Mbit/s to between 53 and 61. Sending a picture of 1 MB took 15 to 17 s instead of 1.4 s with two others | [Notre Dame, 2025](https://arxiv.org/pdf/2607.16008) |
+| A stadium with 77,622 people | One operator fell from a median of 270 Mbit/s to between 53 and 61. Sending a picture took 15 to 17 s instead of 1.4 s with two others | [Notre Dame, 2025](https://arxiv.org/pdf/2607.16008) |
 | Queues in 3G and 4G | Delays of up to 10 s | [Bufferbloat, 2012](https://techrep.csc.ncsu.edu/2012/TR-2012-6.pdf) |
 | Time that a core needs | 0.7 to 7.7 ms for each step of a registration, in a core built from serverless functions | [Serverless5GC, 2026](https://arxiv.org/html/2603.27618v1) |
 
-- **We found no public number** for the queue of a phone in a 5G cell, for how many phones a real gNB accepts at most, or
-  for how much a commercial core can take. These will be our own choice, and the documentation says so for each.
+- **We found no public number** for the queue of a phone in a 5G cell, for how many phones a real gNB accepts, or for
+  how much a commercial core can take. These will be our own choice, and the documentation says so for each.
+- The numbers of the papers were read with an automatic reader. #733 checks them again before it uses one.
 - **Every number in the scenario above is an example**, not a recommendation.
 
 ## Consequences

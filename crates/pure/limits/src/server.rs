@@ -7,19 +7,19 @@ use rusty_core_node::Time;
 use serde::{Deserialize, Serialize};
 
 /// Handles some messages at the same time, each for a time of its own. The others wait, and go on in the order in
-/// which they came.
+/// which they came. `K` is the kind of a message, which decides how long it takes.
 ///
 /// Whoever holds it calls [`Server::pop`] at each [`Server::next_time`], before anything else that happens at a later
 /// time. No call may name an earlier time than the one before.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Server<T> {
+pub struct Server<T, K> {
     at_once: NonZeroU32,
     /// How many times as long as it handles something it is busy with that.
     busy: Busy,
     /// What it handles, and when it is done with it, in this order.
     handled: VecDeque<(Time, Item<T>)>,
-    /// Until when it is still busy with what it has handled already, in this order.
-    after: VecDeque<Time>,
+    /// What it has handled, but is still busy with for those that are not there, in the order in which that ends.
+    after: VecDeque<Others<K>>,
     waiting: VecDeque<Item<T>>,
 }
 
@@ -38,8 +38,18 @@ struct Item<T> {
     since: Time,
     /// When it began to be handled, or `since` if that is still to come.
     begin: Time,
+    /// While it is handled, this is for the others like it that are not there.
     takes: Duration,
     content: T,
+}
+
+/// Those that are not there, one after the other.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Others<K> {
+    end: Time,
+    /// How long each takes. It is not zero.
+    takes: Duration,
+    kind: K,
 }
 
 /// Something that is handled.
@@ -80,7 +90,22 @@ impl Default for Busy {
     }
 }
 
-impl<T> Server<T> {
+impl<K> Others<K> {
+    /// From now on, each that has not begun takes so long.
+    fn change(&mut self, now: Time, takes: Duration) {
+        let left = self.end.since(now).as_nanos();
+        let each = self.takes.as_nanos();
+        let (waiting, begun) = (left / each, left % each);
+        let left = waiting
+            .saturating_mul(takes.as_nanos())
+            .saturating_add(begun);
+        let left = Duration::from_nanos(u64::try_from(left).unwrap_or(u64::MAX));
+        self.end = now.after(left);
+        self.takes = takes;
+    }
+}
+
+impl<T, K> Server<T, K> {
     /// One that has nothing to do and handles so many at the same time.
     #[must_use]
     pub const fn new(at_once: NonZeroU32, busy: Busy) -> Self {
@@ -111,6 +136,12 @@ impl<T> Server<T> {
         self.handled.len() + self.waiting.len()
     }
 
+    /// How many places are taken, also by those that are not there.
+    pub fn handles(&mut self, now: Time) -> usize {
+        self.rest(now);
+        self.handled.len() + self.after.len()
+    }
+
     /// How many it handles at the same time at most.
     #[must_use]
     pub const fn at_once(&self) -> NonZeroU32 {
@@ -136,7 +167,11 @@ impl<T> Server<T> {
 
     /// Forgets what it is no longer busy with.
     fn rest(&mut self, now: Time) {
-        while self.after.pop_front_if(|end| *end <= now).is_some() {}
+        while self
+            .after
+            .pop_front_if(|others| others.end <= now)
+            .is_some()
+        {}
     }
 
     /// Puts something behind all that wait. It takes so long to handle.
@@ -150,24 +185,29 @@ impl<T> Server<T> {
         self.go_on(now);
     }
 
-    /// When it is done with the next one, or can begin with one that waits.
+    /// When it is done with the next one, or has a place again.
     #[must_use]
     pub fn next_time(&self) -> Option<Time> {
-        let begins = self.after.front().filter(|_| !self.waiting.is_empty());
-        let done = self.handled.front().map(|(end, _)| end);
-        done.into_iter().chain(begins).min().copied()
+        let has_place = self.after.front().map(|others| others.end);
+        let done = self.handled.front().map(|(end, _)| *end);
+        done.into_iter().chain(has_place).min()
     }
 
     /// Takes the next one that is handled by now. If there is none, it can still have begun with others.
-    pub fn pop(&mut self, now: Time) -> Option<Done<T>> {
+    pub fn pop(&mut self, now: Time, kind: impl Fn(&T) -> K) -> Option<Done<T>> {
         let Some((end, item)) = self.handled.pop_front_if(|(end, _)| *end <= now) else {
             self.go_on(now);
             return None;
         };
-        let busy = item.begin.after(self.busy.time(item.takes));
-        if busy > end {
-            let place = self.after.partition_point(|other| *other <= busy);
-            self.after.insert(place, busy);
+        let others = self.busy.time(item.takes).saturating_sub(item.takes);
+        if !others.is_zero() {
+            let others = Others {
+                end: end.after(others),
+                takes: item.takes,
+                kind: kind(&item.content),
+            };
+            let place = (self.after).partition_point(|other| other.end <= others.end);
+            self.after.insert(place, others);
         }
         self.go_on(end);
         Some(Done {
@@ -176,13 +216,26 @@ impl<T> Server<T> {
         })
     }
 
-    /// Changes how many it handles at the same time, and how long those take that still wait. It ends what it has
-    /// begun as before.
-    pub fn change(&mut self, now: Time, at_once: NonZeroU32, takes: impl Fn(&T) -> Duration) {
+    /// Changes how many it handles at the same time, and how long those of each kind take that still wait, also those
+    /// that are not there. It ends what it has begun as before.
+    pub fn change(
+        &mut self,
+        now: Time,
+        at_once: NonZeroU32,
+        kind: impl Fn(&T) -> K,
+        takes: impl Fn(&K) -> Duration,
+    ) {
         self.at_once = at_once;
-        for item in &mut self.waiting {
-            item.takes = takes(&item.content);
+        let handled = self.handled.iter_mut().map(|(_, item)| item);
+        for item in handled.chain(&mut self.waiting) {
+            item.takes = takes(&kind(&item.content));
         }
+        self.rest(now);
+        for others in &mut self.after {
+            others.change(now, takes(&others.kind));
+        }
+        self.after.retain(|others| !others.takes.is_zero());
+        (self.after.make_contiguous()).sort_by_key(|others| others.end);
         self.go_on(now);
     }
 
@@ -248,10 +301,10 @@ mod tests {
     }
 
     /// What is done, when, and how long it waited, in milliseconds.
-    fn run(server: &mut Server<char>) -> Vec<(u64, char, u128)> {
+    fn run(server: &mut Server<char, char>) -> Vec<(u64, char, u128)> {
         let mut all = Vec::new();
         while let Some(time) = server.next_time() {
-            let done = server.pop(time).unwrap();
+            let done = server.pop(time, char::clone).unwrap();
             let millis = time.as_nanos() / 1_000_000;
             all.push((millis, done.item, done.waited.as_millis()));
         }
@@ -266,7 +319,7 @@ mod tests {
         }
         assert_eq!((server.waiting(), server.count()), (2, 4));
         assert_eq!(server.waits_since(), Some(at(1)));
-        assert_eq!(server.pop(at(2)), None);
+        assert_eq!(server.pop(at(2), char::clone), None);
         let expected = [(3, 'b', 0), (6, 'a', 0), (6, 'd', 5), (7, 'c', 2)];
         let mut all = run(&mut server);
         all.sort_unstable();
@@ -280,7 +333,9 @@ mod tests {
         for item in ['a', 'b', 'c', 'd', 'e'] {
             server.push(at(0), millis(10), item);
         }
-        server.change(at(5), NonZeroU32::new(3).unwrap(), |_| millis(1));
+        server.change(at(5), NonZeroU32::new(3).unwrap(), char::clone, |_| {
+            millis(1)
+        });
         let expected = [
             (6, 'c', 5),
             (7, 'd', 6),
@@ -295,7 +350,7 @@ mod tests {
             server.push(at(20), millis(10), item);
         }
         server.push(at(20), millis(1), 'd');
-        server.change(at(21), NonZeroU32::MIN, |_| millis(1));
+        server.change(at(21), NonZeroU32::MIN, char::clone, |_| millis(1));
         assert_eq!(
             run(&mut server),
             [(30, 'a', 0), (30, 'b', 0), (30, 'c', 0), (31, 'd', 10)]
@@ -325,8 +380,9 @@ mod tests {
                 let phones = ('a'..='z').flat_map(|phone| iter::repeat_n(phone, each));
                 phones.for_each(|phone| server.push(at(0), millis(3), phone));
                 let mut first = BTreeMap::new();
-                while let Some(time) = server.next_time() {
-                    if let Some(done) = server.pop(time) {
+                while first.len() < 26 {
+                    let time = server.next_time().unwrap();
+                    if let Some(done) = server.pop(time, char::clone) {
                         assert_eq!(time, at(3).after(done.waited));
                         first.entry(done.item).or_insert(done.waited);
                     }
@@ -345,12 +401,34 @@ mod tests {
         }
     }
 
+    /// Each stands for ten, which take 10 ms until a change, and 1 ms or 2 ms after it.
+    #[test]
+    fn a_change_is_also_for_the_others_that_are_not_there() {
+        let part = Busy::new(NonZeroU32::new(10_000).unwrap());
+        let mut server = Server::new(TWO, part);
+        for item in ['a', 'b', 'c'] {
+            server.push(at(0), millis(10), item);
+        }
+        assert_eq!(server.pop(at(10), char::clone).unwrap().item, 'a');
+        // One like `a` has begun, and 8 wait. All 9 like `b` do.
+        assert_eq!(server.handles(at(15)), 2);
+        let takes = |kind: &char| millis(if *kind == 'b' { 2 } else { 1 });
+        server.change(at(15), TWO, char::clone, takes);
+        assert_eq!(server.pop(at(15), char::clone).unwrap().item, 'b');
+        assert_eq!(server.next_time(), Some(at(28)));
+        assert_eq!(server.pop(at(28), char::clone), None);
+        assert_eq!((server.waiting(), server.handles(at(28))), (0, 1));
+        assert_eq!(server.pop(at(29), char::clone).unwrap().item, 'c');
+        assert!(!server.is_idle(at(37)));
+        assert!(server.is_idle(at(38)));
+    }
+
     #[test]
     fn after_a_restart_it_is_not_busy() {
         let mut server = Server::new(NonZeroU32::MIN, Busy::new(NonZeroU32::MIN));
         server.push(at(0), millis(1), 'a');
         server.push(at(0), millis(1), 'b');
-        assert_eq!(server.pop(at(1)).unwrap().item, 'a');
+        assert_eq!(server.pop(at(1), char::clone).unwrap().item, 'a');
         assert_eq!(server.next_time(), Some(at(100_000)));
         assert!(server.is_busy(at(2)));
         assert_eq!(server.restart(at(2)), ['b']);

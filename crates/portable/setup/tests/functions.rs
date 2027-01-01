@@ -305,3 +305,41 @@ fn a_part_of_the_phones_waits_as_long_as_all() {
     );
     assert!(alone * 3.0 < whole, "{alone} and {whole}");
 }
+
+const CROWD: &str = r#"
+format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1"]}
+limits: {functions: {amf: {time: 5ms}}}
+gnbs: {town: {id: 000001/24, tracking_area: "000001"}}
+phones: {}
+groups: {people: {count: 600, first_supi: imsi-999700000000001, gnbs: [town]}}
+timeline: {come: {at: 1s, who: people, do: register, over: 4s}}
+capture: {interfaces: []}
+stop: {at: 2000s}
+"#;
+
+/// After a step that made it slow, an AMF is soon done with a tenth of the phones too.
+#[test]
+fn a_step_that_ends_counts_for_phones_that_are_not_there() {
+    for (scale, count) in [("100%", 400), ("10%", 40), ("5%", 20)] {
+        let yaml = CROWD
+            .replacen("{functions", &format!("{{scale: {scale}, functions"), 1)
+            .replacen("time: 5ms", "time: 1ms", 1)
+            .replacen("count: 600", &format!("count: {count}"), 1)
+            .replacen(
+                "timeline: {come: {at: 1s, who: people, do: register, over: 4s}}",
+                "timeline:\n  slow: {at: 1s, for: 5s, who: amf, do: change_limits, time: 1s}\n  \
+                 come: {at: 2s, who: people, do: register, over: 1s}",
+                1,
+            );
+        let mut simulation = simulation(&yaml);
+        let end = Time::from_nanos(10_000_000_000);
+        simulation.sim.run_until(end, &mut ());
+        let phones = simulation
+            .sim
+            .nodes()
+            .filter(|(_, node)| matches!(node, AnyNode::Phone(phone) if phone.is_registered()));
+        assert_eq!(phones.count(), count, "{scale}");
+    }
+}

@@ -563,6 +563,17 @@ fn what_goes_on_keeps_its_cause() {
     assert!(alone.count() > 1, "{busy:?}");
 }
 
+/// With a hundredth of the phones, a function is busy for the others too.
+#[test]
+fn a_scaled_function_is_busy_for_phones_that_are_not_there() {
+    let limits = "limits: {scale: 1%, functions: {amf: {at_once: 2, time: 30ms}}}\n\ngnbs:\n";
+    let run = run(&changed(PING, "gnbs:\n", limits));
+    let busy: Vec<_> = run.values("Limit.Use").into_iter().skip(1).collect();
+    // Each message takes one of the two places for 3 s, and more come before that is over.
+    assert!(busy.iter().any(|(_, percent)| *percent == 100), "{busy:?}");
+    assert!(busy.iter().all(|(_, percent)| *percent >= 50), "{busy:?}");
+}
+
 /// Also if nothing is sent any more that could notice it, or only much later.
 #[test]
 fn a_limit_has_no_rows_after_its_end() {
