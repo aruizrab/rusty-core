@@ -20,7 +20,7 @@ makes() { has "$HEAD_SHA" "$1" && ! has "$HEAD_SHA^" "$1"; }
 ours=false
 [[ $PR_AUTHOR != 'github-actions[bot]' || $PR_IS_FORK != false ]] || ours=true
 if [[ $ours == true && ${PR_BRANCH:-} == automation/release && ${PR_BASE:-main} == main ]]; then
-  [[ -z $("$scripts/release-under-way.sh") ]] || fail "A release is under way on a branch of its own, so main makes none."
+  { under_way=$("$scripts/release-under-way.sh") && [[ -z $under_way ]]; } || fail "A release is under way on a branch of its own, so main makes none."
   { on_base && "$scripts/check-prepared.sh" "$HEAD_SHA"; } ||
     fail "Only scripts/update-release.sh may write this pull request."
 elif [[ $ours == true && ${PR_BRANCH:-} == automation/release-* && ${PR_BASE:-main} == "release/${PR_BRANCH#automation/release-}" ]]; then

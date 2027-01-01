@@ -17,6 +17,12 @@ under_way=$(scripts/release-under-way.sh)
 if [[ -n $under_way ]]; then
   old=$(open "$branch")
   [[ -z $old ]] || gh pr close "$old" --comment "${under_way//$'\n'/, } is made on a branch of its own instead."
+  for version in $under_way; do
+    ! grep -qF "## [$version] - " CHANGELOG.md || {
+      echo "::error::main has $version already, but it is under way on a branch of its own. Revert what brought it here" >&2
+      exit 1
+    }
+  done
   if [[ $(git rev-parse HEAD) != "$(git rev-parse refs/remotes/origin/main)" ]]; then
     echo "main has moved on, so its next run does the rest"
     exit
@@ -53,7 +59,7 @@ fi
 # What came back to main needs its branches no more. The tag keeps the commits.
 landed=$(git for-each-ref --format='%(refname:lstrip=4)' refs/remotes/origin/release/ | { grep -xE '[0-9]+\.[0-9]+\.[0-9]+' || true; })
 for done in $landed; do
-  for old in "release/$done" "automation/release-$done" "automation/back-$done"; do
+  for old in "automation/release-$done" "automation/back-$done" "release/$done"; do # That last one is what this looks for.
     # GitHub may have deleted them after the merge.
     ! git rev-parse --verify --quiet "refs/remotes/origin/$old" >/dev/null || git push --quiet origin --delete "refs/heads/$old"
   done

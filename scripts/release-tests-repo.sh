@@ -29,6 +29,7 @@ expect() { # name, expected, actual
 cat >"$work/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" | sed -E 's/ --body-file [^ ]+//' >>"$CALLS"
+[[ ! -e $CALLS.offline || $* != *"$(cat "$CALLS.offline")"* ]] || exit 1
 case "$1 $2" in
   'api '*/pulls/*) jq -r "$4" "$CALLS.pull.${2##*/}" ;;
   'api '*/check-runs*) if grep -qsF "$(cut -d / -f 5 <<<"$2")" "$CALLS.failed"; then echo failure; else echo success; fi ;;

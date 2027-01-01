@@ -31,12 +31,12 @@ checkout() { # commit, name of the directory. Its scripts may run, so it must be
   git worktree add --quiet --detach "$trees/$2" "$1"
 }
 qualifies() { # commit of main
-  local checks others
+  local checks others unknown="GitHub does not say what ran on $1. Try again later" # No answer is no pass.
   checks=$(gh api "repos/aruizrab/rusty-core/commits/$1/check-runs?check_name=ci" \
-    --jq '[.check_runs[] | select(.app.slug == "github-actions") | .conclusion // .status] | unique | join(" ")')
+    --jq '[.check_runs[] | select(.app.slug == "github-actions") | .conclusion // .status] | unique | join(" ")') || fail "$unknown"
   # These two do not count for the check "ci", and do not run for every commit.
   others=$(gh api "repos/aruizrab/rusty-core/actions/runs?head_sha=$1&event=push&per_page=100" --jq '[.workflow_runs[] |
-    select(.path == ".github/workflows/security.yml" or .path == ".github/workflows/cluster.yml") | .conclusion // .status] | unique | join(" ")')
+    select(.path == ".github/workflows/security.yml" or .path == ".github/workflows/cluster.yml") | .conclusion // .status] | unique | join(" ")') || fail "$unknown"
   [[ $checks == success && ( -z $others || $others == success ) ]]
 }
 

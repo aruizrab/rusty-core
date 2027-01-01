@@ -75,6 +75,12 @@ echo "$failed" >"$CALLS.failed"
 echo "$insecure" >"$CALLS.insecure"
 expect "a commit whose CI failed is refused" "$failed did not pass ci, Security and Cluster" "$(did start-release.sh --commit "$failed")"
 expect "so is one that only failed Security" "$insecure did not pass ci, Security and Cluster" "$(did start-release.sh --commit "$insecure")"
+for question in check-runs actions/runs; do
+  echo "$question" >"$CALLS.offline"
+  expect "so is one about which GitHub does not answer ($question)" \
+    "GitHub does not say what ran on $cut. Try again later" "$(did start-release.sh --commit "$cut")"
+done
+rm "$CALLS.offline"
 beside=$(git commit-tree -p "$cut" -m 'fix: hide it' "$cut^{tree}")
 expect "and one that is not on main" "$beside is not on main" "$(did start-release.sh --commit "$beside")"
 expect "a version that is not under way cannot go on" "no release 0.3.0 is under way, but none" "$(did start-release.sh --version 0.3.0)"
@@ -102,8 +108,9 @@ expect "and pr-policy refuses it" fail "$(policy "$of_old_way" 'github-actions[b
 
 git push -q origin "$of_old_way:refs/heads/main"
 git merge -q --ff-only "$of_old_way"
-expect "if it is merged all the same, main makes nothing of it" "0.3.0 and no tag" \
-  "$(did update-release.sh)$(git fetch -q origin; under_way) and $(git ls-remote origin refs/tags/v0.3.0 | grep . || echo no tag)"
+expect "if it is merged all the same, main makes nothing of it" \
+  "main has 0.3.0 already, but it is under way on a branch of its own. Revert what brought it here; 0.3.0 and no tag" \
+  "$(did update-release.sh); $(git fetch -q origin; under_way) and $(git ls-remote origin refs/tags/v0.3.0 | grep . || echo no tag)"
 git reset -q --hard HEAD^
 git push -q --force origin main
 
@@ -232,6 +239,12 @@ expect "until CI passed on that, no other release can start" \
 expect "the try leaves no branch" "" "$(git ls-remote origin refs/heads/release/0.4.0)"
 rm "$CALLS.failed"
 expect "it is no longer under way once it has landed" "" "$(under_way)"
+# shellcheck disable=SC2016 # Git calls it with the name of a branch.
+printf '#!/bin/sh\n[ "$1" != refs/heads/automation/back-0.3.0 ]\n' >"$work/origin/hooks/update"
+chmod +x "$work/origin/hooks/update"
+did update-release.sh >/dev/null
+expect "its branch stays until all others are gone" "$release" "$(git ls-remote origin refs/heads/release/0.3.0 | cut -f 1)"
+rm "$work/origin/hooks/update"
 expect "main makes its own release pull request again" "pr create --head automation/release --base main" "$(did update-release.sh)"
 expect "its branches are gone" "" "$(git ls-remote origin 'refs/heads/*0.3.0')"
 expect "the tag is not" "$release" "$(git ls-remote origin refs/tags/v0.3.0 | cut -f 1)"
