@@ -708,23 +708,29 @@ fn a_slow_way_does_not_repeat_a_stream_for_ever() {
 #[test]
 fn a_host_stops_after_several_changes_that_it_never_heard_of() {
     let news = "news: {every: 1s, downlink: {packets: 1, octets: 1000}}";
+    // Only streams that a step gives go to other ports when they come back.
+    let given = format!("  base: {{at: 3s, who: g, do: change_traffic, traffic: {{{news}}}}}\n");
     let lost = "  lost: {at: 20s, for: 40s, who: {interface: n3}, do: drop}\n";
-    for (pause, times) in [("every: 6s, for: 3s", 1), ("every: 1s, for: 500ms", 28)] {
-        for new in [
-            "none",
-            "{other: {every: 100s, uplink: {packets: 1, octets: 100}}}",
-        ] {
-            let steps = format!(
-                "{lost}  a: {{at: 22s, {pause}, times: {times}, who: g, do: change_traffic, traffic: {new}}}
+    let streams = [
+        "none",
+        "{other: {every: 100s, uplink: {packets: 1, octets: 100}}}",
+    ];
+    for (own, base) in [(news, ""), (NOT_YET, given.as_str())] {
+        for (pause, times) in [("every: 6s, for: 3s", 1), ("every: 1s, for: 500ms", 28)] {
+            for new in streams {
+                let steps = format!(
+                    "{base}{lost}  a: {{at: 22s, {pause}, times: {times}, who: g, do: change_traffic, traffic: {new}}}
   b: {{at: 55s, who: g, do: change_traffic, traffic: {new}}}
 "
-            );
-            let (log, _) = run_one(news, "", &steps);
-            let late = log.pushed.iter().filter(|at| **at > 62_000).count();
-            assert_eq!(late, 0, "{times} {new}");
-            assert_eq!(log.ends.len(), 1, "{times} {new}");
-            // The one that made the phone say it again, and what came until the host knew.
-            assert!(log.unexpected <= 1, "{times} {new}: {}", log.unexpected);
+                );
+                let (log, _) = run_one(own, "", &steps);
+                let late = log.pushed.iter().filter(|at| **at > 62_000).count();
+                let case = format!("{times} {new} {base}");
+                assert_eq!(late, 0, "{case}");
+                assert_eq!(log.ends.len(), 1, "{case}");
+                // The one that made the phone say it again, and what came until the host knew.
+                assert!(log.unexpected <= 1, "{case}: {}", log.unexpected);
+            }
         }
     }
 }
@@ -743,14 +749,16 @@ fn a_host_stops_after_more_changes_than_a_phone_remembers() {
             (chat, "none"),
             (chat, chat),
         ] {
-            // The first round ends before the outage, so the host goes by the second order.
+            // A step gives the streams, so they go to other ports each time. The first round ends before the outage,
+            // so the host goes by the second order.
             let steps = format!(
-                "  a: {{at: 5s, every: 1s, for: 500ms, times: {times}, who: g, do: change_traffic, traffic: {during}}}
+                "  base: {{at: 3s, who: g, do: change_traffic, traffic: {{{traffic}}}}}
+  a: {{at: 5s, every: 1s, for: 500ms, times: {times}, who: g, do: change_traffic, traffic: {during}}}
   lost: {{at: 5800ms, for: 80s, who: {{interface: n3}}, do: drop}}
   b: {{at: 80s, who: g, do: change_traffic, traffic: {after}}}
 "
             );
-            let (log, _) = run_one(traffic, "", &steps);
+            let (log, _) = run_one(NOT_YET, "", &steps);
             let late = |from: u128| log.pushed.iter().filter(|at| **at > from).count();
             let case = format!("{times} {during} {after}");
             // After the first round and after the outage, one for each stream.
@@ -790,9 +798,12 @@ fn a_stream_comes_back_after_several_changes_that_were_lost() {
     let steps = "  lost: {at: 20s, for: 40s, who: {interface: n3}, do: drop}
   a: {at: 22s, every: 6s, for: 3s, times: 5, who: g, do: change_traffic, traffic: none}
 ";
-    let (log, _) = run_one(news, "", steps);
-    let late = |from: u128| log.got.iter().filter(|at| **at > from).count();
-    assert!((228..=230).contains(&late(70_000)), "{}", late(70_000));
+    let given = format!("  base: {{at: 3s, who: g, do: change_traffic, traffic: {{{news}}}}}\n");
+    for (own, base) in [(news, ""), (NOT_YET, given.as_str())] {
+        let (log, _) = run_one(own, "", &format!("{base}{steps}"));
+        let late = log.got.iter().filter(|at| **at > 70_000).count();
+        assert!((228..=230).contains(&late), "{base}: {late}");
+    }
 }
 
 /// The core knows the streams of a flow by the ports of the phone. So nothing of the call is lost before a change
@@ -828,7 +839,9 @@ capture: {interfaces: []}
 stop: {at: 60s}
 timeline:
   join: {at: 1s, who: g, do: register}
-  film: {at: 10s, every: 6s, for: 3s, times: 5, who: g, do: change_traffic, traffic: {film: {every: 10ms, downlink: {packets: 10, octets: 1000}}}}
+  film: {at: 30s, every: 6s, for: 3s, times: 3, who: g, do: change_traffic, traffic: {film: {every: 10ms, downlink: {packets: 10, octets: 1000}}}}
+  long: {at: 10s, for: 14s, who: g, do: change_traffic, traffic: {film: {every: 10ms, downlink: {packets: 10, octets: 1000}}}}
+  again: {at: 15s, for: 5s, who: g, do: change_traffic, traffic: {film: {every: 10ms, downlink: {packets: 10, octets: 1000}}}}
 "#;
     let scenario = Scenario::parse(yaml).unwrap_or_else(|error| panic!("{error:?}"));
     let mut simulation = Simulation::new(&scenario).unwrap();
@@ -839,11 +852,12 @@ timeline:
         let of = got.0.get(&(stream.to_owned(), second));
         of.copied().unwrap_or_default()
     };
-    for second in [5, 8, 14, 20, 26, 32, 38, 45, 55] {
+    for second in [5, 8, 27, 34, 40, 46, 55] {
         assert_eq!(in_second("call", second), 120, "{second}");
     }
-    // Everything together has 5 Mbit/s, which are about 610 packets.
-    for second in [11, 17, 23, 29, 35] {
+    // Everything together has 5 Mbit/s, which are about 610 packets. In the flow of the call, it would be 2 Mbit/s. At
+    // 15 s, one change comes while another one lasts, so the port of the call is not among those of just before.
+    for second in [12, 17, 22, 31, 37, 43] {
         assert_eq!(in_second("call", second), 0, "{second}");
         let film = in_second("film", second);
         assert!((590..640).contains(&film), "{second}: {film}");

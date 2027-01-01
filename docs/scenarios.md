@@ -1732,8 +1732,8 @@ nobody knows whether it is new or a copy, so it counts as neither. The phone rep
 says how many packets that were.
 
 In a capture, each stream has its own port: the phone uses 50000 for the first one in the order of the names, 50001 for the
-second, and so on. After a step has [changed the traffic](#other-traffic-during-a-run), streams have other ports, up to 50255,
-because packets for those of before may still come. The host has port 50000, and 49999 for the packets that order a stream. The [events](datasets.md#events)
+second, and so on. It keeps these for its own streams during the whole run. Streams that a step
+[gives it](#other-traffic-during-a-run) have other ports, up to 50255, because packets for those of before may still come. The host has port 50000, and 49999 for the packets that order a stream. The [events](datasets.md#events)
 of the phones have the name of the stream.
 
 ## Limits of the network
