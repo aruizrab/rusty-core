@@ -3,6 +3,7 @@
 
 import { failure, reply, stopped } from "./answers.js";
 import init, { Core, Failure } from "./rusty_core_browser.js";
+import { start } from "./unpack.js";
 
 /** The core, once it has started. */
 let core;
@@ -42,7 +43,7 @@ const actions = {
   },
 };
 
-const started = init().then((wasm) => {
+const started = start(init, "rusty_core_browser_bg.wasm").then((wasm) => {
   memory = wasm.memory;
   core = new Core();
 });
