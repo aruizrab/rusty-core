@@ -311,18 +311,24 @@ impl Limited {
         *self == Self::default()
     }
 
-    /// Whether it can make a difference.
+    /// Whether it can change how a run ends. [Short](LONGEST_SHORT) delays do not.
     #[must_use]
     pub(crate) fn limits_something(&self) -> bool {
         self.cell.limits_something() || self.links.values().any(LinkLimits::limits_something)
     }
+
+    pub(crate) fn delays(&self) -> impl Iterator<Item = Random> {
+        let links = self.links.values().map(|link| link.delay);
+        links.chain([self.cell.delay]).flatten()
+    }
 }
 
 impl LimitChange {
-    /// Whether it can make a difference where nothing had a limit. A share only is of a limit that there is.
+    /// Whether it can change how a run ends where nothing had a limit. A share only is of a limit that there is, but
+    /// a larger share of a short delay can be a long one.
     #[must_use]
     pub fn sets_limit(&self) -> bool {
-        match self {
+        let limits_something = match self {
             Self::Cell { change, .. } => CellLimits::default().changed(change).limits_something(),
             Self::Links { change, .. } => LinkLimits::default().changed(change).limits_something(),
             Self::Function { change, .. } => {
@@ -334,6 +340,24 @@ impl LimitChange {
                     || is_new(change.user_plane.packets)
                     || is_new(change.user_plane.rate)
             }
+        };
+        let is_longer = matches!(self.delay(), Some(NewLimit::Share(percent)) if percent > 100);
+        limits_something || is_longer
+    }
+
+    const fn delay(&self) -> Option<NewLimit<Random>> {
+        match self {
+            Self::Cell { change, .. } => change.delay,
+            Self::Links { change, .. } => change.delay,
+            Self::Function { .. } => None,
+        }
+    }
+
+    /// The delay that it sets.
+    pub(crate) const fn new_delay(&self) -> Option<Random> {
+        match self.delay() {
+            Some(NewLimit::Is(delay)) => Some(delay),
+            _ => None,
         }
     }
 }
@@ -350,7 +374,7 @@ impl CellLimits {
     /// Whether it can make a difference. Nothing waits in a queue without a rate.
     fn limits_something(&self) -> bool {
         let has_rate = self.downlink.is_some() || self.uplink.is_some();
-        has_rate || self.phones.is_some() || takes_time(self.delay)
+        has_rate || self.phones.is_some() || is_long(self.delay)
     }
 
     /// What holds instead while a step changes this.
@@ -369,7 +393,7 @@ impl CellLimits {
 impl LinkLimits {
     /// See [`CellLimits::limits_something`].
     fn limits_something(&self) -> bool {
-        self.rate.is_some() || takes_time(self.delay)
+        self.rate.is_some() || is_long(self.delay)
     }
 
     /// What holds instead while a step changes this.
@@ -406,8 +430,29 @@ impl UserPlaneChange {
     }
 }
 
-fn takes_time(delay: Option<Random>) -> bool {
-    delay.is_some_and(|delay| delay != Random::Fixed(0))
+/// Delays that are practically never longer than this do not change how a run ends. It is far below every timer that
+/// changes something: the shortest are 1 s, of the AMF and the AUSF, for up to six messages in a row. A satellite in
+/// a geostationary orbit needs more.
+const LONGEST_SHORT: Duration = Duration::from_millis(100);
+
+fn is_long(delay: Option<Random>) -> bool {
+    delay.is_some_and(|delay| longest(delay) > LONGEST_SHORT)
+}
+
+/// What only one of three million is longer than.
+fn longest(delay: Random) -> Duration {
+    Duration::from_nanos(delay.of_normal(5.0))
+}
+
+/// How long it can take until everything is done that follows from an order, such as to register, with these delays on
+/// every interface. [Longer](LONGEST_SHORT) ones do not count. That is a generous estimate for 64 messages in a row, of which 16 are very late.
+pub(crate) fn settles_within(delays: impl Iterator<Item = Random>) -> Duration {
+    let of_one = |delay: Random| {
+        let usual = Duration::from_nanos(delay.average()).saturating_mul(64);
+        usual.saturating_add(longest(delay).saturating_mul(16))
+    };
+    let short = delays.filter(|delay| !is_long(Some(*delay)));
+    short.map(of_one).max().unwrap_or_default()
 }
 
 fn change<T: Quantity>(usual: Option<T>, by: Option<NewLimit<T>>) -> Option<T> {

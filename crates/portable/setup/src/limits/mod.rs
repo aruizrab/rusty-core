@@ -390,7 +390,8 @@ impl Limits {
     }
 
     /// A step begins or is undone. If it changes limits, what waits already goes on with the new ones, and nothing of it
-    /// is lost. The answer is what to tell a gNB that takes more or fewer phones or guarantees from now on.
+    /// is lost. The answer is what to tell a gNB if it takes more or fewer phones or guarantees from now on. It is never
+    /// empty.
     pub(crate) fn step(
         &mut self,
         now: Time,
@@ -412,8 +413,9 @@ impl Limits {
                     .then_some(gnb::Command::TakePhones(limits.phones));
                 let carries = (limits.capacity() != before.capacity())
                     .then(|| gnb::Command::Carry(limits.capacity()));
-                let commands = phones.into_iter().chain(carries);
-                Some((gnb, commands.map(Message::from).collect()))
+                let commands = phones.into_iter().chain(carries).map(Message::from);
+                let commands: Vec<_> = commands.collect();
+                (!commands.is_empty()).then_some((gnb, commands))
             }
             About::Links(links) => {
                 self.changes.turn(step, holds);
@@ -428,10 +430,20 @@ impl Limits {
         }
     }
 
-    /// What to tell a gNB about how many phones it takes now, if steps can change that.
-    pub(crate) fn phones_of(&self, gnb: NodeId) -> Option<Message> {
-        let limits = self.cells.get(&gnb).filter(|_| self.changes.has_cells())?;
-        Some(gnb::Command::TakePhones(limits.limits.phones).into())
+    /// What to tell a gNB that starts again about its cell, if steps can change that: how many phones it takes now,
+    /// and how much it guarantees if that is not as usual.
+    pub(crate) fn told_at_start(
+        &self,
+        gnb: NodeId,
+    ) -> impl DoubleEndedIterator<Item = Message> + use<> {
+        let cell = self.cells.get(&gnb).filter(|_| self.changes.has_cells());
+        let limits = cell.map(|cell| cell.limits);
+        let usual = self.usual_cells.get(&gnb).copied().unwrap_or_default();
+        let phones = limits.map(|limits| gnb::Command::TakePhones(limits.phones));
+        let capacity = limits.map(|limits| limits.capacity());
+        let changed = capacity.filter(|capacity| *capacity != usual.capacity());
+        let commands = phones.into_iter().chain(changed.map(gnb::Command::Carry));
+        commands.map(Message::from)
     }
 
     /// The seed of the delays that vary.

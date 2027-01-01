@@ -209,7 +209,11 @@ that wait for it.
 What a phone could not do is only a `note` if something that had happened by then can be why:
 
 - A fault had struck, anywhere in the network.
-- The network had [limits](scenarios.md#limits-of-the-network), from the start or because of a step that had begun.
+- The network had [limits](scenarios.md#limits-of-the-network), from the start or because of a step that had begun. Only [short
+  delays](scenarios.md#runs-with-short-delays) do not count.
+- With a short delay, two orders to the phone had met on the way, the core had removed it or ended its data session while it
+  signaled, it had opened or closed a data session while it went to another gNB, or it had come
+  before the network was ready, since it was last told to register.
 - The phone had [misbehaved](scenarios.md#misbehaving-phones) since it was last told to register, or at that moment. That it had nothing
   to replay still counts.
 - Its slice had [gone away](scenarios.md#slices-that-go-away), in any tracking area.
@@ -221,7 +225,7 @@ traffic than others. If the core [does not know](scenarios.md#upfs-and-servers) 
 A burst of [traffic](scenarios.md#traffic) that a phone could not send is always a `note`. Nobody tells a phone to
 send one.
 
-With limits, or steps that interfere with messages or nodes, as [faults](scenarios.md#faults) do, nobody can say how the run
+With limits other than [short delays](scenarios.md#runs-with-short-delays), or steps that interfere with messages or nodes, as [faults](scenarios.md#faults) do, nobody can say how the run
 should end, so what differs at the end is a `note` too. A step that never ran and a fault that struck nothing
 make the dataset invalid also then, unless they are `optional`. Phones whose `subscription` is not `valid` are expected to be unable, so nothing is said
 about them.

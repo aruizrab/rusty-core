@@ -72,6 +72,7 @@ fn a_copy_has_everything() {
             time: Time::from_nanos(time),
             node,
             kind,
+            is_excused: time % 3 == 0,
         };
         assert_eq!(event.to_owned_with(Clone::clone).get(), event);
     }
