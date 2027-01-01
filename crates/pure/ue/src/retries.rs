@@ -148,6 +148,10 @@ impl Phone {
         if !self.may_ask_again() {
             return;
         }
+        // It asks for all of them when its attack is over.
+        if self.misbehaves_in().is_some() && !self.is_registered() {
+            return;
+        }
         let (waits, now) = (&self.waits, ctx.now());
         self.retries.0.retain_mut(|retry| {
             if retry.due.is_some() {

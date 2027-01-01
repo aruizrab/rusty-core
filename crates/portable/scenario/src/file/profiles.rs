@@ -39,9 +39,9 @@ use crate::{
 /// is a registration, or the opening of this data session by a step.
 type Beginnings<'a> = BTreeMap<(Name, Option<&'a ProfileName>, Option<PduSessionId>), Duration>;
 
-/// How many percent of the phones with these keys begin a stream in so many nanoseconds. Many groups
-/// can have the same profile, and working it out takes a while.
-type Shares = BTreeMap<(*const ProfileFile, Name, u64), u8>;
+/// How many percent of the phones with these keys begin a stream in so many nanoseconds, or send anything at all if
+/// they have habits. Many groups can have the same profile, and working it out takes a while.
+type Shares = BTreeMap<(*const ProfileFile, Option<Name>, u64), u8>;
 
 /// The section `profiles`.
 pub(super) type Profiles = BTreeMap<ProfileName, Spanned<ProfileFile>>;
@@ -853,18 +853,21 @@ impl File {
                 .filter_map(|profile| beginnings.get(&(group.clone(), profile, session)).copied());
             found.min()
         };
-        for (name, stream) in portion.keys.streams().into_iter().flatten() {
+        let begins = |session: PduSessionId| {
             let wait = portion.keys.open_session_after.as_ref();
-            let wait = wait.filter(|_| stream.session == DEFAULT_SESSION);
+            let wait = wait.filter(|_| session == DEFAULT_SESSION);
             let by_itself =
                 wait.and_then(|wait| Some(earliest(None)?.saturating_add(wait.value.0)));
-            let by_step = earliest(Some(stream.session));
-            let Some(begins) = by_itself.into_iter().chain(by_step).min() else {
+            by_itself.into_iter().chain(earliest(Some(session))).min()
+        };
+        self.say_rare_habits(portion, begins, shares, hints);
+        for (name, stream) in portion.keys.streams().into_iter().flatten() {
+            let Some(begins) = begins(stream.session) else {
                 continue;
             };
             let left = self.traffic_end().saturating_sub(begins).as_nanos();
             let left = u64::try_from(left).unwrap_or(u64::MAX);
-            let key = (ptr::from_ref(portion.keys), name.clone(), left);
+            let key = (ptr::from_ref(portion.keys), Some(name.clone()), left);
             let percent = *(shares.entry(key)).or_insert_with(|| stream.begins_within(left));
             if percent < 10 {
                 let message = format!(
@@ -881,6 +884,42 @@ impl File {
                 );
                 hints.add(portion.at, message);
             }
+        }
+    }
+
+    /// Says it if hardly any of these phones send or get anything by habit before the run ends, which depends on the
+    /// time of day too.
+    fn say_rare_habits(
+        &self,
+        portion: &PortionFile<'_>,
+        begins: impl Fn(PduSessionId) -> Option<Duration>,
+        shares: &mut Shares,
+        hints: &mut Problems,
+    ) {
+        let Some(begins) = portion.keys.sessions_of_habits().filter_map(begins).min() else {
+            return;
+        };
+        let left = self.traffic_end().saturating_sub(begins);
+        let starts_at = self.starts_at.as_ref().map(|time| time.value.0);
+        let from = starts_at.unwrap_or_default().saturating_add(begins);
+        let key = u64::try_from(left.as_nanos()).unwrap_or(u64::MAX);
+        let key = (ptr::from_ref(portion.keys), None, key);
+        let percent = *(shares.entry(key)).or_insert_with(|| portion.keys.sends_within(from, left));
+        if percent < 10 {
+            let about = match percent {
+                0 => "1% or less".to_owned(),
+                _ => format!("{percent}%"),
+            };
+            let other_time = if portion.keys.follows_day() {
+                ", or another time of day in `starts_at`,"
+            } else {
+                ""
+            };
+            let message = format!(
+                "the run is too short for the habits of these phones: only about {about} of them send or get \
+                 anything before the end. A longer run{other_time} helps"
+            );
+            hints.add(portion.at, message);
         }
     }
 
@@ -990,7 +1029,9 @@ pub(super) fn without_time_of_day() -> String {
 /// `whose` says whether this is about a group or a phone, if that has profiles.
 pub(super) fn without_traffic(key: &str, whose: Option<&str>) -> String {
     if let Some(whose) = whose {
-        format!("`{key}` needs a profile with the key `traffic` in this {whose}")
+        format!(
+            "`{key}` needs a profile in this {whose} that has `traffic`, also in one of its `behaviors`"
+        )
     } else {
         format!("`{key}` needs the key `traffic`")
     }

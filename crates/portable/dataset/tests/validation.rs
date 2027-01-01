@@ -226,6 +226,28 @@ stop: {at: 6min}
     assert!(notes.iter().any(is_about_it), "{report}");
 }
 
+/// The attack goes on after a step that makes the phone register, so that step makes nothing certain.
+#[test]
+fn a_phone_that_attacks_by_habit_may_be_told_to_register() {
+    let (start, _) = PING.split_once("phones:").unwrap();
+    let bot = "phones: {}
+groups:
+  bots:
+    count: 1
+    first_supi: imsi-999700000001001
+    gnbs: [gnb-1]
+    open_session_after: 1s
+    behaviors: {attack: {misbehave: {do: flood, every: 1s}}}
+timeline:
+  start: {at: 1s, who: bots, do: register}
+  again: {at: 100s, who: bots, do: register}
+capture: {interfaces: []}
+stop: {at: 2min}
+";
+    let (_, report) = record(&format!("{start}{bot}"), None);
+    assert_eq!(report["valid"], true, "{report}");
+}
+
 #[test]
 fn what_failed_before_a_fault_struck_makes_a_run_invalid() {
     let yaml = with_steps(

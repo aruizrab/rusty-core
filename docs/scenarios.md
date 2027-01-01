@@ -1894,7 +1894,8 @@ from one message to the next. How long the attack goes on is up to the turn.
 
 - **An attack begins only while the phone is registered.** It needs no data session. A phone that is told to `deregister`,
   `switch_off` or `vanish` stops it. If it registers again in the same turn, the attack goes on.
-- **At its end, the phone registers and opens its data sessions again**, and does what the next turn says.
+- **At its end, the phone registers and opens its data sessions again**, and does what the next turn says. If that is another
+  attack, it goes on with that one at once, and registers after the last one.
 - **Steps win here too.** `change_traffic` ends an attack until the step is over. After a step that makes the phone misbehave,
   its habits attack only when it has registered again.
 - **For an attack at a certain moment**, use a [step](#misbehaving-phones). `change_traffic` cannot choose a behavior that has

@@ -352,7 +352,8 @@ impl Seen {
             undone == Undone::Burst
                 || excuses.struck
                 || excuses.has_met
-                || (excuses.misbehaved && undone != Undone::Replay)
+                || ((excuses.misbehaved || expected.misbehaves_by_itself(node))
+                    && undone != Undone::Replay)
                 || slice.is_some_and(|slice| gone.contains(&slice))
         };
         for (&(node, undone, excuses), &(first, times)) in &self.undone {

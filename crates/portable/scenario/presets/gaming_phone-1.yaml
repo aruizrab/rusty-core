@@ -28,7 +28,7 @@ sources:
   open_session_after: {kind: assumption}
   mobility: {kind: assumption, note: "a walk now and then, whatever the phone does"}
   behaviors.idle: {kind: assumption, note: "what goes on in the background, half of it begun by a server"}
-  behaviors.idle.traffic.apps.every: {kind: measured, from: "https://arxiv.org/abs/2212.13248 §3.2", note: "chosen so that a phone comes about as often by day as phones did there, 26 times an hour"}
+  behaviors.idle.traffic.apps.every: {kind: measured, from: "https://arxiv.org/abs/2212.13248 §3.2", note: "as everyday_phone, which comes about as often by day as phones did there, 26 times an hour. This one only comes about 20 times, because it does less besides"}
   behaviors.idle.traffic.push.every: {kind: measured, from: "https://arxiv.org/abs/2212.13248 §3.2", note: "as for apps"}
   behaviors.sleep: {kind: assumption, note: "as idle"}
   behaviors.sleep.traffic.apps.every: {kind: measured, from: "https://arxiv.org/abs/2212.13248 §3.2", note: "chosen so that a phone comes about as often by night as phones did there, 12 times an hour"}
