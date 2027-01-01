@@ -85,9 +85,11 @@ impl Phone {
             self.unsent.push(unsent);
         } else if self.reach == Reach::None {
             // Nobody knows for how long, so the newest ones count.
-            let oldest = self.unsent.remove(0);
+            if let Some(oldest) = self.unsent.iter().position(|other| like_it(&other)) {
+                let oldest = self.unsent.remove(oldest);
+                self.not_sent(&oldest, SendFailure::NoCell, ctx);
+            }
             self.unsent.push(unsent);
-            self.not_sent(&oldest, SendFailure::NoCell, ctx);
         } else {
             self.send_or_fail(unsent, ctx);
         }
@@ -124,7 +126,7 @@ impl Phone {
     /// Without a gNB, what waits gets too old at some time.
     fn limit_patience(&mut self, ctx: &mut Ctx<'_>) {
         let has_cell = self.reach != Reach::None;
-        let oldest = self.unsent.iter().map(|unsent| unsent.since).min();
+        let oldest = self.unsent.first().map(|unsent| unsent.since);
         match (oldest.filter(|_| !has_cell), self.patience) {
             (Some(oldest), None) => {
                 let left = PATIENCE.saturating_sub(ctx.now().since(oldest));

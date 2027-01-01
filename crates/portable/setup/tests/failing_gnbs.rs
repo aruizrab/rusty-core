@@ -285,6 +285,33 @@ timeline:
     assert!(totals.contains("1 pings answered"), "{totals}");
 }
 
+/// However much else waits, the host still hears that it need not send any more, as soon as there is a gNB.
+#[test]
+fn bursts_do_not_push_out_the_end_of_a_stream() {
+    let yaml = r#"
+format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1"]}
+gnbs:
+  gnb-1: {id: 000001/24, tracking_area: "000001"}
+phones: {}
+groups:
+  one: {count: 1, first_supi: imsi-999700000000001, gnbs: [gnb-1], open_session_after: 500ms, traffic: {video: {every: 500ms, downlink: {packets: 2, octets: 500}}}}
+capture: {interfaces: []}
+stop: {at: 24s}
+timeline:
+  join: {at: 1s, who: one, do: register}
+  gone: {at: 10s, for: 10s, who: gnb-1, do: fail}
+  other: {at: 19900ms, who: one, do: change_traffic, traffic: {fast: {every: 2ms, uplink: {packets: 1, octets: 100}}}}
+"#;
+    let mut simulation = ready(yaml);
+    let end = Time::ZERO.after(Duration::from_secs(24));
+    simulation.sim.run_until(end, &mut ());
+    // Two came every half second from 2 s to 9.5 s, and the two of 20 s get lost.
+    let totals = simulation.outcome().0.to_string();
+    assert!(totals.contains(" and 32 received"), "{totals}");
+}
+
 const FAIL: &str = "gone: {at: 10s, for: 30s, who: gnb-1, do: fail}";
 
 #[test]
