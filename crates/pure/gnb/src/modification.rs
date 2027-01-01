@@ -148,7 +148,13 @@ impl Gnb {
         let Some(connection) = self.identify(amf_ue_id, ran_ue_id, ctx) else {
             return;
         };
-        self.sessions_change(connection, ctx);
+        // §8.4.1.2, option 2: a handover through the core goes on. The SMF hears of it and changes the
+        // sessions afterwards. If each gave up its own for the other, both could start over for ever.
+        let waits = self.handovers.is_preparing_on_n2(ran_ue_id);
+        // For the same reason, a gNB that refused the phone is not asked sooner because of a change.
+        if self.handovers.on_xn(ran_ue_id).is_some() {
+            self.sessions_change(connection, ctx);
+        }
         let mut times = BTreeMap::<PduSessionId, u32>::new();
         for wanted in &request.sessions {
             *times.entry(wanted.session).or_default() += 1;
@@ -163,6 +169,7 @@ impl Gnb {
                 Some(_) if !is_single => {
                     Err(failure(CauseRadioNetwork::MultiplePduSessionIdInstances))
                 }
+                Some(_) if waits => Err(failure(self.handovers.why_away(ran_ue_id))),
                 Some(phone) => self.modify_session(phone, ran_ue_id, wanted, ctx),
             };
             let (list, transfer) = match outcome {
