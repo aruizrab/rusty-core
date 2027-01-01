@@ -128,8 +128,11 @@ pub trait Hook<N: Node>: Clone + Serialize + DeserializeOwned {
     }
 
     /// Something happened. This includes what the hook did, but not what it says in
-    /// [`Hook::report`].
-    fn observe(&mut self, _event: &RunEvent<'_, N::Message, N::Timer, N::Event>) {}
+    /// [`Hook::report`]. The answer is whether it knows why this happened although it looks like a mistake, which
+    /// everybody who watches learns from [`RunEvent::is_excused`].
+    fn observe(&mut self, _event: &RunEvent<'_, N::Message, N::Timer, N::Event>) -> bool {
+        false
+    }
 
     /// The next moment for [`Hook::report`].
     fn next_report(&self) -> Option<Time> {
