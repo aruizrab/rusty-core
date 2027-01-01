@@ -2,7 +2,11 @@
 
 use std::{num::NonZeroU32, time::Duration};
 
-use rusty_core_codec::traffic::Amount;
+use rusty_core_codec::{
+    ngap,
+    pfcp::{self, delivery::Datagram},
+    traffic::Amount,
+};
 use rusty_core_limits::{Busy, Server};
 use rusty_core_node::{HideKeys, NodeId, Time};
 use rusty_core_sim::{Carried, Report, Reports};
@@ -106,12 +110,17 @@ impl Functions {
                 return Some(carried);
             }
             let messages = function.messages.get_or_insert_with(|| Messages {
-                server: Server::new(limits.at_once, self.busy),
+                server: Server::new(limits.at_once),
                 fullness: Fullness::default(),
                 full_after,
                 freed: None,
             });
-            messages.push(now, (takes, limits.queue), carried, reports);
+            let busy = if self.busy == Busy::ONCE || is_of_phone(&carried.message) {
+                self.busy
+            } else {
+                Busy::ONCE
+            };
+            messages.push(now, ((takes, busy), limits.queue), carried, reports);
         }
         self.wake_later(node);
         None
@@ -285,7 +294,7 @@ impl Messages {
     fn push(
         &mut self,
         now: Time,
-        (takes, queue): (Duration, Option<u32>),
+        (takes, queue): ((Duration, Busy), Option<u32>),
         carried: Carried<Message>,
         reports: &mut Reports<'_, Event>,
     ) {
@@ -389,6 +398,20 @@ impl Messages {
         if self.server.waiting() == 0 {
             self.fullness.empty(at, reports);
         }
+    }
+}
+
+/// Whether a message is there because of one or more phones. What is about a gNB, or about the association with a
+/// UPF, comes as often however many phones there are. One that cannot be read counts as one of a phone.
+fn is_of_phone(message: &Message) -> bool {
+    match message {
+        Message::N2(octets) => {
+            ngap::Message::decode(octets).map_or(true, |it| it.message.is_ue_associated())
+        }
+        Message::N4(Datagram(octets)) => {
+            pfcp::Message::decode(octets).map_or(true, |it| it.message.header.session.is_some())
+        }
+        _ => true,
     }
 }
 

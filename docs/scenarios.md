@@ -1855,7 +1855,8 @@ of its own. A packet takes as long as the slower of `packets` and `rate` says:
   `limits` of gNBs and UPFs and in steps: rates, `packets`, `phones`, and the queues of links and functions. What one phone has
   for itself stays, such as delays and the queue of a cell. Whole numbers, such as `phones`, are rounded down, but never to
   less than 1, and the queue of a link or for user packets never gets smaller than 2kB, also in a step with a share. A function handles as many messages at once and answers one as fast, but can then do 5% as much. So a phone
-  that needs several of them in a row, such as for a registration, waits longer. With few phones, chance matters more, and one
+  that needs several of them in a row, such as for a registration, waits longer. Messages about a gNB or a UPF itself
+  and not about a phone, such as when a gNB starts, take only their own time. So keep all gNBs in the scenario. With few phones, chance matters more, and one
   phone alone can fill what is left.
 - **Phones and functions do not react yet.** Traffic goes on as before, also if much of it gets lost, and a function that
   has too much to do turns nobody away ([#730](https://github.com/aruizrab/rusty-core/issues/730)).

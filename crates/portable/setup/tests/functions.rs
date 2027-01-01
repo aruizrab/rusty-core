@@ -343,3 +343,37 @@ fn a_step_that_ends_counts_for_phones_that_are_not_there() {
         assert_eq!(phones.count(), count, "{scale}");
     }
 }
+
+/// A small run has all gNBs of a place. So an AMF does not need longer for these.
+#[test]
+fn gnbs_take_no_longer_if_few_phones_are_there() {
+    let gnbs: String = (1..=40)
+        .map(|id| format!("  g{id}: {{id: {id:06x}/24, tracking_area: \"000001\"}}\n"))
+        .collect();
+    for (scale, count) in [("100%", 100), ("1%", 1)] {
+        let yaml = CROWD
+            .replacen("{functions", &format!("{{scale: {scale}, functions"), 1)
+            .replacen("count: 600", &format!("count: {count}"), 1)
+            .replacen(
+                "gnbs: {town: {id: 000001/24, tracking_area: \"000001\"}}\n",
+                &format!("gnbs:\n{gnbs}"),
+                1,
+            )
+            .replacen("gnbs: [town]", "gnbs: [g1]", 1);
+        let mut simulation = simulation(&yaml);
+        let mut seen = Seen::default();
+        let second = Time::from_nanos(1_000_000_000);
+        simulation.sim.run_until(second, &mut seen);
+        let amf = simulation.sim.nodes();
+        let (amf, _) = { amf }
+            .find(|(_, node)| matches!(node, AnyNode::Amf(_)))
+            .unwrap();
+        let handled = &seen.handled[&amf];
+        assert_eq!(handled.len(), 40, "{scale}");
+        assert!(
+            handled
+                .iter()
+                .all(|&time| time < Time::from_nanos(210_000_000))
+        );
+    }
+}
