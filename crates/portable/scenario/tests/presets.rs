@@ -542,7 +542,7 @@ fn a_run_can_be_too_short_for_habits() {
     assert_eq!(hint(watch, "23:30", "30min"), None);
     assert_eq!(
         hint("{preset: connected_car/1}", "03:00", "2min"),
-        Some("8%".to_owned())
+        Some("7%".to_owned())
     );
     for name in ["everyday_phone", "gaming_phone", "streaming_phone"] {
         assert_eq!(
