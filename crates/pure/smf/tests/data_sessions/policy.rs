@@ -855,6 +855,31 @@ fn a_change_waits_for_the_end_of_a_handover() {
     assert_eq!((core.reported(), limit(&core)), (vec![changed(20, 9)], 20));
 }
 
+/// The AMF can refuse a handover at once, and then the SMF never hears of it (TS 23.502 §4.9.1.3.1).
+#[test]
+fn a_change_does_not_wait_for_a_handover_for_ever() {
+    let moving = CauseRadioNetwork::NgIntraSystemHandoverTriggered;
+    let (mut core, context) = Core::opened_by_policy();
+    core.want(context, rule(20, 9));
+    for _ in 0..4 {
+        assert_eq!(core.gnb_answers(context, gnb_did_not(moving)), []);
+        core.network.run(PHONE_TIMEOUT);
+        core.assert_offers(rule(20, 9));
+    }
+    assert_eq!(core.gnb_answers(context, gnb_did_not(moving)), []);
+    core.network.run(SECONDS * 300);
+    assert_eq!(core.sent(), []);
+    assert_eq!(core.reported(), [not_changed(ChangeFailure::Silence)]);
+
+    let (mut core, context) = Core::opened_by_policy();
+    core.want(context, rule(20, 9));
+    core.gnb_answers(context, gnb_did_not(moving));
+    core.network.run(PHONE_TIMEOUT);
+    core.assert_offers(rule(20, 9));
+    assert_eq!(core.both_change(context), []);
+    assert_eq!(core.reported(), [changed(20, 9)]);
+}
+
 /// The policy changes while the new gNB is asked, which then does not take the session, or says
 /// something about it that the SMF cannot use.
 #[test]
