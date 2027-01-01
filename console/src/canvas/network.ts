@@ -213,7 +213,7 @@ const HOME = new Map<string, Place>([
   ["amf", [480, MIDDLE]],
   ["smf", [670, MIDDLE]],
   ["nssf", [860, MIDDLE]],
-  ["nsacf", [1050, 140]],
+  ["nsacf", [575, -30]],
   ["eir", [860, 365]],
   ["upf", [480, 365]],
   ["internet", [670, 365]],

@@ -117,6 +117,33 @@ fn phones_that_got_in_later_open_their_sessions_again() {
     assert_eq!((lost.len(), &back), (4, &lost));
 }
 
+/// While the slice was away, nobody waited for room in it. Once it is back, one phone gets the only place, and the other
+/// one waits for that.
+#[test]
+fn a_phone_waits_for_a_slice_that_was_full_when_it_came_back() {
+    for (kind, seed) in [("", 1), ("", 2), (", rest_after: 2s", 1)] {
+        let (log, wrong) = run(&format!(
+            r#"format: 2
+seed: {seed}
+network: {{plmn: 999-70, slices: ["1", "2"], nssf: {{}}, nsacf: {{slices: {{"2": {{phones: 1}}}}}}}}
+gnbs: {{west: {{id: 000001/24, tracking_area: "000001"{kind}}}}}
+phones: {{}}
+groups:
+  g: {{count: 2, first_supi: imsi-999700000000001, gnbs: [west], requested_slices: ["2"]}}
+timeline:
+  join: {{at: 1s, who: g, do: register}}
+  away: {{at: 5s, for: 60s, who: nssf, do: withdraw_slice, slice: "2"}}
+  first: {{at: 70s, who: g-1, do: deregister}}
+capture: {{interfaces: []}}
+stop: {{at: 200s}}
+"#
+        ));
+        assert_eq!(wrong, Vec::<String>::new());
+        assert_eq!(log.most, [1, 0]);
+        assert_eq!(log.admitted.len(), 2, "{kind} {seed}");
+    }
+}
+
 #[test]
 fn nobody_is_counted_without_limits() {
     let without = EXAMPLE.replace(LIMITS, "");

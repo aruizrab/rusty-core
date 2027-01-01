@@ -378,17 +378,22 @@ fn a_slice_that_comes_back_needs_room_too() {
         assert_eq!(told(&log), all(Change::Enter, &["2"]));
         assert_eq!(log.n2, []);
         let log = answer(&mut network, &log, if is_full { &["2"] } else { &[] });
-        if is_full {
-            // Nothing changes for the phone.
-            assert_eq!(log.reported, [full(&network, &["2"])]);
-            assert_eq!(log.n2, []);
-            continue;
-        }
         let command = phone.open(log.nas());
         let Ok(nas::Message::ConfigurationUpdateCommand(command)) = command else {
             panic!("unexpected {command:?}");
         };
-        assert_eq!(command.allowed_slices, Some(slices(&["1", "2"])));
+        if !is_full {
+            assert_eq!(command.allowed_slices, Some(slices(&["1", "2"])));
+            continue;
+        }
+        // It has to know how long to wait, because it would not ask again otherwise.
+        assert_eq!(log.reported, [full(&network, &["2"])]);
+        assert_eq!(command.allowed_slices, Some(slices(&["1"])));
+        assert_eq!(refused(&command.refused_slices), slices(&["2"]));
+        // Once is enough.
+        let confirmed = protected(&mut phone, nas::ConfigurationUpdateComplete);
+        let log = network.uplink(confirmed);
+        assert_eq!((log.n2, log.nsacf), (vec![], vec![]));
     }
 }
 

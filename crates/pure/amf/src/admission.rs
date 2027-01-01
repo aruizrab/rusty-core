@@ -77,8 +77,16 @@ enum Seat {
     Asked,
     /// It does.
     Taken,
+    /// There was no room, and the phone does not know that yet: it did not ask for the slice.
+    Untold,
     /// There was no room.
     None,
+}
+
+impl Seat {
+    const fn is_full(self) -> bool {
+        matches!(self, Self::None | Self::Untold)
+    }
 }
 
 impl Seats {
@@ -89,15 +97,25 @@ impl Seats {
         seats.shrink_to_fit();
     }
 
-    /// Goes by an answer about all slices for which it was asked.
+    /// Goes by an answer about all slices for which it was asked. Nobody has told the phone yet which are full.
     fn answered(&mut self, supi: Supi, full: &[Snssai]) {
         for (slice, seat) in self.of_phones.entry(supi).or_default() {
             if *seat == Seat::Asked {
                 *seat = if full.contains(slice) {
-                    Seat::None
+                    Seat::Untold
                 } else {
                     Seat::Taken
                 };
+            }
+        }
+    }
+
+    /// The phone hears that these slices are full.
+    fn told(&mut self, supi: Supi, full: &[Snssai]) {
+        let seats = self.of_phones.get_mut(&supi).into_iter().flatten();
+        for (_, seat) in seats.filter(|(slice, _)| full.contains(slice)) {
+            if *seat == Seat::Untold {
+                *seat = Seat::None;
             }
         }
     }
@@ -130,7 +148,7 @@ impl Amf {
         // to wait is over, it still does not get.
         if let Some(seats) = self.seats.of_phones.get_mut(&supi) {
             let asks_for = |slice: &Snssai| admission.request.slices.contains(slice);
-            seats.retain(|(slice, seat)| *seat != Seat::None || !asks_for(slice));
+            seats.retain(|(slice, seat)| !seat.is_full() || !asks_for(slice));
         }
         let full = self.full_for(id);
         if admission.allowed.iter().any(|slice| full.contains(slice)) {
@@ -251,6 +269,7 @@ impl Amf {
         let asked_for = full.iter().filter(|slice| request.slices.contains(slice));
         let asked_for: Vec<_> = asked_for.copied().collect();
         if !asked_for.is_empty() {
+            self.seats.told(supi, &asked_for);
             let reason = if request.reads_extended_refusals {
                 let back_off = Some(back_off(ctx));
                 SliceRefusal::TooManyPhones { back_off }
@@ -309,11 +328,27 @@ impl Amf {
 
     /// The slices that had no room for a phone when it was last asked.
     pub(crate) fn full_for(&self, id: AmfUeNgapId) -> BTreeSet<Snssai> {
+        let full = self.seats_of(id).filter(|(_, seat)| seat.is_full());
+        full.map(|(slice, _)| *slice).collect()
+    }
+
+    /// Those of them of which the phone does not know it.
+    pub(crate) fn full_without_notice(&self, id: AmfUeNgapId) -> BTreeSet<Snssai> {
+        let full = self.seats_of(id).filter(|(_, seat)| *seat == Seat::Untold);
+        full.map(|(slice, _)| *slice).collect()
+    }
+
+    fn seats_of(&self, id: AmfUeNgapId) -> impl Iterator<Item = &(Snssai, Seat)> {
         let seats = self.phones.supi(id);
         let seats = seats.and_then(|supi| self.seats.of_phones.get(&supi));
-        let seats = seats.into_iter().flatten();
-        let full = seats.filter(|(_, seat)| *seat == Seat::None);
-        full.map(|(slice, _)| *slice).collect()
+        seats.into_iter().flatten()
+    }
+
+    /// The phone hears now that these slices are full.
+    pub(crate) fn told_of_full(&mut self, id: AmfUeNgapId, full: &[Snssai]) {
+        if let Some(supi) = self.phones.supi(id) {
+            self.seats.told(supi, full);
+        }
     }
 
     /// Asks for room in slices that a registered phone gets back. Returns whether it has to wait. If
@@ -370,11 +405,11 @@ impl Amf {
         let mut left = Vec::new();
         seats.retain(|(slice, seat)| {
             let stays = allowed.contains(slice);
-            if !stays && *seat != Seat::None {
+            if !stays && !seat.is_full() {
                 left.push((*slice, Change::Leave));
             }
             // What was full stays known until the phone tries again or is gone.
-            stays || (*seat == Seat::None && !allowed.is_empty())
+            stays || (seat.is_full() && !allowed.is_empty())
         });
         if seats.is_empty() {
             self.seats.of_phones.remove(&supi);
@@ -432,7 +467,7 @@ fn report_full(phone: AmfUeNgapId, slices: Vec<Snssai>, ctx: &mut Ctx<'_, Amf>) 
 /// How long a phone waits before it asks for a full slice again: between 32 and 62 seconds. That is our
 /// choice. It differs between phones, so that they do not all come back at once (TS 24.501
 /// §5.5.1.2.4).
-fn back_off(ctx: &mut Ctx<'_, Amf>) -> BackOff {
+pub(crate) fn back_off(ctx: &mut Ctx<'_, Amf>) -> BackOff {
     let mut random = [0];
     ctx.fill_random(&mut random);
     let [random] = random;

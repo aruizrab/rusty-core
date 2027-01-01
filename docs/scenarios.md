@@ -480,7 +480,8 @@ A slice needs one of the two. This is what happens when it is full:
 - A phone gets the other slices that it asked for, or its default slice if there are none. The core tells it that the slice is
   full (`TooManyPhones` in `SlicesRefused`), and how long to wait, between 32 and 62 seconds. That time is another
   one for each phone. Then the phone asks again by itself, as often as needed. Before that it does not get the slice, also
-  not in another tracking area.
+  not in another tracking area. The same happens if a slice that [went away](#slices-that-go-away) comes back and others
+  take all the places.
 - A default slice with a limit for `phones` is only for phones that ask for it in `requested_slices` (TS 24.501 §5.5.1.2.4).
   The core rejects a phone that could get nothing else. If it has no `requested_slices`, `validate` says so, and it does not
   come back by itself.

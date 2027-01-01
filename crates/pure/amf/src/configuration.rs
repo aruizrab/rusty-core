@@ -15,7 +15,7 @@ use rusty_core_types::{Gather as _, PduSessionId, Snssai, Supi, Tai, collections
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Amf, Event, Timer,
+    Amf, Event, Timer, admission,
     phones::Reach,
     slices,
     waiting::{LAST_EXPIRY, PHONE_TIMEOUT},
@@ -92,6 +92,19 @@ pub(crate) struct SliceChange {
 }
 
 impl NewSlices {
+    /// Says how long the phone has to wait for the slices that are full, and returns these.
+    fn wait_for_room(&mut self, ctx: &mut Ctx<'_, Amf>) -> Vec<Snssai> {
+        let mut full = Vec::new();
+        let mut time = None;
+        for refused in &mut self.refused {
+            if let SliceRefusal::TooManyPhones { back_off } = &mut refused.reason {
+                *back_off = Some(*time.get_or_insert_with(|| admission::back_off(ctx)));
+                full.push(refused.slice);
+            }
+        }
+        full
+    }
+
     fn command(&self) -> ConfigurationUpdateCommand {
         if self.allowed.is_empty() {
             // Without any other content (§5.4.4.2).
@@ -130,18 +143,20 @@ impl Amf {
         if is_changing || !self.can_be_told(id) {
             return;
         }
-        let Some(slices) = self.new_slices(id) else {
+        let Some(mut slices) = self.new_slices(id) else {
             return;
         };
         if self.ask_for_seats(id, &slices.allowed, ctx) {
             // This happens again after the answer.
             return;
         }
+        let full = slices.wait_for_room(ctx);
         self.send_with_slices(id, slices.command(), &slices.allowed, ctx);
         // Without a count for that, the connection ends.
         if self.phones.is_released(id) {
             return;
         }
+        self.told_of_full(id, &full);
         if let Some(change) = self.phones.slice_change(id) {
             *change = Some(Box::new(SliceChange {
                 slices,
@@ -162,7 +177,7 @@ impl Amf {
     }
 
     /// The slices that a registered phone would get now (TS 23.501 §5.15.5.2.1), if they are not
-    /// the ones that it has.
+    /// the ones that it has, or if it does not know yet that others are full.
     fn new_slices(&mut self, id: AmfUeNgapId) -> Option<NewSlices> {
         let area = self.phones.connection(id)?.tracking_area;
         if !self.availability.is_known(area.tac) {
@@ -171,6 +186,7 @@ impl Amf {
         }
         let mut available = self.slices_at(id);
         let full = self.full_for(id);
+        let untold = self.full_without_notice(id);
         available.retain(|slice| !full.contains(slice));
         let is_extended = (self.phones.profile(id)).is_some_and(|it| it.reads_extended_refusals);
         let in_network = &self.config.slices;
@@ -196,13 +212,15 @@ impl Amf {
             }
             refused
         });
-        let refused = refused.collect();
+        let refused: Vec<_> = refused.collect();
+        // Otherwise it would never ask for them again.
+        let has_to_wait = is_extended && refused.iter().any(|it| untold.contains(&it.slice));
         let has: BTreeSet<_> = (self.phones.registration_at(id)?.allowed_slices)
             .iter()
             .copied()
             .gather();
         let is_same = allowed.iter().copied().gather::<BTreeSet<_>>() == has;
-        (!is_same || is_in_doubt).then_some(NewSlices {
+        (!is_same || is_in_doubt || has_to_wait).then_some(NewSlices {
             area,
             names_area,
             allowed,
