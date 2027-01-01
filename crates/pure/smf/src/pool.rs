@@ -2,8 +2,11 @@
 
 use core::{fmt, net::Ipv4Addr, time::Duration};
 
-use rusty_core_types::collections::BTreeSet;
+use rusty_core_node::NodeId;
+use rusty_core_types::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
+
+use crate::policy::Share;
 
 /// A range of IPv4 addresses, with both ends.
 ///
@@ -94,6 +97,10 @@ pub(crate) struct Pool {
     /// The latest one that was given out.
     latest: Option<Ipv4Addr>,
     used: BTreeSet<Ipv4Addr>,
+    /// Those of them that are here because this other UPF was full.
+    for_others: BTreeMap<Ipv4Addr, NodeId>,
+    /// How many there are in other pools because the UPF of this one was full.
+    pub(crate) elsewhere: usize,
 }
 
 impl Pool {
@@ -116,13 +123,24 @@ impl Pool {
         Some(address)
     }
 
-    /// How many addresses are in use.
-    pub(crate) fn used(&self) -> usize {
-        self.used.len()
+    /// How many addresses are in use, and for whom.
+    pub(crate) fn share(&self) -> Share {
+        Share {
+            open: self.used.len(),
+            for_others: self.for_others.len(),
+            elsewhere: self.elsewhere,
+        }
     }
 
-    pub(crate) fn give_back(&mut self, address: Ipv4Addr) {
+    /// This address is only here because another UPF was full.
+    pub(crate) fn takes_for(&mut self, address: Ipv4Addr, full: NodeId) {
+        self.for_others.insert(address, full);
+    }
+
+    /// The address is free again. If it was here because another UPF was full, returns which one.
+    pub(crate) fn give_back(&mut self, address: Ipv4Addr) -> Option<NodeId> {
         self.used.remove(&address);
+        self.for_others.remove(&address)
     }
 }
 

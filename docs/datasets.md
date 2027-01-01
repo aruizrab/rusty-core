@@ -325,6 +325,7 @@ node, and `reason` is what left only this one after all the steps above it:
 | `OnlyOneInReach` | No other UPF reaches the gNB of the phone and a server, and serves the slice |
 | `OnlyOneWorking` | The SMF cannot use the others, for example because they do not answer |
 | `OnlyOneWithAddresses` | The others have no address left for a phone |
+| `OnlyOneNotFull` | The others have too much to do, and [asked for fewer sessions](scenarios.md#functions-that-ask-others-to-hold-back) |
 | `OnlyOneNotSpare` | The others have `weight: 0` |
 | `Nearest` | It reaches fewer gNBs than the others |
 | `FewestSessions` | Counted with this one, it has the fewest open data sessions of the slice for its `weight`, or as few as others with a later name |
@@ -336,6 +337,7 @@ node, and `reason` is what left only this one after all the steps above it:
 | `OutOfReach` | No UPF reaches the gNB of the phone and a server, and serves the slice |
 | `NotWorking` | Some do, but the SMF cannot use any of them, for example because they do not answer |
 | `NoAddresses` | Those that it can use have no address left for a phone |
+| `Full` | Those that it can use have too much to do, and [asked for fewer sessions](scenarios.md#functions-that-ask-others-to-hold-back) |
 
 A phone that leaves and one that vanishes differ:
 
@@ -402,8 +404,9 @@ the names of the new `phones`, `groups` and `steps`.
 | `radio` | Phone and gNB | Everything else on the radio, which is not encoded. User packets are in `octets` |
 | `n2`, `n3`, `n4`, `xn` | As in the [captures](#capture) | The NGAP, GTP-U, PFCP or XnAP message in `octets`. On `xn` there is also GTP-U. It has no `name` if it cannot be read |
 | `n6` | UPF and data network | The IP packet in `octets` |
-| `namf`, `nausf`, `neir`, `nnsacf`, `nnssf`, `npcf`, `nsmf`, `nudm` | Core functions, by the service that they use | The request or response in `data`, because it is not encoded. Octets in it are lists of numbers |
+| `namf`, `nausf`, `neir`, `nnsacf`, `nnssf`, `npcf`, `nsmf`, `nudm` | Core functions, by the service that they use | The request or response in `data`, because it is not encoded. Octets in it are lists of numbers. `overload` in a response [asks for fewer requests](scenarios.md#functions-that-ask-others-to-hold-back): `reduction` percent less, for the time `validity` |
 | `command` | The timeline and a phone, the AMF, an SMF, the NSSF or the PCF | What a [step](scenarios.md#steps) makes it do |
+| `command`, named `Overloaded` | A core function and itself | It [has too much to do](scenarios.md#limits), or that is over. No real message: its cause is the row [`Full` or `Free`](#limits) |
 | `command`, named `AddNeighbor` | The timeline and a gNB | Phones that were [added to a live run](control-api.md#calls) can go from it to gNB `gnb` |
 
 A packet with `stands_for` in `data` is an example for that many packets. If it has `before` in there, it is a part of

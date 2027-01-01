@@ -170,6 +170,7 @@ impl Upf {
                     }),
                     created_pdrs,
                     failed_rule: None,
+                    overload: None,
                 }
             }
             Err(Refusal { cause, rule }) => SessionEstablishmentResponse {
@@ -179,6 +180,7 @@ impl Upf {
                 up_seid: None,
                 created_pdrs: Vec::new(),
                 failed_rule: rule,
+                overload: None,
             },
         };
         let created = response.up_seid.map(|name| name.seid);
@@ -258,6 +260,7 @@ impl Upf {
             usage: core::mem::take(&mut measured.reports),
             failed_rule,
             more_reports: None,
+            overload: None,
         };
         let remote = self.session_of(smf, id).map(Session::remote);
         self.answer(reply, Some(remote.unwrap_or_default()), response, ctx);
@@ -360,6 +363,7 @@ impl Upf {
             offending_element: None,
             usage,
             more_reports: None,
+            overload: None,
             flags: if has_more {
                 DeletionResponseFlags::PURU
             } else {

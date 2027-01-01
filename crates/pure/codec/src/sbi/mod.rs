@@ -24,6 +24,35 @@
 //!
 //! [`HideKeys`]: rusty_core_node::HideKeys
 
+/// Lets a [`Message`](nudm::Message) carry [`OverloadControl`] if it is an answer.
+macro_rules! tells_overload {
+    (answers: $($answer:ident)*; others: $($other:ident)*;) => {
+        impl Message {
+            /// What the function that sent this says about how much it has to do.
+            #[must_use]
+            pub const fn overload(&self) -> Option<$crate::sbi::OverloadControl> {
+                match self {
+                    $(Self::$answer(response) => response.overload,)*
+                    $(Self::$other(_) => None,)*
+                }
+            }
+
+            /// Lets an answer say how much its sender has to do. Requests say nothing about it here.
+            #[must_use]
+            pub const fn telling(
+                mut self,
+                overload: Option<$crate::sbi::OverloadControl>,
+            ) -> Self {
+                match &mut self {
+                    $(Self::$answer(response) => response.overload = overload,)*
+                    $(Self::$other(_) => {})*
+                }
+                self
+            }
+        }
+    };
+}
+
 mod answered;
 pub mod namf;
 pub mod nausf;
@@ -33,12 +62,14 @@ pub mod nnssf;
 pub mod npcf;
 pub mod nsmf;
 pub mod nudm;
+mod overload;
 mod recovery;
 mod slices;
 
 use core::fmt;
 
 pub use answered::{AnsweredRequests, Arrival};
+pub use overload::{OverloadControl, OwnOverload, PeerOverload, REDUCTIONS, TELL_OTHERS, VALIDITY};
 pub use recovery::{Life, Peers, RecoveryTime};
 use rusty_core_types::{Suci, Supi};
 use serde::{Deserialize, Serialize};
@@ -73,10 +104,7 @@ impl<O: Operation> Request<O> {
     /// The response to this request.
     #[must_use]
     pub fn respond(&self, result: Result<O::Output, O::Error>) -> ResponseTo<O> {
-        Response {
-            id: self.id,
-            result,
-        }
+        Response::to(self.id, result)
     }
 }
 
@@ -85,8 +113,22 @@ impl<O: Operation> Request<O> {
 pub struct Response<T, E> {
     /// The request that this answers.
     pub id: RequestId,
+    /// That the function has too much to do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overload: Option<OverloadControl>,
     /// The outcome.
     pub result: Result<T, E>,
+}
+
+impl<T, E> Response<T, E> {
+    /// Answers the request with this number.
+    pub const fn to(id: RequestId, result: Result<T, E>) -> Self {
+        Self {
+            id,
+            overload: None,
+            result,
+        }
+    }
 }
 
 /// The response to a request for the operation `O`.

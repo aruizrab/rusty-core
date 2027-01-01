@@ -392,7 +392,7 @@ format: 2
 seed: 1
 network: {plmn: 999-70, slices: ["1"]}
 limits:
-  functions: {amf: {at_once: 1, time: 1ms}}
+  functions: {amf: {at_once: 1, time: 1ms, back_off: none, ask_gnbs: none}}
 gnbs:
   town: {id: 000001/24, tracking_area: "000001"}
   village: {id: 000002/24, tracking_area: "000001"}
@@ -838,7 +838,8 @@ fn everybody_recovers() {
         let yaml = yaml.replacen("seed: 1", &format!("seed: {seed}"), 1);
         // The AMF is so slow that it handles much only after a gNB has failed or started, and phones rest.
         let yaml = if seed % 2 == 0 {
-            let slow = "limits:\n  functions: {amf: {at_once: 1, time: 15ms}}\nnetwork:\n";
+            // It turns nobody away. Phones that it turns away stay away for longer than this lasts.
+            let slow = "limits:\n  functions: {amf: {at_once: 1, time: 15ms, back_off: none, ask_gnbs: none}}\nnetwork:\n";
             let rests = "\n    rest_after: 2s\n    tracking_area:";
             let yaml = yaml.replacen("network:\n", slow, 1);
             yaml.replace("\n    tracking_area:", rests)

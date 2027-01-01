@@ -150,6 +150,7 @@ fn a_phone_that_does_not_answer_is_given_up() {
         };
         assert_eq!(*operation, NotifyTransferFailure { context: FIRST });
         let response = Response {
+            overload: None,
             id: *id,
             result: Ok(()),
         };

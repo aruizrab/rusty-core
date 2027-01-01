@@ -137,6 +137,7 @@ fn boxed(message: &Message) -> usize {
         Message::Nudm(message) => size_of_val(&**message),
         Message::N2(_)
         | Message::N2Lost
+        | Message::Overloaded(_)
         | Message::Neir(_)
         | Message::Nnsacf(_)
         | Message::N4(_)

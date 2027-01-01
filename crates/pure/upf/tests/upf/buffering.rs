@@ -63,6 +63,7 @@ fn report(pdr: u16, flow: u8) -> SessionReportRequest {
         usage: Vec::new(),
         error_indication: None,
         more_reports: None,
+        overload: None,
     }
 }
 

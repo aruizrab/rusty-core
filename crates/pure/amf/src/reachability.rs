@@ -65,9 +65,13 @@ pub(crate) fn check(every: Duration) -> Result<(), EncodeError> {
 impl Amf {
     /// The connection of a phone ended. The AMF waits until it says that it is still there.
     pub(crate) fn watch(&mut self, supi: Supi, ctx: &mut Ctx<'_, Self>) {
+        let until = self.told_to_wait.remove(&supi);
         if self.phones.reach(supi) == Reach::Idle {
             self.silent.forget(supi, ctx);
-            let timer = self.reachability_timer(supi, ctx);
+            let timer = Timer::Reachability(supi);
+            let usual = timer.duration(&self.config);
+            let until = until.map_or(usual, |until| until.since(ctx.now()) + LONGER);
+            let timer = ctx.set_timer(usual.max(until), timer);
             self.silent.0.insert(supi, Watch::Reachable(timer));
         }
     }

@@ -12,7 +12,7 @@ use rusty_core_codec::{
 use rusty_core_node::Ctx;
 
 use crate::{
-    Amf, Config, Event, Failure, Timer, availability, handover, paging,
+    Amf, Config, Event, Failure, Timer, availability, congestion, handover, paging,
     phones::{Question, Step},
     reachability,
     sessions::repeating,
@@ -64,6 +64,7 @@ impl Timer {
             Self::Paging(_) => paging::ANSWER_TIMEOUT,
             Self::Reachability(_) => config.periodic_update + reachability::LONGER,
             Self::Handover(_) => handover::TIMEOUT,
+            Self::Overload => config.ask_gnbs.unwrap_or(congestion::ASK_GNBS),
         }
     }
 }
@@ -122,6 +123,7 @@ impl Amf {
             Timer::Smf(id) => return self.smf_is_silent(id, ctx),
             Timer::Seats(id) => return self.nsacf_is_silent(id, ctx),
             Timer::Report => return self.report_expired(ctx),
+            Timer::Overload => return self.ask_gnbs(ctx),
             Timer::Paging(supi) => return self.not_answered(supi, ctx),
             Timer::Reachability(supi) => return self.still_silent(supi, ctx),
             Timer::Handover(id) => return self.handover_expired(id, ctx),
@@ -187,6 +189,7 @@ impl Amf {
             Timer::Smf(_)
             | Timer::Seats(_)
             | Timer::Report
+            | Timer::Overload
             | Timer::Paging(_)
             | Timer::Reachability(_)
             | Timer::Handover(_)

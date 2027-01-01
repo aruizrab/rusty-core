@@ -281,6 +281,8 @@ fn message_name(message: &Message) -> String {
         Message::UplinkNotSent(uplink) => format!("{}, not sent", uplink_name(uplink)),
         Message::DownlinkNotSent(downlink) => format!("{}, not sent", downlink_name(downlink)),
         Message::Command(command) => command_name(command),
+        Message::Overloaded(true) => "word that it has too much to do".to_owned(),
+        Message::Overloaded(false) => "word that it has time again".to_owned(),
         // Leaves out which phone it is.
         Message::AmfCommand(amf::Command::Deregister { cause, .. }) => {
             format!("command to remove a phone from the network ({cause:?})")
@@ -1256,6 +1258,7 @@ fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
                 smf::UpfReason::OnlyOneInReach => "no other one for the slice reaches the gNB",
                 smf::UpfReason::OnlyOneWorking => "it cannot use the others",
                 smf::UpfReason::OnlyOneWithAddresses => "the others have no address left",
+                smf::UpfReason::OnlyOneNotFull => "the others have too much to do",
                 smf::UpfReason::OnlyOneNotSpare => "the others are spares",
                 smf::UpfReason::Nearest => "it is the nearest",
                 smf::UpfReason::FewestSessions => "it then has the fewest sessions for its weight",
@@ -1270,6 +1273,7 @@ fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
                 smf::NoUpf::OutOfReach => "none for the slice reaches the gNB",
                 smf::NoUpf::NotWorking => "it cannot use any that reaches the gNB",
                 smf::NoUpf::NoAddresses => "those that reach the gNB have no address left",
+                smf::NoUpf::Full => "those that reach the gNB have too much to do",
             };
             format!("has no UPF for session {session} of a phone, because {reason}")
         }
@@ -1741,10 +1745,7 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
         gnb::Event::PhoneRejected {
             phone,
             wait: Some(wait),
-        } => format!(
-            "has no room for {}, which has to wait {wait} s",
-            name(phone)
-        ),
+        } => format!("turned {} away, which has to wait {wait} s", name(phone)),
         gnb::Event::Full => "has as many phones as it takes".to_owned(),
         gnb::Event::Refused => "has no room for a phone".to_owned(),
         gnb::Event::Free => "has room for phones again".to_owned(),
@@ -1808,6 +1809,14 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             "keeps again what flow {flow} of data session {session} of {} is guaranteed",
             name(phone)
         ),
+
+        gnb::Event::AmfOverloaded { reduction } => {
+            let share = reduction.map_or("all".to_owned(), |percent| format!("{percent}% of the"));
+            format!(
+                "turns away {share} phones without priority, because the AMF has too much to do"
+            )
+        }
+        gnb::Event::AmfRecovered => "takes all phones for the AMF again".to_owned(),
         gnb::Event::PhonePaged { phone } => format!("called {}", name(phone)),
         gnb::Event::PhoneContextSetUp { phone } => {
             format!("can serve {}", name(phone))

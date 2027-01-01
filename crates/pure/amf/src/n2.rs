@@ -3,11 +3,11 @@
 use rusty_core_codec::ngap::{
     self, AmfUeNgapId, Cause, CauseMisc, CauseNas, CauseProtocol, CauseRadioNetwork,
     CriticalityDiagnostics, DownlinkNasTransport, DownlinkRanStatusTransfer, ErrorIndication,
-    HandoverFailure, InitialContextSetupFailure, InitialUeMessage, NasPdu, NgReset,
-    PathSwitchRequest, PduSessionResourceModifyIndication, PduSessionResourceModifyRequest,
-    PduSessionResourceNotify, PduSessionResourceReleaseCommand, PduSessionResourceSetupRequest,
-    RanUeNgapId, TriggeringMessage, UeContextModificationFailure, UeContextReleaseCommand,
-    UeNgapIds, UplinkNasTransport,
+    HandoverFailure, InitialContextSetupFailure, InitialUeMessage, NasPdu, NgReset, OverloadStart,
+    OverloadStop, PathSwitchRequest, PduSessionResourceModifyIndication,
+    PduSessionResourceModifyRequest, PduSessionResourceNotify, PduSessionResourceReleaseCommand,
+    PduSessionResourceSetupRequest, RanUeNgapId, TriggeringMessage, UeContextModificationFailure,
+    UeContextReleaseCommand, UeNgapIds, UplinkNasTransport,
 };
 use rusty_core_node::{Ctx, NodeId};
 use rusty_core_types::Snssai;
@@ -243,7 +243,7 @@ impl Amf {
         let id = self.phones.connect(connection, Step::Release);
         ctx.emit(|| Event::PhoneConnected { phone: id, gnb });
         report_ignored(gnb, id, ran_id, ignored, ctx);
-        self.receive_first(id, &octets, ctx);
+        self.receive_first(id, &octets, message.establishment_cause, ctx);
     }
 
     /// Whether no more phones can connect there that did not prove who they are.
@@ -487,6 +487,8 @@ fn refuse(gnb: NodeId, message: &ngap::Message, ctx: &mut Ctx<'_, Amf>) {
     }
     let (procedure_code, amf_ue_id, ran_ue_id) = match message {
         ngap::Message::NgReset(_) => (NgReset::PROCEDURE_CODE, None, None),
+        ngap::Message::OverloadStart(_) => (OverloadStart::PROCEDURE_CODE, None, None),
+        ngap::Message::OverloadStop(_) => (OverloadStop::PROCEDURE_CODE, None, None),
         ngap::Message::InitialUeMessage(message) => (
             InitialUeMessage::PROCEDURE_CODE,
             None,

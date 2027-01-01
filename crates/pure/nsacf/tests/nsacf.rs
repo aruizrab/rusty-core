@@ -274,6 +274,7 @@ fn says_who_came_and_who_went() {
 #[test]
 fn an_answer_is_dropped() {
     let response = Response {
+        overload: None,
         id: RequestId(1),
         result: Ok(vec![]),
     };

@@ -199,6 +199,17 @@
 //! [`Message::N2Lost`]. In each case the connections of these phones end. Those that are
 //! registered stay so and can come back, through any gNB.
 //!
+//! # When it has too much to do
+//!
+//! Whoever runs the AMF says so with [`Message::Overloaded`]. Until that is over, it refuses phones that want a new
+//! connection, with the cause "congestion" and a random time to stay away (TS 24.501 §5.3.9). It serves those that have
+//! priority or that it calls, and lets all go that want to leave. Phones that are connected go on. What it knows about a
+//! registered phone stays, and it does not give the phone up during the time.
+//!
+//! A refusal is work too, so the AMF also asks the gNBs to turn away half of these phones before it hears of them (TS
+//! 38.413 §8.7.7). As long as it has too much to do, it lets only half as many come each time, down to 1 in 100. Once
+//! that is over, it doubles them each time, until all can come.
+//!
 //! # When an SMF restarts
 //!
 //! The SMF has lost its sessions then. The next time it answers about any session, or has something
@@ -263,6 +274,7 @@ mod admission;
 mod authentication;
 mod availability;
 mod configuration;
+mod congestion;
 mod deregistration;
 mod equipment;
 mod handover;
@@ -292,10 +304,10 @@ use core::time::Duration;
 
 use rusty_core_codec::{
     ngap::{self, EncodeError, NodeName},
-    sbi::{Peers, RecoveryTime, nsmf::SmContextRef},
+    sbi::{PeerOverload, Peers, RecoveryTime, nsmf::SmContextRef},
 };
 use rusty_core_crypto::NasAlgorithm;
-use rusty_core_node::{Ctx, Input, Node, NodeId};
+use rusty_core_node::{Ctx, Input, Node, NodeId, Time};
 use rusty_core_types::{
     Dnn, GnbId, Guami, Guti, PduSessionId, Plmn, Snssai, Supi, Tac,
     collections::{BTreeMap, BTreeSet},
@@ -304,6 +316,7 @@ use serde::{Deserialize, Serialize};
 
 use admission::Seats;
 use availability::Availability;
+pub use congestion::{ASK_GNBS, BACK_OFF};
 pub use interface::{Command, Departure, Event, Failure, Message, Timer};
 use paging::Pages;
 use phones::Phones;
@@ -350,6 +363,13 @@ pub struct Config {
     pub smfs: BTreeMap<Snssai, SmfChoice>,
     /// How many strangers can connect. Any number can if this is absent.
     pub limits: Option<Limits>,
+    /// The most that phones stay away that the AMF turns away while it has [too much to do](Message::Overloaded). It
+    /// chooses a time from half of this on for each (T3346, TS 24.501 §5.3.9). Usually [`BACK_OFF`]. If this is
+    /// absent, it turns nobody away.
+    pub back_off: Option<Duration>,
+    /// How long the AMF waits before it asks the gNBs to turn away more or fewer phones, while it has too much to do
+    /// and until it has recovered (TS 38.413 §8.7.7). Usually [`ASK_GNBS`]. If this is absent, it does not ask them.
+    pub ask_gnbs: Option<Duration>,
 }
 
 /// How many strangers an AMF remembers. Each can send only messages of limited length, also
@@ -417,6 +437,15 @@ pub struct Amf {
     has_started: bool,
     /// When the SMFs started.
     smfs: Peers,
+    /// Whether it gets more messages than it can handle.
+    is_overloaded: bool,
+    /// How much it asked of the gNBs, as a place in a list. Zero if nothing.
+    asked_of_gnbs: usize,
+    /// Until when phones stay away that were told to for longer than they are silent anyway. Only until their
+    /// connection ends.
+    told_to_wait: BTreeMap<Supi, Time>,
+    /// Which functions that it asks get more messages than they can handle.
+    peers: PeerOverload,
 }
 
 impl Amf {
@@ -425,10 +454,12 @@ impl Amf {
     /// # Errors
     ///
     /// If no gNB could be told about the configuration, because it has no slices
-    /// or too many, or if no phone could be told how often to update its registration.
+    /// or too many, if no phone could be told how often to update its registration, or none how long to stay
+    /// away.
     pub fn new(config: Config) -> Result<Self, EncodeError> {
         ngap::Message::from(ng_setup::response(&config, None)).encode()?;
         reachability::check(config.periodic_update)?;
+        congestion::check(config.back_off)?;
         Ok(Self {
             config,
             gnbs: BTreeMap::new(),
@@ -443,6 +474,10 @@ impl Amf {
             recovery_time: RecoveryTime::ZERO,
             has_started: false,
             smfs: Peers::default(),
+            is_overloaded: false,
+            asked_of_gnbs: 0,
+            told_to_wait: BTreeMap::new(),
+            peers: PeerOverload::default(),
         })
     }
 
@@ -519,43 +554,47 @@ impl Node for Amf {
         match input {
             // The gNB speaks first (TS 38.413 §8.7.1.1).
             Input::Start => {}
-            Input::Message { from, message } => match message {
-                Message::Command(Command::Deregister { supi, cause }) => {
-                    self.remove(supi, cause, ctx);
+            Input::Message { from, message } => {
+                self.peers.learn(from, message.overload(), ctx.now());
+                match message {
+                    Message::Command(Command::Deregister { supi, cause }) => {
+                        self.remove(supi, cause, ctx);
+                    }
+                    Message::N2(octets) => self.receive_ngap(from, &octets, ctx),
+                    Message::N2Lost => self.gnb_lost(from, ctx),
+                    Message::Overloaded(is_overloaded) => self.overloaded(is_overloaded, ctx),
+                    Message::Namf(message) => self.receive_namf(from, message, ctx),
+                    Message::Nsmf(message) => self.receive_nsmf(from, message, ctx),
+                    Message::Nausf(message) if from == self.config.ausf => {
+                        self.receive_nausf(message, ctx);
+                    }
+                    Message::Nudm(message) if from == self.config.udm => {
+                        self.receive_nudm(message, ctx);
+                    }
+                    Message::Nnssf(message) if Some(from) == self.config.nssf => {
+                        self.receive_nnssf(from, message, ctx);
+                    }
+                    Message::Nnsacf(message)
+                        if (self.config.nsacf.as_ref()).is_some_and(|it| it.nsacf == from) =>
+                    {
+                        self.receive_nnsacf(message, ctx);
+                    }
+                    Message::Neir(message) if Some(from) == self.config.eir => {
+                        self.receive_neir(message, ctx);
+                    }
+                    Message::Npcf(message) if Some(from) == self.config.pcf => {
+                        self.receive_npcf(from, message, ctx);
+                    }
+                    Message::Nausf(_)
+                    | Message::Nudm(_)
+                    | Message::Nnssf(_)
+                    | Message::Npcf(_)
+                    | Message::Neir(_)
+                    | Message::Nnsacf(_) => {
+                        ctx.emit(|| Event::Ignored);
+                    }
                 }
-                Message::N2(octets) => self.receive_ngap(from, &octets, ctx),
-                Message::N2Lost => self.gnb_lost(from, ctx),
-                Message::Namf(message) => self.receive_namf(from, message, ctx),
-                Message::Nsmf(message) => self.receive_nsmf(from, message, ctx),
-                Message::Nausf(message) if from == self.config.ausf => {
-                    self.receive_nausf(message, ctx);
-                }
-                Message::Nudm(message) if from == self.config.udm => {
-                    self.receive_nudm(message, ctx);
-                }
-                Message::Nnssf(message) if Some(from) == self.config.nssf => {
-                    self.receive_nnssf(from, message, ctx);
-                }
-                Message::Nnsacf(message)
-                    if (self.config.nsacf.as_ref()).is_some_and(|it| it.nsacf == from) =>
-                {
-                    self.receive_nnsacf(message, ctx);
-                }
-                Message::Neir(message) if Some(from) == self.config.eir => {
-                    self.receive_neir(message, ctx);
-                }
-                Message::Npcf(message) if Some(from) == self.config.pcf => {
-                    self.receive_npcf(from, message, ctx);
-                }
-                Message::Nausf(_)
-                | Message::Nudm(_)
-                | Message::Nnssf(_)
-                | Message::Npcf(_)
-                | Message::Neir(_)
-                | Message::Nnsacf(_) => {
-                    ctx.emit(|| Event::Ignored);
-                }
-            },
+            }
             Input::Timer(timer) => self.expired(timer, ctx),
         }
         let now = self.registered_phones();

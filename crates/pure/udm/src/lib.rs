@@ -32,7 +32,7 @@ mod vector;
 use core::num::NonZeroU8;
 
 use rusty_core_codec::sbi::{
-    AnsweredRequests, Arrival, Life, Peers, Request, RequestId, SupiOrSuci,
+    AnsweredRequests, Arrival, Life, OwnOverload, Peers, Request, RequestId, SupiOrSuci,
     nudm::{
         AccessData, AuthData, AuthEvent, DeregisterAmf, DeregisterSmf, Error, GenerateAuthData,
         GetAccessData, GetSessionData, RegisterAmf, RegisterSmf, SessionData,
@@ -70,6 +70,8 @@ pub struct Udm {
     answered: AnsweredRequests<Result<(), Error>>,
     /// When these AMFs and SMFs started.
     peers: Peers,
+    /// What it tells others while it gets more messages than it can handle.
+    overload: OwnOverload,
 }
 
 /// Who serves something of a phone.
@@ -171,7 +173,15 @@ impl Udm {
             serving_smfs: BTreeMap::new(),
             answered: AnsweredRequests::default(),
             peers: Peers::default(),
+            overload: OwnOverload::new(None),
         }
+    }
+
+    /// What it adds to its answers while it gets more messages than it can handle (TS 29.500 §6.4.3). Whoever runs it
+    /// says whether it does, because it cannot know that by itself. Usually it says nothing.
+    #[must_use]
+    pub const fn overload(&mut self) -> &mut OwnOverload {
+        &mut self.overload
     }
 
     /// Adds subscribers, or replaces what is stored about them.
@@ -476,6 +486,13 @@ impl Udm {
     }
 }
 
+impl Udm {
+    fn answer(&self, to: NodeId, answer: Message, ctx: &mut Ctx<'_, Self>) {
+        let overload = self.overload.tell(ctx.now());
+        ctx.send(to, answer.telling(overload));
+    }
+}
+
 impl Node for Udm {
     type Message = Message;
     type Timer = Timer;
@@ -492,7 +509,7 @@ impl Node for Udm {
                 let result = self.generate_auth_data(&request.operation, ctx);
                 let refused = result.as_ref().err().copied();
                 let response = request.respond(result);
-                ctx.send(from, Message::GenerateAuthDataResponse(response));
+                self.answer(from, Message::GenerateAuthDataResponse(response), ctx);
                 refused
             }
             Message::ConfirmAuth(request) => {
@@ -500,7 +517,7 @@ impl Node for Udm {
                     udm.record(&request.operation, ctx)
                 });
                 let response = request.respond(result);
-                ctx.send(from, Message::ConfirmAuthResponse(response));
+                self.answer(from, Message::ConfirmAuthResponse(response), ctx);
                 refused
             }
             Message::RegisterAmf(request) => {
@@ -508,7 +525,7 @@ impl Node for Udm {
                     udm.register_amf(from, &request, ctx)
                 });
                 let response = request.respond(result);
-                ctx.send(from, Message::RegisterAmfResponse(response));
+                self.answer(from, Message::RegisterAmfResponse(response), ctx);
                 refused
             }
             Message::DeregisterAmf(request) => {
@@ -516,7 +533,7 @@ impl Node for Udm {
                     udm.deregister_amf(from, &request, ctx)
                 });
                 let response = request.respond(result);
-                ctx.send(from, Message::DeregisterAmfResponse(response));
+                self.answer(from, Message::DeregisterAmfResponse(response), ctx);
                 refused
             }
             Message::RegisterSmf(request) => {
@@ -524,7 +541,7 @@ impl Node for Udm {
                     udm.register_smf(from, &request, ctx)
                 });
                 let response = request.respond(result);
-                ctx.send(from, Message::RegisterSmfResponse(response));
+                self.answer(from, Message::RegisterSmfResponse(response), ctx);
                 refused
             }
             Message::DeregisterSmf(request) => {
@@ -532,21 +549,21 @@ impl Node for Udm {
                     udm.deregister_smf(from, &request, ctx)
                 });
                 let response = request.respond(result);
-                ctx.send(from, Message::DeregisterSmfResponse(response));
+                self.answer(from, Message::DeregisterSmfResponse(response), ctx);
                 refused
             }
             Message::GetAccessData(request) => {
                 let result = self.access_data(&request.operation);
                 let refused = result.as_ref().err().copied();
                 let response = request.respond(result);
-                ctx.send(from, Message::GetAccessDataResponse(response));
+                self.answer(from, Message::GetAccessDataResponse(response), ctx);
                 refused
             }
             Message::GetSessionData(request) => {
                 let result = self.session_data(&request.operation);
                 let refused = result.as_ref().err().copied();
                 let response = request.respond(result);
-                ctx.send(from, Message::GetSessionDataResponse(response));
+                self.answer(from, Message::GetSessionDataResponse(response), ctx);
                 refused
             }
             Message::GenerateAuthDataResponse(_)

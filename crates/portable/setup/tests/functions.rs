@@ -7,9 +7,12 @@
 
 use std::time::Duration;
 
+use rusty_core_amf as amf;
+use rusty_core_codec::nas::{GmmCause, sm::SmCause};
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Limit, LimitEvent, Message, Simulation, Timer};
+use rusty_core_smf as smf;
 use rusty_core_types::collections::{BTreeMap, BTreeSet};
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/busy-core.yaml");
@@ -179,7 +182,7 @@ fn a_function_is_full_while_something_waits_for_too_long() {
     };
     // The first phone asks for its session a moment after 2 s, and the second one 100 ms later. The AMF would ask
     // again after 2 s.
-    let slow = "{smf: {times: {CreateSmContext: 900ms}}}";
+    let slow = "{smf: {times: {CreateSmContext: 900ms}, back_off: none}}";
     // Then it handles the second request, and the answer of the UDM for the first one waits.
     let both = [
         ("full", 2200),
@@ -277,13 +280,18 @@ fn a_run_can_be_saved_while_messages_wait() {
 #[test]
 fn a_part_of_the_phones_waits_as_long_as_all() {
     let mean = |scale: &str, count: &str| {
-        // All of them come within 2 s, and the AMF needs longer than that for them.
+        // All of them come within 2 s, and the AMF needs longer than that for them. Nobody is turned away, which would
+        // depend on chance.
+        let amf = "{at_once: 1, time: 2ms, back_off: none, ask_gnbs: none}";
         let yaml = small("{amf: {at_once: none, time: 0ms}}", "")
-            .replacen("{at_once: none, time: 0ms}", "{at_once: 1, time: 2ms}", 1)
+            .replacen("{at_once: none, time: 0ms}", amf, 1)
             .replacen("limits:\n", &format!("limits:\n  scale: {scale}\n"), 1)
             .replacen("count: 20", count, 1)
             .replacen("do: register}", "do: register, over: 2s}", 1);
-        let (simulation, seen) = run(&yaml);
+        let mut simulation = simulation(&yaml);
+        let mut seen = Seen::default();
+        let end = Time::from_nanos(10_000_000_000);
+        simulation.sim.run_until(end, &mut seen);
         let took = &seen.took[&node(&simulation, "amf")];
         // Whatever the scale, a message without others before it takes its usual time.
         assert_eq!(
@@ -306,6 +314,7 @@ fn a_part_of_the_phones_waits_as_long_as_all() {
     assert!(alone * 3.0 < whole, "{alone} and {whole}");
 }
 
+/// 600 phones come to an AMF that needs 5 ms for each message.
 const CROWD: &str = r#"
 format: 2
 seed: 1
@@ -325,7 +334,7 @@ fn a_step_that_ends_counts_for_phones_that_are_not_there() {
     for (scale, count) in [("100%", 400), ("10%", 40), ("5%", 20)] {
         let yaml = CROWD
             .replacen("{functions", &format!("{{scale: {scale}, functions"), 1)
-            .replacen("time: 5ms", "time: 1ms", 1)
+            .replacen("time: 5ms", "time: 1ms, back_off: none, ask_gnbs: none", 1)
             .replacen("count: 600", &format!("count: {count}"), 1)
             .replacen(
                 "timeline: {come: {at: 1s, who: people, do: register, over: 4s}}",
@@ -465,11 +474,244 @@ fn gnbs_take_no_longer_if_few_phones_are_there() {
             .find(|(_, node)| matches!(node, AnyNode::Amf(_)))
             .unwrap();
         let handled = &seen.handled[&amf];
-        assert_eq!(handled.len(), 40, "{scale}");
+        // It also hears that it is full.
+        assert!(handled.len() >= 40, "{scale}");
         assert!(
             handled
                 .iter()
                 .all(|&time| time < Time::from_nanos(210_000_000))
         );
+    }
+}
+
+/// How many of them are registered at this time, in seconds.
+fn registered(functions: &str, at: u64) -> usize {
+    let mut simulation = simulation(&CROWD.replacen("time: 5ms", functions, 1));
+    let end = Time::from_nanos(at * 1_000_000_000);
+    simulation.sim.run_until(end, &mut ());
+    let phones = simulation.sim.nodes();
+    let phones =
+        phones.filter(|(_, node)| matches!(node, AnyNode::Phone(phone) if phone.is_registered()));
+    phones.count()
+}
+
+/// Longer than the 30 minutes for which a phone stays away at most that knows no keys of the network.
+#[test]
+fn an_amf_that_turns_phones_away_serves_all_of_them_in_the_end() {
+    assert_eq!(registered("time: 5ms, ask_gnbs: none", 2000), 600);
+    // Without that, it works for phones that have already given up.
+    let without = registered("time: 5ms, back_off: none, ask_gnbs: none", 300);
+    assert!(without < 200, "{without}");
+}
+
+/// The gNBs keep so many away that the AMF has time for the others.
+#[test]
+fn an_amf_that_asks_the_gnbs_for_help_is_soon_done() {
+    assert_eq!(registered("time: 5ms, back_off: none", 120), 600);
+}
+
+/// How many phones have a data session at this time, in seconds, if the SMF needs 20 ms for each message.
+fn with_sessions(smf: &str, at: u64) -> usize {
+    let yaml = CROWD.replacen("amf: {time: 5ms}", smf, 1).replacen(
+        "gnbs: [town]",
+        "gnbs: [town], open_session_after: 1s",
+        1,
+    );
+    let mut simulation = simulation(&yaml);
+    let end = Time::from_nanos(at * 1_000_000_000);
+    simulation.sim.run_until(end, &mut ());
+    let phones = simulation.sim.nodes().filter_map(|(_, node)| match node {
+        AnyNode::Phone(phone) => Some(phone.data_sessions().count()),
+        _ => None,
+    });
+    phones.sum()
+}
+
+#[test]
+fn an_smf_that_refuses_sessions_serves_nearly_all_of_them_in_the_end() {
+    // A few of the first ones wait for so long in the SMF that it gives up.
+    let alone = "amf: {back_off: 10min}, smf: {time: 20ms, back_off: 10min, tell_others: none}";
+    let refuses = with_sessions(alone, 2000);
+    assert!(refuses > 590, "{refuses}");
+    // If the AMF refuses for it too, nobody waits for so long.
+    let told = "amf: {back_off: 10min}, smf: {time: 20ms, back_off: 10min}";
+    assert_eq!(with_sessions(told, 3000), 600);
+    // Without that, it works for phones that have already given up.
+    let without = with_sessions("smf: {time: 20ms, back_off: none, tell_others: none}", 2000);
+    assert!(without < 100, "{without}");
+}
+
+/// Which nodes asked others to hold back, and by how much at most.
+#[derive(Default)]
+struct Told {
+    by: BTreeMap<NodeId, u8>,
+    /// How many phones and sessions were refused.
+    refused: usize,
+}
+
+impl Observer<AnyNode> for Told {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        match &event.kind {
+            EventKind::Sent { message, .. } => {
+                let overload = match message.with_keys() {
+                    Message::Nausf(message) => message.overload(),
+                    Message::Nudm(message) => message.overload(),
+                    Message::Nnssf(message) => message.overload(),
+                    Message::Nnsacf(message) => message.overload(),
+                    Message::Npcf(message) => message.overload(),
+                    Message::Neir(message) => message.overload(),
+                    Message::Nsmf(message) => message.overload(),
+                    Message::N4(datagram) => {
+                        let decoded = rusty_core_codec::pfcp::Message::decode(&datagram.0).unwrap();
+                        decoded.message.body.overload()
+                    }
+                    _ => None,
+                };
+                if let Some(overload) = overload {
+                    let most = self.by.entry(event.node).or_default();
+                    *most = overload.reduction.max(*most);
+                }
+            }
+            EventKind::Reported(
+                Event::Amf(
+                    amf::Event::NotRegistered {
+                        reason: amf::Failure::Rejected(GmmCause::Congestion),
+                        ..
+                    }
+                    | amf::Event::NotForwarded { .. },
+                )
+                | Event::Smf(smf::Event::DataSessionRefused {
+                    cause: SmCause::InsufficientResources,
+                    ..
+                }),
+            ) => self.refused += 1,
+            _ => {}
+        }
+    }
+}
+
+/// TS 29.500 §6.4.3 and TS 29.244 §6.2.4: each function that has too much to do says so, and the AMF and the SMF ask it less.
+#[test]
+fn every_function_can_ask_others_to_hold_back() {
+    let whole = CROWD
+        .replacen(
+            "slices: [\"1\"]",
+            "slices: [\"1\"], nssf: {}, pcf: {}, eir: {}",
+            1,
+        )
+        .replacen("gnbs: [town]", "gnbs: [town], open_session_after: 1s", 1);
+    let run = |name: &str, tells: &str| {
+        // The SMF turns nobody away itself, so that only the AMF does.
+        let back_off = if name == "smf" {
+            ", back_off: none"
+        } else {
+            ""
+        };
+        let limits = format!("{name}: {{time: 30ms{back_off}{tells}}}");
+        let mut simulation = simulation(&whole.replacen("amf: {time: 5ms}", &limits, 1));
+        let mut told = Told::default();
+        let end = Time::from_nanos(20_000_000_000);
+        simulation.sim.run_until(end, &mut told);
+        let by = told.by.iter();
+        let by = by.map(|(node, most)| (simulation.names[node].clone(), *most));
+        (by.collect::<Vec<_>>(), told.refused)
+    };
+    for name in ["ausf", "udm", "nssf", "pcf", "eir", "smf", "upf"] {
+        let (by, refused) = run(name, "");
+        assert_eq!(by, [(name.to_owned(), 99)]);
+        assert!(refused > 100, "{name}: {refused}");
+        let (by, refused) = run(name, ", tell_others: none");
+        assert_eq!(by, []);
+        // Those for which the function took too long. A UPF then loses all its sessions, because the SMF takes it for
+        // dead (issue #1104).
+        let most = if name == "upf" { 400 } else { 10 };
+        assert!(refused < most, "{name}: {refused}");
+    }
+}
+
+/// The UPFs that are free take what a busy one does not get, so nobody is turned away (TS 23.501 §6.3.3.3).
+#[test]
+fn others_take_the_sessions_of_a_busy_upf() {
+    let upfs = "slices: [\"1\"], upfs: {busy: {servers: [internet]}, idle: {servers: [internet]}}";
+    let yaml = CROWD
+        .replacen("slices: [\"1\"]", upfs, 1)
+        .replacen("amf: {time: 5ms}", "busy: {time: 30ms}", 1)
+        .replacen("gnbs: [town]", "gnbs: [town], open_session_after: 1s", 1);
+    let mut simulation = simulation(&yaml);
+    let mut told = Told::default();
+    let end = Time::from_nanos(60_000_000_000);
+    simulation.sim.run_until(end, &mut told);
+    assert_eq!(told.by, BTreeMap::from([(node(&simulation, "busy"), 99)]));
+    assert_eq!(told.refused, 0);
+    let phones = simulation.sim.nodes().filter_map(|(_, node)| match node {
+        AnyNode::Phone(phone) => Some(phone.data_sessions().count()),
+        _ => None,
+    });
+    assert_eq!(phones.sum::<usize>(), 600);
+}
+
+/// If several are busy, each gets as much less as if it were alone. So none gets so much that the SMF takes it for dead.
+#[test]
+fn busy_upfs_that_share_their_phones_go_on() {
+    let upfs = "slices: [\"1\"], upfs: {one: {servers: [internet]}, other: {servers: [internet]}}";
+    for seed in 1..=3 {
+        let yaml = CROWD
+            .replacen("seed: 1", &format!("seed: {seed}"), 1)
+            .replacen("slices: [\"1\"]", upfs, 1)
+            .replacen(
+                "amf: {time: 5ms}",
+                "one: {time: 30ms}, other: {time: 30ms}",
+                1,
+            )
+            .replacen("count: 600", "count: 400", 1)
+            .replacen("gnbs: [town]", "gnbs: [town], open_session_after: 500ms", 1)
+            .replacen("over: 4s", "over: 2s", 1);
+        let mut simulation = simulation(&yaml);
+        let mut lost = Lost::default();
+        let end = Time::from_nanos(60_000_000_000);
+        simulation.sim.run_until(end, &mut lost);
+        assert_eq!(lost.0, 0, "with seed {seed}");
+    }
+}
+
+/// How often the SMF took a UPF for dead.
+#[derive(Default)]
+struct Lost(usize);
+
+impl Observer<AnyNode> for Lost {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        let EventKind::Reported(Event::Smf(said)) = &event.kind else {
+            return;
+        };
+        self.0 += usize::from(matches!(
+            said,
+            rusty_core_smf::Event::AssociationLost { .. }
+        ));
+    }
+}
+
+/// With a tenth of the phones, an AMF turns away as large a share of them as with all.
+#[test]
+fn few_phones_do_not_fill_a_function_by_chance() {
+    let registered = |scale: &str, count: usize, over: &str| {
+        let yaml = CROWD
+            .replacen("limits: {", &format!("limits: {{scale: {scale}, "), 1)
+            .replacen("count: 600", &format!("count: {count}"), 1)
+            .replacen("over: 4s", over, 1);
+        let mut simulation = simulation(&yaml);
+        let end = Time::from_nanos(200_000_000_000);
+        simulation.sim.run_until(end, &mut ());
+        let phones = simulation
+            .sim
+            .nodes()
+            .filter(|(_, node)| matches!(node, AnyNode::Phone(phone) if phone.is_registered()));
+        phones.count() * 100 / count
+    };
+    // It can serve about 14 phones in a second.
+    for (over, expected) in [("over: 100s", 98..=100), ("over: 30s", 60..=80)] {
+        for (scale, count) in [("100%", 1000), ("10%", 100)] {
+            let percent = registered(scale, count, over);
+            assert!(expected.contains(&percent), "{scale}, {over}: {percent}");
+        }
     }
 }

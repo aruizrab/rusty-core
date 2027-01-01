@@ -196,6 +196,10 @@ impl Amf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         let missing = self.missing_seats(supi, &admission.allowed);
+        let registers = admission.request.registered.is_none();
+        if registers && !missing.is_empty() && self.turns_away_from_slices(id, ctx) {
+            return;
+        }
         let Some((nsacf, operation)) = self.request_seats(supi, &missing) else {
             return self.accept_admitted(id, admission, k_gnb, ctx);
         };
