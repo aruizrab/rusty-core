@@ -203,6 +203,19 @@ impl Expected {
         }
     }
 
+    /// Whether neither the registration of a phone nor its sessions depend on this order.
+    fn is_apart(&mut self, node: NodeId, order: &Order) -> bool {
+        match order {
+            Order::Move { .. } | Order::ChangeData(_) => true,
+            Order::ChangeTraffic { .. } | Order::Phone(Command::EndTraffic { .. }) => {
+                // Any of its sessions can have traffic from now on.
+                self.changed_traffic.insert(node);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// A phone, or the network about it, is told this. `is_reaction` says whether that is because
     /// of something that happened at this very moment, and `asks_at_once` whether the phone can ask
     /// for data sessions now, or has to connect or register first.
@@ -212,13 +225,7 @@ impl Expected {
         (node, asks_at_once): (NodeId, bool),
         order: &Order,
     ) {
-        if matches!(order, Order::Move { .. } | Order::ChangeData(_)) {
-            // Neither its registration nor its sessions depend on that.
-            return;
-        }
-        if let Order::ChangeTraffic { .. } | Order::Phone(Command::EndTraffic { .. }) = order {
-            // Nor does this, but any of its sessions can have traffic from now on.
-            self.changed_traffic.insert(node);
+        if self.is_apart(node, order) {
             return;
         }
         if time != self.now.time {
