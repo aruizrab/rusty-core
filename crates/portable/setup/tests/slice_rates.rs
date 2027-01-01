@@ -299,10 +299,14 @@ fn the_most_important_flow_gets_in_first_after_a_handover() {
             "channel: 650000",
             "channel: 650000, limits: {cell: {downlink: 3Mbps}}",
         );
+    let in_cell_without_xn = in_cell
+        .replace("position: {x: 0, y: 0}", "position: {x: 0, y: 0}, xn: []")
+        .replace("    two_gnbs: 100%\n", "");
     for (yaml, full) in [
         (TWO_AT_ONCE, "SliceRate"),
         (&no_second(&without_xn), "SliceRate"),
         (&in_cell, "Cell"),
+        (&in_cell_without_xn, "Cell"),
     ] {
         let log = guarantees(yaml, go);
         let last = log.lines.last().map(String::as_str);
@@ -313,6 +317,23 @@ fn the_most_important_flow_gets_in_first_after_a_handover() {
             log.lines
         );
     }
+}
+
+/// The second gNB has room for one of them.
+#[test]
+fn the_session_with_the_most_important_flow_goes_to_the_second_gnb() {
+    let yaml = TWO_AT_ONCE
+        .replace(
+            "    slice_rate: {\"1\": {uplink: 3Mbps, downlink: 3Mbps}}\n",
+            "",
+        )
+        .replace(
+            "channel: 650000",
+            "channel: 650000, limits: {cell: {downlink: 3Mbps}}",
+        );
+    let yaml = yaml.replace("more: {at: 3s", "more: {at: 8s");
+    let log = guarantees(&yaml, "");
+    assert_eq!(log.lines, ["8 9 refused Cell"]);
 }
 
 /// Nothing can be full there, so the more important flow changes nothing.
