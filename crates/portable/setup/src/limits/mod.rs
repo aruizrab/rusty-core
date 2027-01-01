@@ -12,6 +12,7 @@ use rusty_core_gnb::{self as gnb, Downlink, Uplink};
 use rusty_core_limits::{Cell, Direction, Passed, Removed, Signal, delay_at};
 use rusty_core_node::{EventId, NodeId, Time};
 use rusty_core_radio::Level;
+use rusty_core_scenario::EventLimit;
 use rusty_core_sim::{Carried, Released, Report, Reports, pairs};
 use rusty_core_types::{
     Gather as _, Random,
@@ -174,6 +175,24 @@ pub enum Limit {
     Function,
     /// The user packets in a UPF.
     UserPlane,
+}
+
+impl Limit {
+    /// As a scenario calls it. `None` if it never gets full.
+    pub(crate) const fn in_words(self) -> Option<EventLimit> {
+        Some(match self {
+            Self::Downlink => EventLimit::Downlink,
+            Self::Uplink => EventLimit::Uplink,
+            Self::N2 => EventLimit::N2,
+            Self::N3 => EventLimit::N3,
+            Self::N4 => EventLimit::N4,
+            Self::N6 => EventLimit::N6,
+            Self::Xn => EventLimit::Xn,
+            Self::Sbi => return None,
+            Self::Function => EventLimit::Function,
+            Self::UserPlane => EventLimit::UserPlane,
+        })
+    }
 }
 
 /// What a limit did. The node of the event is where the limit is: the gNB of a cell, the sender on a link, or the
