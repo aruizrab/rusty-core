@@ -334,6 +334,7 @@ network:
 | `upfs` | Other UPFs to which it is connected (N9). It is enough if one of the two says so | None |
 | `slices` | The slices whose data sessions it takes. It gets none if it reaches no server | All |
 | `weight` | Its share of the data sessions, 0 to 65,535 | 1 |
+| `limits` | What its links can [carry](#limits-of-the-network), where that is not as in the section `limits` | As in the section |
 
 A server has no keys, so write `{}`. A network has at most 256 UPFs and 253 servers besides `internet`.
 
@@ -487,6 +488,8 @@ Without such a step, they may do the same as without a PCF.
 - The core changes an open one with its phone, its gNB and the UPF. In the events of a run, this is `PolicyChanged` or
   `PolicyReverted` of the PCF, `SessionChanged` of the phone and `DataSessionChanged` of the SMF.
 - The core does not call a phone without a connection for this. The data session changes when the phone uses it again.
+- During a handover through the AMF, the data session changes once that is over, or after 16 seconds if the AMF refused
+  it at once. A new `phone_rate` stops the handover instead, and the gNB begins another one.
 - If a fault loses what the PCF tells the SMF, the PCF repeats it after 2 seconds, and then after pauses twice as long.
   After more than eight minutes without an answer it gives up and reports `ChangeUnanswered`. Then the data session
   keeps what it has until the next change.
@@ -666,8 +669,8 @@ timeline:
   [rate](#rates-that-are-kept), `flow_rate` for that of a [flow of its own](#flows-of-their-own), `slice_rate` for that
   of a phone in a slice, and `included_data` for a phone that is stopped because its [data](#included-data) is used up.
   `{kind: limit, node: town, limit: downlink, name: Full}` waits until the cell of `town` is full.
-  [Datasets](datasets.md#limits) lists the names. The rows `Full` and `Free` of a cell or function have no `peer`. A
-  message that only waits has no row, so no step can wait for it. `validate` also refuses a limit that nothing in the
+  [Datasets](datasets.md#limits) lists the names. The rows `Full` and `Free` of a cell or function and
+  `Refused` of a cell have no `peer`. A message that only waits has no row, so no step can wait for it. `validate` also refuses a limit that nothing in the
   file sets. Each direction of a link counts for itself: `node` is who sends, `peer` who gets it.
 - **Only the simulation counts**, never a real clock. The same file and seed always give the same run.
 
@@ -1242,7 +1245,8 @@ timeline:
   guaranteed rate (TS 23.501 §5.15.13). Such a flow always gets what it is guaranteed, and the rest of the phone's traffic in the
   slice then gets less. So all that a phone is guaranteed in a slice has to fit into this rate. The gNB
   [refuses](#who-gets-in-when-a-cell-is-full) what is too much, also in an empty cell. `validate` refuses a contract
-  with a flow that fits in no slice, and prints a hint about flows that only fit alone or that a step asks for.
+  with a flow that fits in no slice or with rates for more than eight slices, because gNBs take no more of them
+  (TS 38.413 §9.3.1.231), and prints a hint about flows that only fit alone or that a step asks for.
 
 Prices will follow. [ADR 23](adr/0023-contracts.md) has the plan.
 
@@ -1460,7 +1464,7 @@ The key `handover` says what "clearly better" means, for example
 If the phone cannot go there, for example because the other gNB does not answer, it stays. Its gNB asks the
 same gNB again after 1 second at the earliest, and after each further failure waits twice as long, up to a
 minute. So a phone can stay for up to a minute after the other gNB works again. The wait ends early if a data
-session of the phone is opened or closed, or its rate limit changes.
+session of the phone is opened or closed, or its `phone_rate` changes.
 
 The new gNB takes the phone only if it proves that it has the right key. Both make that key on their own (TS 33.501
 §6.9.2), so a wrong one from the core makes the handover fail, and the phone connects again.
@@ -1774,11 +1778,22 @@ of its own. A packet takes as long as the slower of `packets` and `rate` says:
 - **Each number can be there alone.** `limits: {links: {n2: {delay: 5ms}}}` only makes messages on N2 take time.
 - **A gNB, or each one of a [group](#groups-of-gnbs), can have `limits` of its own**, for its cell and its links on `n2`, `n3` and `xn`. On `xn`, that is what it
   sends. Each number that it does not have is that of the section, and `none` takes a limit away.
+- **So can a [UPF](#upfs-and-servers)**, for its links on `n3`, `n4` and `n6`, for example because it stands near the gNBs and another one
+  far away:
+
+  ```yaml
+  upfs:
+    edge: {gnbs: [west], limits: {links: {n3: {delay: 1ms}}}}
+    central: {limits: {links: {n3: {delay: 10ms}, n4: {delay: 10ms}}}}
+  ```
+
+  On `n3`, each number that the gNB says itself counts first, then that of the UPF, then that of the section.
 - **Timers go on while messages wait** in a function. So whoever gets no answer asks again, and that makes a slow
   function slower.
 - **A message that takes less time can overtake another one** in a function that handles several at once.
 - **A function that restarts loses what waits in it.** What is still on its way to it arrives.
-- **A queue needs a rate**, or a time in a function, because nothing waits without one. For a step, another step can set it. A rate without a queue loses nothing, but the longer it is
+- **A queue needs a rate**, or a time in a function, because nothing waits without one. On N3, the gNB or the UPF can have it for a queue of the other, but one
+  in the section needs its rate there too. For a step, another step can set it. A rate without a queue loses nothing, but the longer it is
   too much, the longer everything waits.
 - **Signaling goes before user packets** in cells and on links. In cells, there is [more order](#who-goes-first-in-a-full-cell).
 - **`full_after`** in `limits` says after how long something that waits makes a limit [count as

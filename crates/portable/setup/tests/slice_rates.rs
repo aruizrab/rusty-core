@@ -49,6 +49,8 @@ struct Log {
     got: BTreeMap<bool, u64>,
     /// Which gNBs dropped something.
     dropped: BTreeSet<NodeId>,
+    /// In which slices.
+    slices: BTreeSet<u8>,
     paths: Vec<gnb::HandoverPath>,
 }
 
@@ -62,7 +64,7 @@ impl Observer<AnyNode> for Log {
                 *self.got.entry(second > 10).or_default() += amount.octets;
             }
             EventKind::Reported(Event::Gnb(gnb::Event::AboveRate { rate, slice, .. })) => {
-                assert_eq!(slice.unwrap().sst(), 1);
+                self.slices.insert(slice.unwrap().sst());
                 assert_eq!(*rate, gnb::Rate::Slice);
                 self.dropped.insert(event.node);
             }
@@ -93,6 +95,7 @@ fn both_gnbs_keep_a_phone_to_the_rate_of_its_slice() {
         let log = run(yaml);
         assert_eq!(log.paths, [path]);
         assert_eq!(log.dropped.len(), 2);
+        assert_eq!(log.slices, BTreeSet::from([1]));
         for (after, seconds) in [(false, 4), (true, 14)] {
             // Four megabits are 500,000 octets. What was not used before is used up by then.
             let each_second = log.got[&after] / seconds;
@@ -106,6 +109,43 @@ fn without_a_rate_of_the_slice_everything_arrives() {
     let log = run(&NETWORK.replace("{slice_rate: {\"1\": {downlink: 4Mbps}}}", "{}"));
     assert_eq!(log.dropped, BTreeSet::new());
     assert_eq!(log.got[&true], 14 * 800_000);
+}
+
+/// The slice that the phone wants is away when it registers, and there are as many rates as a gNB takes.
+#[test]
+fn a_slice_that_comes_later_has_its_rate_too() {
+    let slices: Vec<_> = (1..=8).map(|it| format!("\"{it}\"")).collect();
+    let rates: Vec<_> = (slices.iter().map(|it| format!("{it}: {{downlink: 1Mbps}}"))).collect();
+    let log = run(&format!(
+        r#"format: 2
+seed: 1
+network: {{plmn: 999-70, slices: [{}], nssf: {{}}}}
+gnbs: {{west: {{id: 000001/24, tracking_area: "000001"}}}}
+contracts:
+  c: {{slice_rate: {{{}}}}}
+phones: {{}}
+groups:
+  g:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [west]
+    requested_slices: ["8"]
+    contract: c
+    traffic: {{x: {{every: 100ms, downlink: {{packets: 50, octets: 1000}}}}}}
+timeline:
+  away: {{at: 0s, for: 10s, who: nssf, do: withdraw_slice, slice: "8"}}
+  start: {{at: 1s, who: g, do: register}}
+  open: {{at: 11s, who: g, do: open_session}}
+capture: {{interfaces: []}}
+stop: {{at: 30s}}
+"#,
+        slices.join(", "),
+        rates.join(", ")
+    ));
+    assert_eq!(log.slices, BTreeSet::from([8]));
+    // One megabit is 125,000 octets.
+    let each_second = log.got[&true] / 14;
+    assert!((122_000..=128_000).contains(&each_second), "{each_second}");
 }
 
 /// A phone with two gNBs, and a flow with 2 Mbit/s in each of its two data sessions. It may use 3 in the slice.

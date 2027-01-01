@@ -10,7 +10,7 @@ use rusty_core_codec::{
 };
 use rusty_core_types::{PduSessionId, Qfi};
 
-use crate::{Ctx, Event, Gnb, Rate, connections::Connection};
+use crate::{Ctx, Event, Gnb, Rate, connections::Connection, guarantees::is_kept};
 
 pub(crate) const fn in_direction(ambr: Ambr, way: Way) -> u64 {
     match way {
@@ -58,7 +58,6 @@ impl Gnb {
             });
         };
         let now = ctx.now();
-        let is_kept = (self.not_kept.iter()).all(|(place, _)| *place != (id, session, flow));
         let own = self.maximum_of(id, session, flow, way);
         let guaranteed = own.as_ref().map(|(rates, ..)| match way {
             Way::Uplink => rates.guaranteed_uplink.get(),
@@ -75,6 +74,7 @@ impl Gnb {
         // What does not pass one of them counts for none.
         let in_slice = slice.and_then(|slice| self.connections.in_slices.get_mut(id, slice));
         if let Some(in_slice) = in_slice {
+            let is_kept = is_kept(&self.not_kept, (id, session, flow));
             let rest = Example { amount, ..traffic };
             let less = in_slice.pass(
                 (session, flow),

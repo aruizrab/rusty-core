@@ -288,11 +288,11 @@ impl Amf {
         self.policies.limit(self.phones.supi(id)?)
     }
 
-    /// The most that a phone with these slices may use in each, for its gNB. That may include slices which it
-    /// may only use later, because its gNB would not hear of them then.
-    pub(crate) fn slice_rates_of(&self, id: AmfUeNgapId, allowed: &[Snssai]) -> Option<SliceRates> {
-        let rates = self.policies.slice_rates.get(&self.phones.supi(id)?)?;
-        rates.for_gnb(allowed)
+    /// The most that a phone may use in each slice, for its gNB. That includes slices which it may only use
+    /// later, because its gNB would not hear of them then.
+    pub(crate) fn slice_rates_of(&self, id: AmfUeNgapId) -> Option<SliceRates> {
+        let rates = self.policies.slice_rates.get(&self.phones.supi(id)?);
+        rates.cloned()
     }
 
     /// The limit for a gNB that sets a session up, unless it has it already (TS 38.413

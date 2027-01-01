@@ -775,6 +775,7 @@ fn takes_along_what_was_not_sent() {
         packet: IpPacket {
             octets: vec![1],
             stands_for: None,
+            departure: None,
         },
     };
     let nas = Uplink::Nas(NasPdu(vec![2]));

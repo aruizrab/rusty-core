@@ -90,6 +90,7 @@ impl Upf {
             let packet = IpPacket {
                 octets: packet.octets.to_vec(),
                 stands_for: packet.stands_for.map(Example::at_once),
+                departure: None,
             };
             buffer.waiting.push(Waiting { pdr, packet });
             self.waiting = memory;

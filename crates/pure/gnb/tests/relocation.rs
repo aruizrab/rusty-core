@@ -244,8 +244,8 @@ fn a_phone_finds_no_room() {
     let mut bench = small();
     bench.phone(OTHER_PHONE, connect());
     let did = bench.phone(PHONE, come(ResumeCause::Data));
-    assert_eq!(did[0], Did::Reported(Event::Full));
-    assert_eq!(did[1..], cannot());
+    assert_eq!(did[..2], [Event::Full, Event::Refused].map(Did::Reported));
+    assert_eq!(did[2..], cannot());
     // The core or a packet waits for this one.
     let did = bench.phone(PHONE, come(ResumeCause::Called));
     assert_eq!(did, asks(UeXnapId(1)));
@@ -253,8 +253,8 @@ fn a_phone_finds_no_room() {
     // One that is on its way counts too.
     let mut bench = asking_from(small(), ResumeCause::Data);
     let did = bench.phone(OTHER_PHONE, connect());
-    assert_eq!(did[0], Did::Reported(Event::Full));
-    let rejected = matches!(did[1], Did::ToPhone(_, Downlink::Reject { .. }));
+    assert_eq!(did[..2], [Event::Full, Event::Refused].map(Did::Reported));
+    let rejected = matches!(did[2], Did::ToPhone(_, Downlink::Reject { .. }));
     assert!(rejected, "{did:?}");
 }
 

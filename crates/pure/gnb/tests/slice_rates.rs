@@ -136,6 +136,7 @@ impl Phone {
 
     fn up(&mut self, number: u8, in_flow: u8, packets: u64) -> Passed {
         let packet = IpPacket {
+            departure: None,
             octets: b"packet".to_vec(),
             stands_for: Some(many(packets)),
         };

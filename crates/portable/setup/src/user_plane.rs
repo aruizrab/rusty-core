@@ -116,6 +116,11 @@ pub(crate) fn servers(network: &scenario::Network) -> Vec<Server> {
     [Server::internet()].into_iter().chain(named).collect()
 }
 
+/// The UPF with this place among those of a scenario, which the names order.
+pub(crate) const fn upf_node(number: u32) -> NodeId {
+    NodeId::new(UPF.group(), number)
+}
+
 /// The UPFs of a scenario, with the node, identity and address of each gNB.
 pub(crate) fn upfs(
     network: &scenario::Network,
@@ -135,7 +140,7 @@ pub(crate) fn upfs(
         let servers = servers.iter();
         let servers = servers.filter(|it| upf.servers.iter().any(|name| name.as_str() == it.name));
         UpfPlace {
-            node: NodeId::new(UPF.group(), number),
+            node: upf_node(number),
             name: name.to_string(),
             address: after(UPF_ADDRESS, number),
             gnbs: Gnbs::Listed(reached().map(|&(node, _, at)| (at, node)).gather()),
