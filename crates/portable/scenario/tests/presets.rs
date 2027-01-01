@@ -562,6 +562,14 @@ fn a_run_can_be_too_short_for_habits() {
         streams.join(", ")
     );
     assert_eq!(hint(&many, "12:00", "11min"), None);
+    // But not if phones seldom do what has these streams, and only for a minute: 0.1% of 1,000.
+    let seldom = many.replace("20h", "200h").replace(
+        "{work: {lasts: 1h",
+        "{rest: {lasts: 10min}, work: {lasts: 1min",
+    );
+    let seldom = seldom.strip_suffix('}').unwrap();
+    let seldom = format!("{seldom}, habits: {{all: {{spend: {{rest: \"99%\", work: \"1%\"}}}}}}}}");
+    assert_eq!(hint(&seldom, "12:00", "100min"), none);
     let attacks = own(", misbehave: {do: flood, every: 1s}");
     assert_eq!(hint(&attacks, "12:00", "1min"), None);
 }
