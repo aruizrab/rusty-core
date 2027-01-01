@@ -271,6 +271,7 @@ fn questions_about_a_subscription_are_saved_and_have_no_keys() {
             other: vec![],
         },
         default_qos: Some(DefaultQos {
+            priority: None,
             five_qi: FiveQi::new(9).unwrap(),
             arp: Arp {
                 priority: ArpPriority::new(8).unwrap(),

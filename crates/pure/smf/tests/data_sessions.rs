@@ -119,6 +119,7 @@ fn number() -> PduSessionId {
 
 fn qos(five_qi: u8) -> DefaultQos {
     DefaultQos {
+        priority: None,
         five_qi: FiveQi::new(five_qi).unwrap(),
         arp: Arp {
             priority: ArpPriority::new(8).unwrap(),
@@ -332,6 +333,7 @@ impl Core {
                     | Event::NothingToRelease { .. }
                     | Event::DataSessionChanged { .. }
                     | Event::DataSessionNotChanged { .. }
+                    | Event::GuaranteeChanged { .. }
                     | Event::UpfChosen { .. }
                     | Event::NoUpf { .. }
                     | Event::CannotProtect { .. }
@@ -2938,6 +2940,7 @@ fn data_arrives(core: &mut Core) -> Vec<upf::Event> {
     let packet = IpPacket {
         octets: echo.encode().unwrap(),
         stands_for: None,
+        departure: None,
     };
     core.network
         .arrive_at_upf(INTERNET, upf::Message::N6(packet));

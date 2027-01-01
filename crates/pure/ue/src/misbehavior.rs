@@ -272,6 +272,7 @@ impl Phone {
             let packet = IpPacket {
                 octets: nonsense(ctx),
                 stands_for: None,
+                departure: None,
             };
             let uplink = Uplink::Data {
                 session,

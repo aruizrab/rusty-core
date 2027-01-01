@@ -97,7 +97,7 @@ fn reads_rates_of_phones() {
 #[test]
 fn rejects_rates_of_phones_that_make_no_sense() {
     let alone = "`phone_rate` is about all data sessions of a phone, so it needs a step without \
-                 `slice`, `session_rate`, `five_qi` and `flows`";
+                 `slice`, `session_rate`, `five_qi`, `serving_priority` and `flows`";
     for (steps, word, message) in [
         (
             &["at: 1s, phone_rate: {}"][..],
@@ -186,7 +186,8 @@ fn rejects_changes_that_make_no_sense() {
     let known = "5, 6, 7, 8, 9, 10, 69, 70, 79, 80";
     let guaranteed =
         |number| format!("no 5QI {number} without a guaranteed rate, expected one of {known}");
-    let nothing = "this changes nothing, so add `session_rate`, `five_qi` or `flows`";
+    let nothing =
+        "this changes nothing, so add `session_rate`, `five_qi`, `serving_priority` or `flows`";
     for (steps, word, message) in [
         (
             &["slice: 9, at: 1s, five_qi: 5"][..],

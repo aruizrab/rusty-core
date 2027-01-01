@@ -334,7 +334,7 @@ fn a_policy_wins_over_a_contract() {
     assert_eq!(count(&run, (1_000, 5_000)), 5);
 }
 
-/// How many packets were in no flow that the UPF or the gNB knew.
+/// How many packets were in no flow that the UPF or the gNB knew, or did not get from one gNB to the other.
 #[derive(Default)]
 struct WithoutFlow(u64);
 
@@ -345,7 +345,9 @@ impl Observer<AnyNode> for WithoutFlow {
                 reason: upf::DropReason::NoMatch,
                 ..
             })
-            | Event::Gnb(gnb::Event::PacketDropped(gnb::DropReason::UnknownFlow)),
+            | Event::Gnb(gnb::Event::PacketDropped(
+                gnb::DropReason::UnknownFlow | gnb::DropReason::BetweenGnbs,
+            )),
         ) = &event.kind
         {
             self.0 += 1;
@@ -563,5 +565,52 @@ stop: {{at: 8s}}
 "
         );
         assert_eq!(without_flow(&yaml), 0, "{steps}");
+    }
+}
+
+/// The first gNB passes on what the UPF sent in a flow that begins, or just ended.
+#[test]
+fn a_flow_that_the_other_gnb_did_not_ask_for_loses_nothing() {
+    for (links, steps) in [
+        (
+            "n3: {delay: 20ms}",
+            "
+  one: {at: 5005ms, who: g, do: hand_over, to: gnb-1}
+  two: {at: 5005ms, who: g, do: hand_over, to: gnb-2}",
+        ),
+        (
+            "n2: {delay: 2ms}, n4: {delay: 5ms}, xn: {delay: 10ms}",
+            "
+  two: {at: 3996ms, who: g, do: add_second_gnb, to: gnb-2}",
+        ),
+    ] {
+        let yaml = format!(
+            "format: 2
+seed: 1
+network: {{plmn: 999-70, slices: [\"1\"], pcf: {{}}}}
+limits: {{links: {{{links}}}}}
+radio: {{environment: urban_macro, second_gnb: {{automatic: false}}}}
+gnbs:
+  gnb-1: {{id: 000001/24, tracking_area: \"000001\", position: {{x: 0, y: 0}}}}
+  gnb-2: {{id: 000002/24, tracking_area: \"000001\", position: {{x: 300, y: 0}}}}
+phones: {{}}
+groups:
+  g:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [gnb-1, gnb-2]
+    two_gnbs: 100%
+    open_session_after: 500ms
+    area: {{from: {{x: 100, y: 20}}, to: {{x: 110, y: 40}}}}
+    mobility: {{model: still}}
+    traffic: {{a: {{every: 5ms, downlink: {{size: 200B}}}}}}
+timeline:
+  start: {{at: 1s, who: g, do: register}}
+  flow: {{at: 4s, for: 1s, who: pcf, do: change_policy, flows: {{x: {{streams: [a], five_qi: 80}}}}}}{steps}
+capture: {{interfaces: []}}
+stop: {{at: 6s}}
+"
+        );
+        assert_eq!(without_flow(&yaml), 0, "{links}");
     }
 }

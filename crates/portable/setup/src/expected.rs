@@ -207,6 +207,20 @@ impl Expected {
         }
     }
 
+    /// Whether neither the registration of a phone nor its sessions depend on this order.
+    fn is_apart(&mut self, node: NodeId, order: &Order) -> bool {
+        match order {
+            Order::Move { .. } | Order::ChangeData(_) => true,
+            Order::ChangeTraffic { .. }
+            | Order::Phone(Command::ChangeTraffic { .. } | Command::EndTraffic { .. }) => {
+                // Any of its sessions can have traffic from now on.
+                self.changed_traffic.insert(node);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// A phone, or the network about it, is told this. `is_reaction` says whether that is because
     /// of something that happened at this very moment, and `asks_at_once` whether the phone can ask
     /// for data sessions now, or has to connect or register first.
@@ -216,7 +230,7 @@ impl Expected {
         (node, asks_at_once): (NodeId, bool),
         order: &Order,
     ) {
-        if self.changes_only_traffic(node, order) {
+        if self.is_apart(node, order) {
             return;
         }
         if time != self.now.time {
@@ -325,20 +339,6 @@ impl Expected {
         self.expect_lost_answers(node);
         if self.without_slices.contains_key(&node) || self.misbehave.contains(&node) {
             self.expect_anything(node);
-        }
-    }
-
-    /// Whether neither the registration of the phone nor its sessions depend on this.
-    fn changes_only_traffic(&mut self, node: NodeId, order: &Order) -> bool {
-        match order {
-            Order::Move { .. } | Order::ChangeData(_) => true,
-            Order::ChangeTraffic { .. }
-            | Order::Phone(Command::ChangeTraffic { .. } | Command::EndTraffic { .. }) => {
-                // Any of its sessions can have traffic from now on.
-                self.changed_traffic.insert(node);
-                true
-            }
-            _ => false,
         }
     }
 
@@ -749,6 +749,7 @@ mod tests {
         let packet = Message::N6(IpPacket {
             octets,
             stands_for: None,
+            departure: None,
         });
         let dropped = Event::from(gnb::Event::PacketDropped(gnb::DropReason::UnknownSession));
         let mut expected = after(1, &[]);

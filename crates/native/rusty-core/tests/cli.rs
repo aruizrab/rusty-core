@@ -2090,11 +2090,11 @@ fn an_interrupted_restore_leaves_nothing() {
 /// The last measurements come with the end.
 #[test]
 fn an_event_can_come_with_the_end() {
-    let (_, _, answers) = enter("event 329\n", &["play", PING]);
+    let (_, _, answers) = enter("event 333\n", &["play", PING]);
     assert!(answers.contains("ended at 5"), "{answers}");
     assert!(!answers.contains("before event"), "{answers}");
-    let (_, _, answers) = enter("event 330\n", &["play", PING]);
-    assert!(answers.contains("the run ended before event 330"));
+    let (_, _, answers) = enter("event 334\n", &["play", PING]);
+    assert!(answers.contains("the run ended before event 334"));
 }
 
 #[test]

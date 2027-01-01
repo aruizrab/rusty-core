@@ -124,6 +124,7 @@ impl Bench {
             packet: IpPacket {
                 octets,
                 stands_for: None,
+                departure: None,
             },
         })
     }

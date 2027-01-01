@@ -479,6 +479,7 @@ pub(crate) fn packet() -> IpPacket {
     IpPacket {
         octets: b"packet".to_vec(),
         stands_for: None,
+        departure: None,
     }
 }
 

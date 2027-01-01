@@ -67,6 +67,8 @@ jobs:
       - run: cargo run --locked -- sim scenarios/calls.yaml
       - run: cargo run --locked -- sim scenarios/included-data.yaml
       - run: cargo run --locked -- sim scenarios/crowded-cell.yaml
+      - run: cargo run --locked -- sim scenarios/full-cell.yaml
+      - run: cargo run --locked -- sim scenarios/emergency-crews.yaml
       - run: cargo run --locked -- sim scenarios/busy-core.yaml
       - run: cargo run --locked -- sim scenarios/outage.yaml
       - run: cargo run --locked -- sim scenarios/traffic.yaml

@@ -1159,15 +1159,15 @@ fn a_full_gnb_takes_no_phone() {
     request.source_id = UeXnapId(10);
     request.context.amf_ue_id = amf_id(8);
     let done = xn(&mut bench, OTHER_GNB, request);
-    assert_eq!(done[0], Did::Reported(Event::Full));
-    let Did::ToGnb(_, xnap::Message::HandoverPreparationFailure(failure)) = &done[1] else {
+    assert_eq!(done[..2], [Event::Full, Event::Refused].map(Did::Reported));
+    let Did::ToGnb(_, xnap::Message::HandoverPreparationFailure(failure)) = &done[2] else {
         panic!("{done:?}");
     };
     let cause = radio(CauseRadioNetwork::NoRadioResourcesAvailableInTargetCell);
     assert_eq!(failure.cause, Some(cause));
     let did = bench.phone(OTHER_PHONE, connect());
     assert!(matches!(
-        did[0],
+        did[1],
         Did::ToPhone(_, Downlink::Reject { wait: Some(1..=16) })
     ));
 }

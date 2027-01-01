@@ -717,6 +717,7 @@ mod modification {
                 packet: IpPacket {
                     octets: b"packet".to_vec(),
                     stands_for: None,
+                    departure: None,
                 },
             };
             let did = bench.phone(PHONE, packet);

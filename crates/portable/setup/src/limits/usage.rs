@@ -294,14 +294,14 @@ mod tests {
 
     #[test]
     fn packets_of_a_burst_come_and_go_one_after_the_other() {
-        let example = |packets, before, over| {
+        let example = |packets, before, over: u32| {
             Some(Example {
                 amount: Amount {
                     packets,
                     octets: packets * 100,
                 },
                 before,
-                over_ns: over * MILLISECOND,
+                over_ns: over * 1_000_000,
             })
         };
         let time = |now, before, sent| {

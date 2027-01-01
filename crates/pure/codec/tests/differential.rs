@@ -158,7 +158,7 @@ fn flow_parameters(dropped: bool) -> [(u64, QosFlowLevelQosParameters); 2] {
         maximum_flow_bit_rate_ul: BitRate(129_000),
         guaranteed_flow_bit_rate_dl: BitRate(64_000),
         guaranteed_flow_bit_rate_ul: BitRate(65_000),
-        notification_control: is_dropped.then_some(NotificationControl::notification_requested),
+        notification_control: Some(NotificationControl::notification_requested),
         maximum_packet_loss_rate_dl: is_dropped.then_some(PacketLossRate(1000)),
         maximum_packet_loss_rate_ul: is_dropped.then_some(PacketLossRate(0)),
         ie_extensions: None,
@@ -166,7 +166,7 @@ fn flow_parameters(dropped: bool) -> [(u64, QosFlowLevelQosParameters); 2] {
     let parameters = |five_qi, level, capability, vulnerability| QosFlowLevelQosParameters {
         qos_characteristics: QosCharacteristics::nonDynamic5QI(NonDynamic5QIDescriptor {
             five_qi: FiveQI(five_qi),
-            priority_level_qos: dropped.then_some(PriorityLevelQos(127)),
+            priority_level_qos: (five_qi == 254).then_some(PriorityLevelQos(127)),
             averaging_window: dropped.then_some(AveragingWindow(2000)),
             maximum_data_burst_volume: dropped.then_some(MaximumDataBurstVolume(4095)),
             ie_extensions: None,
@@ -351,6 +351,28 @@ fn modify_response_transfer() -> Vec<u8> {
         ])),
         additional_dl_qos_flow_per_tnl_information: None,
         qos_flow_failed_to_add_or_modify_list: Some(QosFlowListWithCause(vec![failed])),
+        ie_extensions: None,
+    })
+    .unwrap()
+}
+
+fn notify_transfer() -> Vec<u8> {
+    let notified = |id, notification_cause| QosFlowNotifyItem {
+        qos_flow_identifier: QosFlowIdentifier(id),
+        notification_cause,
+        ie_extensions: None,
+    };
+    let released = QosFlowWithCauseItem {
+        qos_flow_identifier: QosFlowIdentifier(63),
+        cause: Cause::radioNetwork(CauseRadioNetwork::not_supported_5QI_value),
+        ie_extensions: None,
+    };
+    oxirush_ngap::encode(&PDUSessionResourceNotifyTransfer {
+        qos_flow_notify_list: Some(QosFlowNotifyList(vec![
+            notified(1, NotificationCause::not_fulfilled),
+            notified(2, NotificationCause::fulfilled),
+        ])),
+        qos_flow_released_list: Some(QosFlowListWithCause(vec![released])),
         ie_extensions: None,
     })
     .unwrap()
@@ -1297,6 +1319,13 @@ fn theirs() -> Vec<NGAPPDU<'static>> {
             PDUSessionResourceNotify,
             AMF_UE_NGAP_ID(AMF_UE_ID),
             RAN_UE_NGAP_ID(RAN_UE_ID),
+            PDUSessionResourceNotifyList(PDUSessionResourceNotifyList(vec![
+                PDUSessionResourceNotifyItem {
+                    pdu_session_id: PDUSessionID(6),
+                    pdu_session_resource_notify_transfer: notify_transfer().into(),
+                    ie_extensions: None,
+                }
+            ])),
             PDUSessionResourceReleasedListNot(PDUSessionResourceReleasedListNot(vec![
                 PDUSessionResourceReleasedItemNot {
                     pdu_session_id: PDUSessionID(5),
@@ -1505,7 +1534,7 @@ fn additions_of_a_later_release() {
     assert_eq!(error.elements()[0].id, 999);
 }
 
-/// What replaces the values of a 5QI, hints about the traffic, the number of a 4G
+/// What replaces other values of a 5QI than its priority, hints about the traffic, the number of a 4G
 /// bearer and the direction of a flow.
 #[test]
 fn dropped_parts_of_flows_change_nothing() {
@@ -1549,6 +1578,7 @@ proptest! {
         failure in common::any::setup_failure_transfer(),
         change in common::any::modify_request_transfer(),
         changed in common::any::modify_response_transfer(),
+        notified in common::any::notify_transfer(),
         moved in common::any::modify_indication_transfer(),
         confirmed in common::any::modify_confirm_transfer(),
         accepted in common::any::handover_accepted_transfer(),
@@ -1577,6 +1607,7 @@ proptest! {
         prop_assert!(deviations.is_empty());
         check!(change, PDUSessionResourceModifyRequestTransfer);
         check!(changed, PDUSessionResourceModifyResponseTransfer);
+        check!(notified, PDUSessionResourceNotifyTransfer);
         check!(moved, PDUSessionResourceModifyIndicationTransfer);
         check!(confirmed, PDUSessionResourceModifyConfirmTransfer);
         check!(accepted, HandoverRequestAcknowledgeTransfer);

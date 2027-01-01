@@ -309,7 +309,11 @@ fn counts_what_a_packet_stands_for() {
     };
     let stands_for = Some(amount.into());
     let octets = to_phone();
-    let message = Message::N6(IpPacket { octets, stands_for });
+    let message = Message::N6(IpPacket {
+        octets,
+        stands_for,
+        departure: None,
+    });
     let sent = (upf.upf.bench).input(Input::Message {
         from: INTERNET,
         message,
@@ -344,6 +348,7 @@ fn what_is_above_a_rate_does_not_count() {
     let message = Message::N6(IpPacket {
         octets: to_phone(),
         stands_for: Some(packets(100).into()),
+        departure: None,
     });
     let from = INTERNET;
     let sent = upf.upf.bench.input(Input::Message { from, message });

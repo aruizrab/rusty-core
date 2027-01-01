@@ -13,7 +13,7 @@ use rusty_core_limits::{Cell, Direction, Passed, Removed, Signal, delay_at};
 use rusty_core_node::{EventId, NodeId, Time};
 use rusty_core_radio::Level;
 use rusty_core_scenario::EventLimit;
-use rusty_core_sim::{Carried, Released, Report, Reports, pairs};
+use rusty_core_sim::{Carried, Nodes, Released, Report, Reports, pairs};
 use rusty_core_types::{
     Gather as _, Random,
     collections::{BTreeMap, BTreeSet},
@@ -27,11 +27,12 @@ use self::{
     functions::Functions,
     links::Links,
     load::{Load, cut, packet, sent_over, stands_for},
+    priority::{Guarantees, Priority, SIGNALING, USUAL},
     usage::{take_ended, time_there},
 };
 pub(crate) use self::{fullness::Where as Place, load::encoded_octets, usage::Usage};
 
-use crate::{Event, Message};
+use crate::{AnyNode, Event, Message};
 
 pub(crate) mod changes;
 mod fullness;
@@ -39,6 +40,7 @@ mod functions;
 mod links;
 mod load;
 mod pipe;
+mod priority;
 mod scenario;
 mod usage;
 
@@ -46,11 +48,6 @@ pub(crate) use scenario::{limits_of, network_limits};
 
 /// With so many arrivals or fewer, nobody looks for those that have passed.
 const LEAST_ARRIVALS: usize = 1024;
-
-/// Signaling goes before everything else, and is never dropped.
-const SIGNALING: u8 = 0;
-/// All user packets, until the message for a phone says to which flow a packet belongs.
-const DATA: u8 = 1;
 
 /// What carries something for which there is no limit any more, while something still waits before it. It takes less
 /// than a nanosecond for each packet.
@@ -70,6 +67,16 @@ pub struct CellLimits {
     /// The most phones that can be connected. Those that the network calls, emergency calls and priority
     /// users get in anyway.
     pub phones: Option<u32>,
+}
+
+impl CellLimits {
+    /// What the gNB has to know, so that it guarantees no more.
+    pub(crate) const fn capacity(&self) -> gnb::Capacity {
+        gnb::Capacity {
+            downlink: self.downlink,
+            uplink: self.uplink,
+        }
+    }
 }
 
 /// What one link can carry in each direction, apart from the other one. What is absent has no limit.
@@ -148,6 +155,10 @@ pub struct NetworkLimits {
     /// The links of single gNBs, instead of what holds for all of a kind: N2, N3, and what they send on Xn. A kind that
     /// is absent has no limits there.
     pub of_gnbs: BTreeMap<NodeId, BTreeMap<LinkKind, LinkLimits>>,
+    /// The links of single UPFs, in the same way: N3, N4 and N6. On N3, they count before those of gNBs.
+    pub of_upfs: BTreeMap<NodeId, BTreeMap<LinkKind, LinkLimits>>,
+    /// The links on N3 between a gNB and a UPF, where neither of the two says everything.
+    pub of_pairs: BTreeMap<(NodeId, NodeId), LinkLimits>,
     /// The core functions.
     pub functions: BTreeMap<NodeId, FunctionLimits>,
 }
@@ -347,6 +358,7 @@ struct CellState {
 #[derive(Clone, Serialize, Deserialize)]
 struct Side {
     cell: Cell<NodeId, Waiting>,
+    guarantees: Guarantees,
     fullness: Fullness,
     /// Its entry in the wakes.
     wake: Option<Time>,
@@ -369,7 +381,8 @@ const fn varies(delay: Random) -> bool {
 impl Limits {
     pub(crate) fn new(limits: &NetworkLimits, full_after: Duration, seed: u64) -> Self {
         let of_gnbs = limits.of_gnbs.values();
-        let mut links = of_gnbs.chain([&limits.links]).flat_map(BTreeMap::values);
+        let own = of_gnbs.chain(limits.of_upfs.values());
+        let mut links = own.chain([&limits.links]).flat_map(BTreeMap::values);
         let mut of_cells = limits.cells.values();
         let varies =
             links.any(|link| varies(link.delay)) || of_cells.any(|cell| varies(cell.delay));
@@ -401,8 +414,14 @@ impl Limits {
     }
 
     /// A step begins or is undone. If it changes limits, what waits already goes on with the new ones, and nothing of it
-    /// is lost. The answer is what to tell a gNB that takes more or fewer phones from now on.
-    pub(crate) fn step(&mut self, now: Time, step: u32, holds: bool) -> Option<(NodeId, Message)> {
+    /// is lost. The answer is what to tell a gNB if it takes more or fewer phones or guarantees from now on. It is never
+    /// empty.
+    pub(crate) fn step(
+        &mut self,
+        now: Time,
+        step: u32,
+        holds: bool,
+    ) -> Option<(NodeId, Vec<Message>)> {
         self.last_arrivals.retain(|_, last| *last > now);
         match self.changes.about(step)? {
             About::Cell(gnb) => {
@@ -414,8 +433,13 @@ impl Limits {
                 for direction in [Direction::Down, Direction::Up] {
                     self.wake_later(gnb, direction);
                 }
-                let command = gnb::Command::TakePhones(limits.phones);
-                (limits.phones != before.phones).then(|| (gnb, command.into()))
+                let phones = (limits.phones != before.phones)
+                    .then_some(gnb::Command::TakePhones(limits.phones));
+                let carries = (limits.capacity() != before.capacity())
+                    .then(|| gnb::Command::Carry(limits.capacity()));
+                let commands = phones.into_iter().chain(carries).map(Message::from);
+                let commands: Vec<_> = commands.collect();
+                (!commands.is_empty()).then_some((gnb, commands))
             }
             About::Links(links) => {
                 self.changes.turn(step, holds);
@@ -430,10 +454,18 @@ impl Limits {
         }
     }
 
-    /// What to tell a gNB about how many phones it takes now, if steps can change that.
-    pub(crate) fn phones_of(&self, gnb: NodeId) -> Option<Message> {
-        let limits = self.cells.get(&gnb).filter(|_| self.changes.has_cells())?;
-        Some(gnb::Command::TakePhones(limits.limits.phones).into())
+    /// What to tell a gNB that starts again about its cell, if steps can change that: how many phones it takes now,
+    /// and how much it guarantees. It still goes by what it heard before it was off.
+    pub(crate) fn told_at_start(
+        &self,
+        gnb: NodeId,
+    ) -> impl DoubleEndedIterator<Item = Message> + use<> {
+        let cell = self.cells.get(&gnb).filter(|_| self.changes.has_cells());
+        let commands = cell.map(|cell| {
+            let phones = gnb::Command::TakePhones(cell.limits.phones);
+            [phones, gnb::Command::Carry(cell.limits.capacity())]
+        });
+        commands.into_iter().flatten().map(Message::from)
     }
 
     /// The seed of the delays that vary.
@@ -567,6 +599,7 @@ impl Limits {
         now: Time,
         at: Time,
         carried: Carried<Message>,
+        nodes: &dyn Nodes<AnyNode>,
         reports: &mut Reports<'_, Event>,
     ) -> Option<(Time, Carried<Message>)> {
         self.take_back_from(now, reports);
@@ -612,12 +645,13 @@ impl Limits {
             self.connecting.insert((gnb, phone));
         }
         let signal = signal(&self.signals, phone, (gnb, direction));
+        let priority = Priority::of(&carried.message, (gnb, phone), nodes);
         let queue = state.limits.queue;
         let side = state.side(direction)?;
         side.push(
             now,
             (gnb, phone, direction),
-            carried,
+            (carried, priority),
             (queue, signal, self.full_after),
             reports,
         );
@@ -656,6 +690,7 @@ impl Limits {
     pub(crate) fn release(
         &mut self,
         now: Time,
+        nodes: &dyn Nodes<AnyNode>,
         reports: &mut Reports<'_, Event>,
     ) -> Option<Released<Message>> {
         self.take_back_from(now, reports);
@@ -663,7 +698,7 @@ impl Limits {
             return Some(Released::Left(since, carried));
         }
         if let Some((_, carried)) = self.delayed.pop_front_if(|(time, _)| *time <= now) {
-            let left = self.leave(now, now, carried, reports);
+            let left = self.leave(now, now, carried, nodes, reports);
             return left.map(|(at, carried)| Released::Left(at, carried));
         }
         if self.functions.next_time().is_some_and(|time| time <= now) {
@@ -729,6 +764,7 @@ impl Limits {
         let Some(side) = &mut state.down else {
             return lost;
         };
+        side.guarantees = Guarantees::default();
         for Removed { before, item } in side.cell.remove_all(now) {
             side.fullness.leaves(item.too_long, item.carried.cause);
             let mut carried = item.carried;
@@ -813,6 +849,7 @@ impl Limits {
         }
         let signals = &self.signals;
         let signal_of = |phone| signal(signals, phone, (gnb, direction));
+        side.guarantees.forget(phone);
         for Removed { before, item } in side.cell.remove(now, phone, signal_of) {
             side.fullness.leaves(item.too_long, item.carried.cause);
             let mut carried = item.carried;
@@ -886,7 +923,7 @@ impl CellState {
     fn change(&mut self, now: Time, limits: CellLimits) {
         self.limits = limits;
         // What comes from the core has often waited on a link before.
-        let down = |rate| Cell::that_remembers(rate, DATA);
+        let down = |rate| Cell::that_remembers(rate, USUAL);
         for (side, rate, new) in [
             (&mut self.down, limits.downlink, down as fn(_) -> _),
             (&mut self.up, limits.uplink, Cell::new),
@@ -904,6 +941,7 @@ impl Side {
     fn new(cell: Cell<NodeId, Waiting>) -> Self {
         Self {
             cell,
+            guarantees: Guarantees::default(),
             fullness: Fullness::default(),
             wake: None,
         }
@@ -919,16 +957,16 @@ impl Side {
         &mut self,
         now: Time,
         (gnb, phone, direction): (NodeId, NodeId, Direction),
-        carried: Carried<Message>,
+        (carried, priority): (Carried<Message>, Option<Priority>),
         (queue, signal, full_after): (Option<u64>, Signal, Duration),
         reports: &mut Reports<'_, Event>,
     ) {
         let load = Load::of(&carried.message);
-        let (level, queue) = if packet(&carried.message).is_some() {
-            (DATA, queue)
-        } else {
-            (SIGNALING, None)
-        };
+        let traffic = load.traffic();
+        let guarantees = &mut self.guarantees;
+        let (level, queue) = priority.map_or((SIGNALING, None), |priority| {
+            (guarantees.level(now, priority, traffic), queue)
+        });
         // Those that come together wait for each other, so the last one counts.
         let alone = self.cell.time_alone(load.of_one(), signal);
         let too_long = now.after(alone).after(full_after);
@@ -940,6 +978,10 @@ impl Side {
                 let (octets, carried) =
                     fullness.admit((at, phone), carried, load, room, reports)?;
                 fullness.enters(too_long, carried.cause);
+                if let Some(priority) = priority {
+                    let amount = Load::of(&carried.message).amount;
+                    guarantees.use_up(now, (priority, level), traffic, amount);
+                }
                 fullness.usage.comes(now, octets, carried.cause);
                 let waiting = Waiting {
                     carried,
@@ -1209,6 +1251,7 @@ mod tests {
                     }
                     .into(),
                 ),
+                departure: None,
             },
         })
     }
@@ -1385,6 +1428,7 @@ mod tests {
             *packet = IpPacket {
                 octets: vec![0; 1001],
                 stands_for: None,
+                departure: None,
             };
         }
         let log = log(sim(), vec![(PHONES[0], whole)]);

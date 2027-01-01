@@ -89,7 +89,7 @@ milestones() { # text below the heading
 expect "milestones end at the next chapter" $'One: Text\nTwo: More' "$(milestones 'Intro\n\n### One\n\nText\n\n### Two\n\nMore\n')"
 expect "a relative link in a milestone is refused" refused "$(milestones '\n### One\n\n[here](x.md)\n')"
 expect "a file without milestones is refused" refused "$(milestones 'Intro\n')"
-expect "the milestones in the goals can be copied" 28 "$(scripts/sync-milestones.sh --print | wc -l)"
+expect "the milestones in the goals can be copied" 29 "$(scripts/sync-milestones.sh --print | wc -l)"
 # shellcheck disable=SC2317,SC2329 # The script under test calls it.
 gh() { # stands in for GitHub, which has the first milestone and one that is not in the file
   if [[ $* == *per_page* ]]; then
@@ -104,7 +104,7 @@ export calls
 export -f gh
 synced=$(GH_REPO=a/b scripts/sync-milestones.sh)
 unset -f gh
-expect "a milestone is updated if it exists and created if not" "1 -X PATCH repos/a/b/milestones/7,27 -X POST repos/a/b/milestones" \
+expect "a milestone is updated if it exists and created if not" "1 -X PATCH repos/a/b/milestones/7,28 -X POST repos/a/b/milestones" \
   "$(sort "$calls" | uniq -c | sed 's/^ *//' | paste -sd ,)"
 expect "a milestone that is not in the file is reported" "::warning::Old is not in docs/goals.md. Was it renamed there?" "$(grep :: <<<"$synced")"
 rm "$goals" "$calls"
@@ -210,7 +210,7 @@ expect "one that only uses a release is not" "" "$(builds "$page")"
 rm "$page"
 mapfile -t pages < <(sed -n '/^## Use it$/,/^## Understand it$/ s,^- \[[^]]*\](\([a-z-]*\.md\)).*,docs/\1,p' docs/README.md)
 expect "the guides for users build nothing, except in these sections" \
-  "docs/ai-agents.md: Build it from a clone,docs/browser.md: Build it,docs/performance.md: Repeat it,docs/performance.md: Phones that move,docs/performance.md: Packets of phones in real networks,docs/container.md: Build it yourself" \
+  "docs/ai-agents.md: Build it from a clone,docs/browser.md: Build it,docs/performance.md: Repeat it,docs/performance.md: Phones that move,docs/performance.md: With limits,docs/performance.md: Packets of phones in real networks,docs/container.md: Build it yourself" \
   "$(builds README.md "${pages[@]}")"
 
 guide=$(mktemp)

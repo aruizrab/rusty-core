@@ -194,7 +194,11 @@ impl Running {
     /// The data network sends a packet.
     pub(crate) fn downlink(&mut self, octets: Vec<u8>) -> Vec<(NodeId, Message)> {
         let stands_for = None;
-        let message = Message::N6(IpPacket { octets, stands_for });
+        let message = Message::N6(IpPacket {
+            octets,
+            stands_for,
+            departure: None,
+        });
         let from = INTERNET;
         self.bench.input(Input::Message { from, message })
     }
@@ -305,6 +309,7 @@ pub(crate) fn on_n6(to: NodeId, packet: &[u8]) -> (NodeId, Message) {
     let packet = IpPacket {
         octets: packet.to_vec(),
         stands_for: None,
+        departure: None,
     };
     (to, Message::N6(packet))
 }
@@ -682,6 +687,7 @@ fn packets_go_to_the_part_of_the_network_where_the_receiver_is() {
         let packet = IpPacket {
             octets: to_phone(),
             stands_for: None,
+            departure: None,
         };
         let message = Message::N6(packet);
         assert_eq!(upf.bench.input(Input::Message { from, message }).len(), 1);
@@ -706,6 +712,7 @@ fn packets_from_an_unknown_network_are_ignored() {
     let message = Message::N6(IpPacket {
         octets: to_phone(),
         stands_for: None,
+        departure: None,
     });
     let from = NodeId::new(4, 7);
     assert_eq!(upf.bench.input(Input::Message { from, message }), []);
@@ -749,12 +756,17 @@ fn examples_are_counted_for_all_that_they_stand_for() {
         upf.bench.input(Input::Message { from: GNB, message })
     };
     let octets = from_phone();
-    let expected = Message::N6(IpPacket { octets, stands_for });
+    let expected = Message::N6(IpPacket {
+        octets,
+        stands_for,
+        departure: None,
+    });
     assert_eq!(from_gnb(&mut upf, &from_phone()), [(INTERNET, expected)]);
 
     let message = Message::N6(IpPacket {
         octets: to_phone(),
         stands_for,
+        departure: None,
     });
     let from = INTERNET;
     let sent = upf.bench.input(Input::Message { from, message });

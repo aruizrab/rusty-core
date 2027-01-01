@@ -308,6 +308,7 @@ mod tests {
         let packet = IpPacket {
             octets: vec![0xFF; 3],
             stands_for: None,
+            departure: None,
         };
         for message in [
             Message::N3(datagram()),
