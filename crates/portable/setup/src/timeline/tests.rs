@@ -44,6 +44,10 @@ impl Nodes<AnyNode> for Nobody {
     fn node(&self, _: NodeId) -> Option<&AnyNode> {
         None
     }
+
+    fn all(&self) -> Box<dyn Iterator<Item = (NodeId, &AnyNode)> + '_> {
+        Box::new(std::iter::empty())
+    }
 }
 
 impl Run {

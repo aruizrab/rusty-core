@@ -1,5 +1,6 @@
 //! Opens a data session (TS 23.502 §4.3.2.2.1, TS 24.501 §6.4.1).
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::time::Duration;
 
@@ -8,7 +9,7 @@ use rusty_core_codec::{
         NasContainer, Side,
         sm::{self, EstablishmentReject, SmCause, Status, Transaction},
     },
-    ngap::{Cause, SetupResponseTransfer},
+    ngap::{Cause, CauseRadioNetwork, SetupResponseTransfer},
     pfcp::{CreatedPdr, Seid, Tunnel},
     sbi::{
         Life, Request, RequestId,
@@ -21,8 +22,8 @@ use rusty_core_node::{Ctx, NodeId, Time};
 use rusty_core_types::{Dnn, PduSessionId, Supi};
 
 use super::{
-    Asker, DataSession, End, Offer, Stage, Switched, UserPlane, Way, answer_other_session,
-    answer_unreadable, encode, modification::is_handover, protection::is_unprotected, update_error,
+    Asker, DataSession, End, Offer, Stage, UserPlane, Way, answer_other_session, answer_unreadable,
+    encode, modification::is_handover, protection::is_unprotected, update_error,
 };
 use crate::{
     DataNetwork, Event, NoUpf, NotSent, Smf, Timer,
@@ -122,6 +123,8 @@ impl Smf {
             timer: Some(ctx.set_timer(UDM_TIMEOUT, Timer::DataSession(id))),
             question: None,
             data_waits: false,
+            in_vain: 0,
+            drops: false,
             call: None,
             user_plane: None,
             for_gnb: None,
@@ -130,7 +133,7 @@ impl Smf {
             handover: None,
             relay: None,
         };
-        self.data_sessions.contexts.insert(id, data);
+        self.data_sessions.contexts.insert(id, Box::new(data));
         let of_phone = self.data_sessions.by_phone.entry(supi).or_default();
         of_phone.insert(session, id);
         let operation = GetSessionData { supi, slice, dnn };
@@ -213,14 +216,14 @@ impl Smf {
         let terms = result
             .map_err(Refusal::by_udm)
             .and_then(|subscription| self.decide(id, wish, &subscription));
-        if let Ok(terms) = terms
+        if let Ok(terms) = &terms
             && self.ask_for_policy(id, terms, ctx)
         {
             // The timer goes on.
             if let Some(session) = self.data_sessions.contexts.get_mut(&id) {
                 session.stage = Stage::Authorizing {
                     create,
-                    terms,
+                    terms: terms.clone(),
                     newer: None,
                 };
             }
@@ -293,7 +296,8 @@ impl Smf {
         let (supi, number) = (session.supi, session.session);
         let (slice, dnn) = (session.slice, session.dnn.clone());
         let policy = session.policy.as_deref();
-        let counted = policy.and_then(|policy| Some((policy.reference, policy.threshold?)));
+        let is_open = !policy.is_some_and(|policy| policy.is_stopped);
+        let counted = policy.and_then(|policy| Some((policy.reference, policy.monitoring?)));
         let no_upf = Refusal::new(
             nsmf::Error::PeerNotResponding,
             SmCause::InsufficientResources,
@@ -326,17 +330,18 @@ impl Smf {
             NoUpf::NoAddresses => no_address,
         })?;
 
+        let first_place = self.data_sessions.first_place;
         let pools = self.data_sessions.pools.entry(slice).or_default();
         let pools = pools.entry(dnn.clone()).or_default();
         let pool = pools.entry(upf).or_default();
-        let address = pool.take(addresses).ok_or(no_address)?;
+        let address = pool.take(addresses, first_place).ok_or(no_address)?;
         // The message can only fail if a rate cannot be written.
         let accept = rules::accept(&terms, address, slice, dnn.clone());
         let session = self.data_sessions.contexts.get_mut(&id);
         let accept = session.and_then(|session| session.message(Some(session.transaction), accept));
         let result = accept.ok_or(failure).and_then(|accept| {
-            let threshold = counted.map(|(_, threshold)| threshold);
-            let rules = rules::user_plane(address, &dnn, terms.ambr, threshold);
+            let monitoring = counted.map(|(_, monitoring)| monitoring);
+            let rules = rules::user_plane(address, &dnn, &terms, is_open, monitoring);
             let seid = self
                 .establish(upf, rules, ctx)
                 .map_err(|error| match error {
@@ -363,8 +368,11 @@ impl Smf {
         self.data_sessions.user_planes.insert(seid, plane);
         if let Some(session) = self.data_sessions.contexts.get_mut(&id) {
             session.user_plane = Some(seid);
-            if let Some((policy, threshold)) = counted {
-                self.start_counting((id, seid), policy, Some(threshold));
+            if let Some(policy) = session.policy.as_deref_mut() {
+                policy.has_open_gates = is_open;
+            }
+            if let Some((policy, monitoring)) = counted {
+                self.start_counting((id, seid), policy, Some(monitoring));
             }
         }
         Ok(Stage::Creating {
@@ -379,12 +387,13 @@ impl Smf {
     /// Returns whether it does.
     pub(super) fn try_again(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) -> bool {
         let session = self.data_sessions.contexts.get(&id);
-        let Some(&Stage::Creating { terms, until, .. }) = session.map(|session| &session.stage)
+        let Some(Stage::Creating { terms, until, .. }) = session.map(|session| &session.stage)
         else {
             return false;
         };
-        let is_possible = ctx.now() < until;
+        let is_possible = ctx.now() < *until;
         if is_possible {
+            let (terms, until) = (terms.clone(), *until);
             self.forget_counting(id);
             self.create_again(id, terms, until, ctx);
         }
@@ -434,8 +443,8 @@ impl Smf {
     pub(crate) fn end_waiting(&mut self, upf: NodeId, ctx: &mut Ctx<'_, Self>) {
         self.returning.remove(&upf);
         let all = self.data_sessions.contexts.iter();
-        let waiting = all.filter_map(|(id, session)| match session.stage {
-            Stage::Waiting { terms, until } => Some((*id, terms, until)),
+        let waiting = all.filter_map(|(id, session)| match &session.stage {
+            Stage::Waiting { terms, until } => Some((*id, terms.clone(), *until)),
             _ => None,
         });
         for (id, terms, until) in waiting.collect::<Vec<_>>() {
@@ -537,6 +546,7 @@ impl Smf {
         self.enter(id, Stage::Offering(offer), Some(GNB_TIMEOUT), ctx);
         let request = |id| namf::Message::N1N2MessageTransfer(Request { id, operation }).into();
         self.ask(id, amf, request, ctx);
+        self.change_gates(id, ctx);
         self.change_counting(id, ctx);
     }
 
@@ -627,7 +637,7 @@ impl Smf {
     ) {
         let stage = Stage::Connecting {
             update,
-            switch: way.switch(),
+            way,
             then_suspend: None,
             then_activate: None,
             then_connect: None,
@@ -674,8 +684,11 @@ impl Smf {
                 self.release_unprotected(id, update, ctx);
             }
             // TS 29.502 §5.2.2.3.2.2, step 3.
-            Stage::Activating => {
+            Stage::Activating if is_handover(cause) || has_it_already(cause) => {
                 self.give_up_activating(id, Some(update), ctx);
+            }
+            Stage::Activating => {
+                self.drop_for_a_while(id, update, ctx);
             }
             // The tunnel that the SMF knows is gone, see `set_up`.
             Stage::Active | Stage::Connecting { .. } => self.suspend(id, update, ctx),
@@ -698,18 +711,18 @@ impl Smf {
         self.take_down(id, (update, None), PlaneChange::GiveUpWaiting, ctx);
     }
 
-    /// Steps 16b to 17: packets can go both ways, for the first time or again. If the phone moved
-    /// without the AMF (`switch`), its new gNB learns that.
+    /// Steps 16b to 17: packets can go both ways, for the first time or again. If the gNB
+    /// asked for that itself, it learns so.
     pub(super) fn user_plane_connected(
         &mut self,
         id: SmContextRef,
-        (update, switch): (Asker, Option<Switched>),
+        (update, way): (Asker, Way),
         ctx: &mut Ctx<'_, Self>,
     ) {
         let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
             return;
         };
-        let gnb = switch.and_then(|switch| session.path_switched(switch));
+        let gnb = session.for_asking_gnb(way);
         if session.registration.is_some() {
             self.enter(id, Stage::Active, None, ctx);
             return self.answer_update(update, Ok(Updated { nas: None, gnb }), ctx);
@@ -724,6 +737,10 @@ impl Smf {
         };
         let (supi, number) = (session.supi, session.session);
         let seid = session.user_plane;
+        let flows = session
+            .policy
+            .as_ref()
+            .map_or_default(|policy| policy.own_flows());
         self.enter(id, Stage::Active, None, ctx);
         let request = |id| nudm::Message::RegisterSmf(Request { id, operation }).into();
         let udm = self.config.udm;
@@ -739,6 +756,7 @@ impl Smf {
                 supi,
                 session: number,
                 address,
+                flows,
             });
         }
     }
@@ -804,4 +822,15 @@ fn read_request(
         transaction,
         body,
     }))
+}
+
+/// Whether a gNB refuses a session because it still has it (TS 38.413 §8.2.1.4). The AMF has that one
+/// released before the next try, which then works.
+const fn has_it_already(cause: Option<Cause>) -> bool {
+    matches!(
+        cause,
+        Some(Cause::RadioNetwork(
+            CauseRadioNetwork::MultiplePduSessionIdInstances
+        ))
+    )
 }

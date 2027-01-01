@@ -5,6 +5,7 @@ use std::net::Ipv4Addr;
 
 use rusty_core_codec::{nas::sm::PduAddress, sbi::nsmf};
 use rusty_core_data_network as data_network;
+use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
@@ -537,7 +538,7 @@ fn a_phone_that_leaves_its_upf_does_not_make_a_run_fail() {
     let (down, failed, notes) = verdict(LEAVING);
     assert_eq!(failed, [""; 0]);
     assert_eq!(number(&down, AWAY), 10);
-    let missed = number(&down, "packets there");
+    let missed = number(&down, "packets because of that");
     assert!(missed > 0, "{down}");
     assert_eq!(notes.len(), 10);
     let start = "g-1 was at a gNB that its UPF does not reach, and missed ";
@@ -549,20 +550,81 @@ fn a_phone_that_leaves_its_upf_does_not_make_a_run_fail() {
     assert_eq!(failed, [""; 0]);
     assert!(number(&up, AWAY) > 0);
     assert!(number(&up, "bursts not sent") > 0);
-    assert!(!up.contains("packets there"), "{up}");
+    assert!(!up.contains("packets because of that"), "{up}");
     assert_eq!(notes[0], "g-1 was at a gNB that its UPF does not reach");
+}
+
+/// When a gNB could not set up a data session.
+#[derive(Default)]
+struct Attempts(Vec<Time>);
+
+impl Observer<AnyNode> for Attempts {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if let EventKind::Reported(Event::Gnb(gnb::Event::SessionNotSetUp { .. })) = event.kind {
+            self.0.push(event.time);
+        }
+    }
+}
+
+/// One phone with a call, and then somebody who calls it. At the gNB that its UPF does not reach, nobody
+/// tries again for each packet.
+#[test]
+fn a_phone_out_of_reach_causes_no_storm() {
+    let yaml = LEAVING.replace("count: 10", "count: 1").replace(
+        "traffic: {app: {every: {each_time: {average: 15s}}, downlink: {packets: 1, octets: 300}}}",
+        "traffic: {voice: {first: 45s, every: 20ms, uplink: {size: 100B}}}",
+    );
+    for yaml in [yaml.clone(), yaml.replace("uplink", "downlink")] {
+        let scenario = Scenario::parse(&yaml).unwrap_or_else(|problems| panic!("{problems:?}"));
+        let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
+        let mut attempts = Attempts::default();
+        let end = Time::ZERO.after(scenario.stop.at);
+        simulation.sim.run_until(end, &mut attempts);
+        let waits = attempts.0.windows(2);
+        let waits: Vec<_> = waits.map(|it| it[1].since(it[0]).as_secs()).collect();
+        assert_eq!(waits, [10, 20], "{yaml}");
+    }
+}
+
+/// The phone has a connection all the time, and the core learns with the handover where it is.
+#[test]
+fn a_phone_that_is_back_gets_its_packets_at_once() {
+    let yaml = LEAVING
+        .replace("count: 10", "count: 1")
+        .replace(
+            "    points: [{x: 0, y: 0}, {x: 800, y: 0}]\n    mobility: {model: path, speed: 50km/h}\n",
+            "    area: {from: {x: 0, y: 0}, to: {x: 1, y: 1}}\n    mobility: {model: still}\n",
+        )
+        .replace(
+            "app: {every: {each_time: {average: 15s}}, downlink: {packets: 1, octets: 300}}",
+            "voice: {first: 20s, every: 1s, downlink: {size: 100B}}",
+        )
+        .replace(
+            "timeline: {go: {at: 1s, who: g, do: register, over: 5s}}",
+            "timeline:
+  go: {at: 1s, who: g, do: register}
+  away: {at: 10s, who: g, do: move, to: {x: 800, y: 0}, speed: 500km/h}
+  other: {at: 18s, who: g, do: open_session, session: 2}
+  busy: {at: 19s, who: g, do: ping, session: 2, every: 2s, times: 50}
+  back: {at: 54s, who: g, do: move, to: {x: 0, y: 0}, speed: 500km/h}",
+        );
+    let (line, failed, _) = verdict(&yaml);
+    assert_eq!(failed, [""; 0]);
+    // It is there after 57.6 seconds. The next try after a wait would be at 92 seconds.
+    assert_eq!(number(&line, "received"), 61, "{line}");
+    assert_eq!(number(&line, "packets because of that"), 36);
 }
 
 /// Packets for which there was no room count once, and all others are there too.
 #[test]
 fn what_a_phone_misses_out_of_reach_is_counted_once() {
     let (few, ..) = verdict(LEAVING);
-    let bursts = number(&few, "received") + number(&few, "packets there");
+    let bursts = number(&few, "received") + number(&few, "packets because of that");
     let (many, failed, _) = verdict(&LEAVING.replace("packets: 1,", "packets: 150,"));
     assert_eq!(failed, [""; 0]);
     let without_room = number(&many, "packets dropped because");
     assert!(without_room > 0);
-    let all = number(&many, "received") + without_room + number(&many, "packets there");
+    let all = number(&many, "received") + without_room + number(&many, "packets because of that");
     assert_eq!(all, bursts * 150, "{many}");
 }
 
@@ -590,7 +652,7 @@ fn a_loss_with_another_reason_still_makes_a_run_fail() {
 
     assert_eq!(number(&line, "received"), 0);
     assert_eq!(number(&line, AWAY), 10);
-    assert!(!line.contains("packets there"), "{line}");
+    assert!(!line.contains("packets because of that"), "{line}");
     assert_eq!(failed.len(), 10, "{failed:?}");
     assert!(failed[0].starts_with("g-1 got 0 of "), "{failed:?}");
     assert_eq!(notes[0], "g-1 was at a gNB that its UPF does not reach");

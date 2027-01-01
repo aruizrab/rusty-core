@@ -10,6 +10,7 @@ use rusty_core_codec::{
 };
 use rusty_core_gnb::{self as gnb, Gnb};
 use rusty_core_node::{EventId, NodeId, Observer, Time};
+use rusty_core_pcf::{self as pcf, FlowsOfPhones};
 use rusty_core_radio::{Area, RadioMap};
 use rusty_core_scenario::{
     Action, Added, Gnb as GnbSection, Group, GroupHabits, GroupTraffic, Name, NamedStep,
@@ -17,7 +18,7 @@ use rusty_core_scenario::{
 };
 use rusty_core_sim::{DuplicateNode, Report, Sim};
 use rusty_core_types::{
-    GnbId, Imei, Imeisv, InvalidIdentifier, PduSessionId, Plmn, Supi, Tai,
+    Gather as _, GnbId, Imei, Imeisv, InvalidIdentifier, PduSessionId, Plmn, Supi, Tai,
     collections::{BTreeMap, BTreeSet},
 };
 use rusty_core_udm::{HomeNetworkKey, InvalidSlices};
@@ -25,16 +26,18 @@ use rusty_core_ue::{self as ue, ConcealmentKey, Phone, WrongNetwork};
 
 use crate::{
     AnyNode, Between, Event, Expected, Faults, Message, SimKeys,
-    core::{AMF, Core, SMF, UDM, UPF},
+    core::{AMF, Core, PCF, SMF, UDM, UPF},
+    flows::{self, PhoneKinds},
     home_network_key,
     limits::{Limits, NetworkLimits, changes::Changes, limits_of, network_limits},
     measurements::Measurements,
     nas_ciphering, subscribers,
+    subscribers::allowances,
     timeline::{
         Addition, ByPhone, Change, Directory, Row, TIMELINE, TIMELINE_NAME, Timeline,
         way_to_misbehave,
     },
-    user_plane::{self, ENFORCES_RATES, EPOCH, N4_ADDRESS_OF_SMF},
+    user_plane::{self, EPOCH, N4_ADDRESS_OF_SMF},
 };
 
 /// Why the network removes a phone. The phone then stays away until it is told to register
@@ -80,6 +83,16 @@ impl Simulation {
             && matches!(amf, Some(AnyNode::Amf(amf)) if amf.is_registered(phone.supi()))
     }
 
+    /// The data sessions that the core has. A phone that sleeps does not hear that the network released one
+    /// until it connects again.
+    #[must_use]
+    pub fn sessions_in_core(&self) -> BTreeSet<(Supi, PduSessionId)> {
+        match self.sim.node(AMF) {
+            Some(AnyNode::Amf(amf)) => amf.data_sessions().collect(),
+            _ => BTreeSet::new(),
+        }
+    }
+
     /// Creates every node of the scenario. All start at time zero, the core functions
     /// first.
     ///
@@ -93,7 +106,7 @@ impl Simulation {
         let mut simulation = Self::without_phones(scenario)?;
         let directory = directory(scenario, &simulation.names);
         let steps = scenario.timeline.keys();
-        let numbers: BTreeMap<_, _> = steps.zip(0..).collect();
+        let numbers: BTreeMap<_, _> = steps.zip(0..).gather();
         let number = |name: &Name| numbers.get(name).copied();
         let steps = Addition::new(scenario, &directory, number, &simulation.sim)?;
         let timeline = Timeline::new(scenario, &simulation.sim, steps);
@@ -109,7 +122,7 @@ impl Simulation {
         }
         let refused = refused(scenario, &directory)?;
         let usual = network_limits(scenario, |name| directory.node(name))?;
-        let mut limits = Limits::new(&usual, scenario.limits.full_after);
+        let mut limits = Limits::new(&usual, scenario.limits.full_after, scenario.seed);
         limits.add(Changes::new(scenario, 0, |name| directory.node(name))?);
         *simulation.sim.hook_mut() = Between {
             expected: Expected::new(scenario, refused, traffic(scenario, &directory)?),
@@ -117,7 +130,10 @@ impl Simulation {
             faults: Faults::new(scenario, 0, |name| directory.node(name))?,
             measurements: Measurements::new(
                 &network.slices,
-                (simulation.names.keys().copied()).filter(|node| node.group() == UPF.group()),
+                (
+                    (simulation.names.keys().copied()).filter(|node| node.group() == UPF.group()),
+                    scenario.gnbs.values().map(|gnb| gnb_node(gnb.id)),
+                ),
                 scenario.capture.measure_every,
                 Some(scenario.stop.at),
             ),
@@ -133,7 +149,7 @@ impl Simulation {
             sim: Sim::with_hook(scenario.seed, Between::default()),
             names: BTreeMap::new(),
             added: Vec::new(),
-            addresses: BTreeMap::from([(SMF, N4_ADDRESS_OF_SMF)]),
+            addresses: [(SMF, N4_ADDRESS_OF_SMF)].into_iter().gather(),
             steps: scenario.named_steps(),
         };
 
@@ -143,7 +159,7 @@ impl Simulation {
             (name, place)
         });
         let servers = user_plane::servers(network);
-        let upfs = user_plane::upfs(network, &servers, &gnbs.collect());
+        let upfs = user_plane::upfs(network, &servers, &gnbs.gather());
         let addresses = upfs.iter().map(|upf| (upf.node, upf.address));
         simulation.addresses.extend(addresses);
         let mut reached = user_plane::reached_by_gnbs(&upfs);
@@ -152,16 +168,19 @@ impl Simulation {
             slices: &network.slices,
             has_nssf: network.nssf.is_some(),
             has_pcf: network.pcf.is_some(),
+            flows: flows::at_start(scenario),
             prohibited_devices: prohibited_devices(scenario)?,
             ciphering: nas_ciphering(scenario),
             periodic_update: network.periodic_update,
             session_inactivity_timer: network.session_inactivity_timer,
             rest: rest(scenario),
             subscribers: subscribers(scenario)?,
-            home_network_keys: home_network_key.into_iter().collect(),
+            allowances: allowances(scenario),
+            home_network_keys: home_network_key.into_iter().gather(),
             allowed_gnbs: None,
             limits: None,
             checks_senders: false,
+            enforces_rates: scenario.enforces_rates(),
             upfs,
             upf_choice: user_plane::upf_choice(network),
             user_traffic: network.security.user_traffic,
@@ -174,6 +193,7 @@ impl Simulation {
         }
 
         let cells = cells(scenario);
+        let all_neighbors = scenario.neighbors();
         for ((name, gnb), number) in scenario.gnbs.iter().zip(0..) {
             let node = Gnb::new(gnb::Config {
                 amf: AMF,
@@ -190,8 +210,8 @@ impl Simulation {
                 rest_after: gnb.rest_after,
                 most_phones: limits_of(scenario, gnb).cell.phones,
                 protects: user_plane::protects(gnb),
-                enforces_rates: ENFORCES_RATES,
-                neighbors: neighbors(scenario, &cells, name).collect(),
+                enforces_rates: scenario.enforces_rates(),
+                neighbors: neighbors(&all_neighbors, scenario, &cells, name).collect(),
             })?;
             let id = gnb_node(gnb.id);
             simulation.add(id, name.as_str(), AnyNode::Gnb(Box::new(node)))?;
@@ -204,7 +224,8 @@ impl Simulation {
     /// scenario says, also in its steps. A cell or link is full when it drops something, or when something waits there for
     /// longer than `full_after`.
     pub fn limit(&mut self, limits: &NetworkLimits, full_after: Duration) {
-        self.sim.hook_mut().limits = Limits::new(limits, full_after);
+        let hook = self.sim.hook_mut();
+        hook.limits = Limits::new(limits, full_after, hook.limits.seed());
         for (&id, limits) in &limits.cells {
             if let Some(AnyNode::Gnb(gnb)) = self.sim.node_mut(id) {
                 gnb.set_most_phones(limits.phones);
@@ -227,9 +248,9 @@ impl Simulation {
         let Between {
             timeline, faults, ..
         } = self.sim.hook();
-        let going_on: BTreeSet<_> = timeline.can_begin().chain(faults.that_strike()).collect();
+        let going_on: BTreeSet<_> = timeline.can_begin().chain(faults.that_strike()).gather();
         let steps = self.steps.iter().zip(0..).map(|(_, step)| step);
-        steps.filter(|step| !going_on.contains(step)).collect()
+        steps.filter(|step| !going_on.contains(step)).gather()
     }
 
     /// Whether the network has limits, or a step gets in the way of nodes that do what they should, also
@@ -282,13 +303,16 @@ impl Simulation {
                 return Err(DuplicateNode(id).into());
             }
             node.remember();
+            if all.enforces_rates() {
+                node.enforce_rates();
+            }
             nodes.push((id, name.to_string(), AnyNode::Phone(Box::new(node))));
         }
         let subscribers = subscribers(new)?;
         // A function or a gNB that restarts is then as it would be at the start of a run, but the
         // UDM knows the new phones.
         let mut restarts = new.timeline.values();
-        let restarts = restarts.any(|step| matches!(step.what, What::Restart(_)));
+        let restarts = restarts.any(|step| matches!(step.what, What::Restart(_) | What::Fail(_)));
         let fresh = restarts.then(|| Self::without_phones(&all)).transpose()?;
         let fresh = fresh.as_ref().map_or(&self.sim, |fresh| &fresh.sim);
         let steps = Addition::new(new, &directory, |name| added.number_of(name), fresh)?;
@@ -320,15 +344,32 @@ impl Simulation {
             }),
         };
         let event = self.sim.announce(change, observer);
-        for (gnb, command) in neighbors {
-            let command = Message::GnbCommand(command);
-            (self.sim).send_because(Some(event), [TIMELINE, gnb], command, observer);
+        for (id, gnb, neighbor) in neighbors {
+            // The message is lost if this one is off, now or before it arrives.
+            if let Some(AnyNode::Gnb(node)) = self.sim.node_mut(id) {
+                node.learn_neighbor(gnb, neighbor);
+            }
+            let command = Message::GnbCommand(gnb::Command::AddNeighbor { gnb, neighbor });
+            (self.sim).send_because(Some(event), [TIMELINE, id], command, observer);
         }
         for (id, _, node) in nodes {
             self.sim.join(id, node, event)?;
         }
         if let Some(AnyNode::Udm(udm)) = self.sim.node_mut(UDM) {
             udm.add_subscribers(subscribers.clone());
+        }
+        for (supi, allowance) in allowances(new) {
+            let command = pcf::Command::AddAllowance { supi, allowance }.into();
+            (self.sim).send_because(Some(event), [TIMELINE, PCF], command, observer);
+        }
+        if new.enforces_rates() {
+            self.enforce_rates();
+        }
+        let (kinds, phones) = PhoneKinds::new(&all);
+        let kinds = self.sim.hook_mut().timeline.know_phones(kinds);
+        if let Some(AnyNode::Pcf(pcf)) = self.sim.node_mut(PCF) {
+            // Nobody has other flows before one of the new steps begins, and new phones have no session yet.
+            pcf.know_flows(FlowsOfPhones { kinds, phones });
         }
         let now = self.sim.now();
         let between = self.sim.hook_mut();
@@ -341,19 +382,32 @@ impl Simulation {
         Ok(event)
     }
 
+    /// From now on, everybody keeps to the rates that the core says.
+    fn enforce_rates(&mut self) {
+        let ids: Vec<_> = self.sim.nodes().map(|(id, _)| id).collect();
+        for id in ids {
+            match self.sim.node_mut(id) {
+                Some(AnyNode::Phone(phone)) => phone.enforce_rates(),
+                Some(AnyNode::Gnb(gnb)) => gnb.enforce_rates(),
+                Some(AnyNode::Upf(upf)) => upf.enforce_rates(),
+                _ => {}
+            }
+        }
+    }
+
     /// What gNBs have to learn, because phones that move can now go where nobody went before.
-    fn new_neighbors(&self, all: &Scenario) -> Vec<(NodeId, gnb::Command)> {
+    fn new_neighbors(&self, all: &Scenario) -> Vec<(NodeId, NodeId, gnb::Neighbor)> {
         let cells = cells(all);
+        let all_neighbors = all.neighbors();
         let gnbs = all.gnbs.iter().flat_map(|(name, gnb)| {
-            neighbors(all, &cells, name)
+            neighbors(&all_neighbors, all, &cells, name)
                 .map(|(other, neighbor)| (gnb_node(gnb.id), other, neighbor))
         });
         let new = gnbs.filter(|(gnb, other, _)| match self.sim.node(*gnb) {
             Some(AnyNode::Gnb(gnb)) => !gnb.has_neighbor(*other),
             _ => false,
         });
-        new.map(|(to, gnb, neighbor)| (to, gnb::Command::AddNeighbor { gnb, neighbor }))
-            .collect()
+        new.collect()
     }
 
     /// What should come out of what the phones were told so far.
@@ -383,12 +437,17 @@ fn directory(scenario: &Scenario, names: &BTreeMap<NodeId, String>) -> Directory
     let phones: Vec<_> = phones.chain(groups).collect();
     let others = names.iter();
     let others = others.filter_map(|(id, name)| Some((name.parse().ok()?, Row::one(*id))));
-    let mut names: BTreeMap<Name, Row> = others.collect();
+    let mut names: BTreeMap<Name, Row> = others.gather();
     names.extend(phones.iter().map(|(name, row)| ((*name).clone(), *row)));
+    names.extend(scenario.gnb_groups.iter().map(|(name, group)| {
+        let first = gnb_node(group.first_id);
+        let count = group.count;
+        (name.clone(), Row { first, count })
+    }));
     Directory {
         names,
         phones: phones.into_iter().map(|(_, row)| row).collect(),
-        hosts: servers.map(|it| (it.name, it.address)).collect(),
+        hosts: servers.map(|it| (it.name, it.address)).gather(),
     }
 }
 
@@ -438,7 +497,7 @@ fn traffic(
         let sessions = group.portions.iter().map(|portion| {
             let streams = portion.profile.all_traffic();
             let streams = streams.flat_map(|(_, traffic)| traffic.streams.values());
-            let sessions: BTreeSet<_> = streams.map(|it| it.session).collect();
+            let sessions: BTreeSet<_> = streams.map(|it| it.session).gather();
             (!sessions.is_empty()).then_some(sessions)
         });
         let mix = group.mix(scenario.seed);
@@ -456,7 +515,7 @@ pub fn signaling_address(node: NodeId) -> Ipv6Addr {
 }
 
 /// The physical cell identity of each gNB, in their order.
-fn cell_identities(gnbs: &BTreeMap<Name, GnbSection>) -> impl Iterator<Item = u16> {
+fn physical_identities(gnbs: &BTreeMap<Name, GnbSection>) -> impl Iterator<Item = u16> {
     /// How many there are (TS 38.331 §6.3.2).
     const IDENTITIES: u16 = 1008;
     (0..IDENTITIES).cycle().take(gnbs.len())
@@ -465,11 +524,17 @@ fn cell_identities(gnbs: &BTreeMap<Name, GnbSection>) -> impl Iterator<Item = u1
 /// What the keys of phones depend on, for each gNB. A network has many pairs of them, so nobody should look for
 /// one cell among all.
 fn cells(scenario: &Scenario) -> BTreeMap<&Name, gnb::Cell> {
-    // Without a radio model, no phone moves.
-    let arfcn = scenario.radio.as_ref().map_or(0, |radio| radio.channel);
-    let identities = cell_identities(&scenario.gnbs);
-    let cells = identities.map(|pci| gnb::Cell { pci, arfcn });
-    scenario.gnbs.keys().zip(cells).collect()
+    let gnbs = scenario
+        .gnbs
+        .iter()
+        .zip(physical_identities(&scenario.gnbs));
+    gnbs.map(|((name, gnb), pci)| {
+        let radio = scenario.radio.as_ref().zip(gnb.site);
+        // Without a radio model, no phone moves.
+        let arfcn = radio.map_or(0, |(radio, site)| radio.channel_of(site));
+        (name, gnb::Cell { pci, arfcn })
+    })
+    .gather()
 }
 
 /// The address on N3 of the gNB with this position. It is private, and nothing else in a
@@ -552,7 +617,7 @@ fn create_phone(
         concealment_key,
         slices: phone.requested_slices.clone(),
         movement,
-        enforces_rates: ENFORCES_RATES,
+        enforces_rates: scenario.enforces_rates(),
         traffic,
         habits,
     })?)
@@ -775,11 +840,14 @@ impl<'a> Movements<'a> {
                 plmn: self.network,
                 tac: gnb.tracking_area,
             });
+            let broadcast = self.gnbs.values().map(|gnb| gnb::cell_identity(gnb.id));
             Arc::new(ue::Cells {
                 map: map.clone(),
                 gnbs: gnbs.collect(),
+                senders: self.gnbs.values().map(|gnb| gnb_node(gnb.id)).collect(),
                 areas: areas.collect(),
-                identities: cell_identities(self.gnbs).collect(),
+                identities: physical_identities(self.gnbs).collect(),
+                cell_identities: broadcast.collect(),
             })
         });
         Some(ue::Movement {
@@ -787,8 +855,8 @@ impl<'a> Movements<'a> {
             cells: Arc::clone(cells),
             measure_every: radio.measure_every,
             handover: radio.handover,
-            // No scenario can say so yet (issue #743).
-            can_use_two: false,
+            can_use_two: movement.can_use_two,
+            second: radio.second_gnb.filter(|_| movement.can_use_two),
         })
     }
 }
@@ -924,11 +992,12 @@ fn rest(scenario: &Scenario) -> rusty_core_amf::Rest {
 
 /// The gNBs to which phones can go from this one.
 fn neighbors<'a>(
+    all: &rusty_core_scenario::Neighbors<'a>,
     scenario: &'a Scenario,
     cells: &'a BTreeMap<&Name, gnb::Cell>,
     name: &'a Name,
-) -> impl Iterator<Item = (NodeId, gnb::Neighbor)> + 'a {
-    scenario.neighbors(name).filter_map(|(other, has_xn)| {
+) -> impl Iterator<Item = (NodeId, gnb::Neighbor)> {
+    all.of(name).filter_map(|(other, has_xn)| {
         let gnb = scenario.gnbs.get(other)?;
         let neighbor = gnb::Neighbor {
             plmn: scenario.network.plmn,

@@ -16,6 +16,7 @@ rusty-core-node.workspace = true
 rusty-core-playback = { path = "../playback" }
 rusty-core-scenario = { path = "../scenario" }
 rusty-core-setup = { path = "../setup" }
+rusty-core-types = { path = "../../pure/types" }
 rusty-core-ue = { path = "../../pure/ue" }
 
 [build-dependencies]

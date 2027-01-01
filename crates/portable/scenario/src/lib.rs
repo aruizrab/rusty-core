@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
 pub mod chance;
+mod contracts;
 mod events;
 mod faults;
 mod file;
@@ -41,6 +42,9 @@ mod user_plane;
 mod value;
 mod yaml;
 
+pub use contracts::{
+    Contract, ContractMix, Contracts, FirstRenewal, Flow, IncludedData, Rates, Then,
+};
 pub use events::{
     EXCHANGES, EventInterface, EventPattern, Exchange, Kind, REPORTS, Reports, SeenKind,
 };
@@ -59,11 +63,12 @@ pub use live::{
 pub use presets::Preset;
 pub use profile::{Mix, Portion, Profile};
 pub use protection::{Protection, RadioProtection, UserTraffic};
-pub use radio::{Movement, Radio, Site};
+pub use radio::{Movement, Neighbors, Radio, Site};
 pub use server::{RecordingsConfiguration, RunLimitsConfiguration, ServerConfiguration, TlsFiles};
 pub use start::{Anchor, Span, Start, When};
 pub use timeline::{
-    NamedStep, Part, PhoneRate, PolicyChange, Repeat, Spread, Stage, Step, What, Who, Withdrawal,
+    FlowChange, NamedStep, Part, PhoneRate, PolicyChange, RateChange, Repeat, Spread, Stage, Step,
+    What, Who, Withdrawal,
 };
 pub use traffic::{BurstSize, FirstBurst, GroupStream, GroupTraffic, Source, traffic_key};
 pub use user_plane::{Upf, UpfChoice};
@@ -93,9 +98,15 @@ pub struct Scenario {
     pub limits: NetworkLimits,
     /// Simulated base stations by name.
     pub gnbs: BTreeMap<Name, Gnb>,
+    /// Groups of simulated base stations by name. [`Scenario::gnbs`] has all of theirs too.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub gnb_groups: BTreeMap<Name, GnbGroup>,
     /// Simulated phones that the file lists one by one, by name.
     /// [`Scenario::every_phone`] also has those of the groups.
     pub phones: BTreeMap<Name, Phone>,
+    /// What the network lets phones do, by the name of the contract.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub contracts: BTreeMap<Name, Contract>,
     /// Groups of simulated phones by name.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub groups: BTreeMap<Name, Group>,
@@ -209,6 +220,16 @@ pub struct Gnb {
     pub cannot_protect: BTreeSet<RadioProtection>,
 }
 
+/// Simulated base stations whose names and IDs follow each other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct GnbGroup {
+    /// The ID of the first one. Each other one is one higher than the one before.
+    pub first_id: GnbId,
+    /// How many these are.
+    pub count: u32,
+}
+
 /// A simulated phone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
@@ -230,6 +251,10 @@ pub struct Phone {
     /// gives it the default one.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub requested_slices: Vec<Snssai>,
+    /// Its contract, one of [`Scenario::contracts`]. If absent, the usual rates count for it. This is not a
+    /// part of the hash, because no phone in [`Scenario::phones`] has one.
+    #[serde(skip)]
+    pub contract: Option<Name>,
     /// How it moves, if it is somewhere. This is not a part of the hash, because no phone in
     /// [`Scenario::phones`] has it.
     #[serde(skip)]
@@ -396,6 +421,12 @@ pub enum Action {
     Behave(Name),
     /// The phone goes on with its own traffic, whatever steps had changed.
     ResumeHabits,
+    /// The phone may use this many more octets before its included data counts as used up.
+    AddData(u64),
+    /// This many octets of its data are gone, or all that is left.
+    UseUpData(Option<u64>),
+    /// A new period of its data begins.
+    RenewData,
     /// The phone does what no honest one does. Until it registers again, nobody can say in
     /// which state it is.
     Misbehave(Misbehavior),
@@ -508,7 +539,7 @@ pub struct Size {
     pub phones: u64,
     /// The gNBs.
     pub gnbs: usize,
-    /// The steps that strike messages, or that restart or disconnect a node.
+    /// The steps that strike messages, or that restart, switch off or disconnect a node.
     pub faults: usize,
     /// What phones are told to do, one by one, and each round of steps for others that repeat.
     pub phone_steps: u64,

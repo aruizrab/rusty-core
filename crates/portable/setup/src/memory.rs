@@ -16,6 +16,8 @@ const STREAM: usize = 1200;
 const MISSING: usize = 32;
 /// What a gNB needs for another one that it knows.
 const NEIGHBOR: u64 = 80;
+/// What a scenario needs for each gNB in a list, because one name there can stand for a whole group.
+const LISTED: u64 = 110;
 /// What each octet of a scenario needs once it is read. It is most for many short steps and profiles.
 const TEXT: u64 = 185;
 /// What a message needs besides its octets, or what it has if nobody encodes it.
@@ -27,7 +29,8 @@ const CALL: usize = 128;
 const AT_A_LIMIT: usize = 2 << 10;
 
 /// What the queue has for each message or timer: a place in its map, whose nodes are only half full, because
-/// nearly everything comes after what is there, and memory of its own with the receiver.
+/// nearly everything comes after what is there, and memory of its own with the receiver. What is due at
+/// once has a place in a list instead, which can be half empty too.
 const ENTRY: usize = 2 * (size_of::<(Time, EventId)>() + size_of::<u64>())
     + size_of::<NodeId>()
     + size_of::<Input<Message, Timer>>();
@@ -74,6 +77,13 @@ pub fn describe_size(size: &Size, text: usize) -> String {
         1 => "1 gNB".to_owned(),
         count => format!("{count} gNBs"),
     };
+    // Nobody would think of them. They are only worth a word if they need more than the text.
+    let listed = size.listed_gnbs as u64;
+    let gnbs = if listed.saturating_mul(LISTED) > memory_of_text(text) {
+        format!("{gnbs}, {listed} times a gNB in a list")
+    } else {
+        gnbs
+    };
     format!(
         "{}, {gnbs} and {text} octets of text",
         named_phones(size.phones)
@@ -90,11 +100,12 @@ pub fn named_phones(count: u64) -> String {
 }
 
 /// What a run needs besides what [`memory`] counts, as long as nothing is added to it: what gNBs know of each
-/// other, and what became of so many octets of the text of the scenario.
+/// other, the lists of gNBs, and what became of so many octets of the text of the scenario.
 #[must_use]
 pub fn memory_besides(size: &Size, text: usize) -> u64 {
     size.neighbors
         .saturating_mul(NEIGHBOR)
+        .saturating_add(LISTED.saturating_mul(size.listed_gnbs as u64))
         .saturating_add(memory_of_text(text))
 }
 
@@ -121,6 +132,7 @@ fn boxed(message: &Message) -> usize {
         Message::Nausf(message) => size_of_val(&**message),
         Message::Nnssf(message) => size_of_val(&**message),
         Message::Npcf(message) => size_of_val(&**message),
+        Message::PcfCommand(command) => size_of_val(&**command),
         Message::Nsmf(message) => size_of_val(&**message),
         Message::Nudm(message) => size_of_val(&**message),
         Message::N2(_)
@@ -139,7 +151,6 @@ fn boxed(message: &Message) -> usize {
         | Message::AmfCommand(_)
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
-        | Message::PcfCommand(_)
         | Message::GnbCommand(_) => return 0,
     };
     itself + CALL

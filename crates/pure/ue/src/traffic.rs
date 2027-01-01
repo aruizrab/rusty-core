@@ -14,7 +14,8 @@ use core::time::Duration;
 use rusty_core_codec::{
     load::{self, Burst, LoadPacket, port_of, stream_of},
     stream::{Key, ORDER_PORT, Order, Place, Schedule},
-    traffic::{Amount, IpPacket},
+    traffic::{Amount, IpPacket, Ipv4Header},
+    udp::UDP,
 };
 use rusty_core_node::{Time, TimerId};
 use rusty_core_types::{PduSessionId, Qfi, mix};
@@ -22,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::arrivals::{Arrival, Arrivals};
 use crate::habits::{Habits, Turn};
-use crate::unsent::What;
+use crate::unsent::{MAX_WAITING, What};
 use crate::{App, Ctx, Event, Misbehavior, NewTraffic, Phone, SendFailure, State, Timer, Traffic};
 
 /// How much traffic a phone had since it was created.
@@ -59,10 +60,14 @@ pub(crate) struct OwnTraffic {
     shown: u64,
     /// How many changes there were, so that the same one is not the same again.
     begun: u64,
-    /// What arrives at each port, also for streams that ended.
+    /// What arrives at each port, also for streams that ended. The first ones are for its own streams.
     lines: Vec<Line>,
     /// Streams of hosts that ended, as long as they do not begin again.
     ending: Vec<Ending>,
+    /// Bursts of streams that a change hid while these waited for a connection.
+    left: Vec<Left>,
+    /// How many there were so far.
+    all_left: u64,
     counts: TrafficCounts,
 }
 
@@ -100,9 +105,13 @@ struct Progress {
     /// The next burst of the phone. Of a stream that a host begins, where it was when the phone last
     /// ordered it.
     place: Place,
-    /// `None` if the stream does not run or is hidden, if there are no more bursts, or if the host sends
-    /// by itself.
+    /// `None` if the stream does not run or is hidden, or if there are no more bursts. If the host sends by itself,
+    /// it is the time to [look](Phone::order_again) whether something came.
     next: Option<TimerId>,
+    /// How often it doubled the time to look, because something came late.
+    patience: u8,
+    /// What had arrived for its line when it was ordered last.
+    heard: u64,
     /// Its place in [`OwnTraffic::lines`], as long as it is shown.
     line: u8,
     /// How often it was ordered or ended since it runs.
@@ -122,9 +131,9 @@ struct Line {
     /// How many packets it asked for, together with those before the first one. Each line numbers its
     /// own, or those of a stream that a host begins would leave gaps between those of the others.
     wanted: u64,
-    /// Packets that a host sent before it knew that the stream had ended. They were asked for too, but
-    /// nobody knows how many these are until they come.
-    late: Range<u64>,
+    /// Packets that a host sent before it knew that the stream had ended, or that it was ordered anew. They were
+    /// asked for too, but nobody knows how many these are until they come.
+    late: Vec<Range<u64>>,
     arrivals: Arrivals,
     /// When its stream was hidden. It says nothing as long as that is shown.
     hidden_at: Time,
@@ -134,6 +143,8 @@ struct Line {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Ordered {
     schedule: Schedule,
+    /// When it was ordered.
+    at: Time,
     /// The part that was counted last begins here, and has so many packets.
     from: Place,
     counted: Amount,
@@ -141,22 +152,43 @@ struct Ordered {
     rest: Option<(Place, TimerId)>,
 }
 
-/// The end of a stream that a host begins, which that has to know.
+/// A burst that waits, with all that the phone needs to send it. Its stream may be gone.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Left {
+    /// No other one has the same.
+    number: u64,
+    app: App,
+    key: Key,
+    burst: u64,
+    host: Ipv4Addr,
+    line: u8,
+    /// Of its line, to see whether that belongs to another stream by now.
+    first: u64,
+}
+
+/// The end of a stream that a host begins, which that has to know. The phone keeps it also when it wants the
+/// stream again, because it never knows at once whether a new order arrives.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Ending {
     session: PduSessionId,
     host: Ipv4Addr,
-    line: u8,
-    /// Without anything to send.
+    /// Without anything to send. No order before it is newer.
     schedule: Schedule,
     told: Told,
-    /// The numbers of the packets of the stream, as those of its line.
-    packets: Range<u64>,
+    /// All lines that the stream had since the phone last knew by which order the host goes, the newest one last,
+    /// with the numbers of its packets there. The host can go by an old order if everything after that was lost.
+    places: Vec<(u8, Range<u64>)>,
+    /// Whether there were more lines than it remembers. A packet that belongs to no stream that is shown can then be
+    /// of this one.
+    has_more: bool,
 }
 
 /// Whether a phone told a host that a stream has ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Told {
+    /// It need not know, because the phone wants the stream, and has ordered it anew or is about to. If a change
+    /// comes, it has to.
+    Unneeded,
     /// It does when the data session is open.
     NotYet,
     /// It is about to.
@@ -172,9 +204,19 @@ enum Told {
 /// our choice.
 const STILL_COMES: Duration = Duration::from_secs(1);
 
+/// How long after the first burst of a stream is due a phone waits for it before it orders the stream anew. If
+/// something of an earlier order came meanwhile, the way may only be slow, and it waits twice as long the next time.
+/// This is our choice.
+const NOTHING_CAME: Duration = Duration::from_secs(10);
+
 /// How many numbers a phone leaves out if it orders a stream anew before it has counted all of the old
 /// one, which the host goes on with until it knows. This is our choice, more than can come until then.
 const LEFT_OUT: u64 = 1 << 32;
+
+/// How many lines of a stream a phone remembers, and of each line, how many orders that it took back. If there are
+/// more while nothing gets through, it leaves out the oldest ones after the first. For lines, it notes that it did.
+/// This is our choice.
+const MOST_PLACES: usize = 32;
 
 /// How long a phone keeps a port for what still comes after a stream was hidden, if it does not know that all
 /// of it came. This is our choice.
@@ -185,6 +227,8 @@ const LATEST: Duration = Duration::from_secs(10);
 pub(crate) enum Due {
     /// The burst with this number, or the order.
     Burst { shown: u64, stream: u8, burst: u64 },
+    /// A burst of a stream that is hidden, with this number of its own.
+    Left(u64),
     /// The end of the stream with this [key](Key::stream).
     End(u64),
 }
@@ -199,6 +243,8 @@ impl Layer {
                 runs: false,
                 place: Place::default(),
                 next: None,
+                patience: 0,
+                heard: 0,
                 line,
                 revision: 0,
                 ordered: None,
@@ -278,6 +324,8 @@ impl OwnTraffic {
             shown: 0,
             begun: 0,
             ending: Vec::new(),
+            left: Vec::new(),
+            all_left: 0,
             counts: TrafficCounts::default(),
         }
     }
@@ -286,12 +334,13 @@ impl OwnTraffic {
         self.counts
     }
 
-    /// How many streams it has, and how much it remembers of what is missing in all of them.
+    /// How many streams and bursts that a change left waiting it has, and how much it remembers of what is missing in all of them.
     pub(crate) fn size(&self) -> [usize; 2] {
         let layers = core::iter::once(&self.own).chain(self.changes.iter().map(|(_, it)| it));
         let streams: usize = layers.map(|layer| layer.progress.len()).sum();
         let missing = self.lines.iter().map(|it| it.arrivals.len());
-        [streams.max(self.lines.len()), missing.sum()]
+        let streams = streams.max(self.lines.len());
+        [streams.saturating_add(self.left.len()), missing.sum()]
     }
 
     /// The number of the first packet that each line ever gets. Another phone that had its address
@@ -309,6 +358,30 @@ impl OwnTraffic {
     fn layer_mut(&mut self) -> &mut Layer {
         let last = self.changes.last_mut();
         last.map_or(&mut self.own, |(_, layer)| layer)
+    }
+
+    /// To which host something goes, from which line, and whether it is an order.
+    fn way_of(&self, due: Due) -> Option<(Ipv4Addr, u8, bool)> {
+        match due {
+            Due::Burst { stream, .. } => {
+                let layer = self.layer();
+                let (app, progress) = layer.get(stream)?;
+                Some((
+                    layer.traffic.host,
+                    progress.line,
+                    app.stream.uplink.is_none(),
+                ))
+            }
+            Due::Left(number) => {
+                let left = self.left.iter().find(|left| left.number == number)?;
+                Some((left.host, left.line, false))
+            }
+            Due::End(stream) => {
+                let mut ending = self.ending.iter();
+                let ending = ending.find(|ending| ending.schedule.key.stream == stream)?;
+                Some((ending.host, ending.line(), true))
+            }
+        }
     }
 
     /// The streams of a behavior that a change chooses.
@@ -371,7 +444,13 @@ impl OwnTraffic {
     }
 
     /// Counts what a host sends from this place on, or a part of it, and goes on in time.
-    fn count(&mut self, stream: u8, schedule: Schedule, from: Place, ctx: &mut Ctx<'_>) {
+    fn count(
+        &mut self,
+        stream: u8,
+        (schedule, at): (Schedule, Time),
+        from: Place,
+        ctx: &mut Ctx<'_>,
+    ) {
         let Some(line) = self.progress(stream).map(|progress| progress.line) else {
             return;
         };
@@ -384,6 +463,7 @@ impl OwnTraffic {
         if let Some(progress) = self.progress(stream) {
             progress.ordered = Some(Box::new(Ordered {
                 schedule,
+                at,
                 from,
                 counted,
                 rest,
@@ -393,17 +473,31 @@ impl OwnTraffic {
 
     /// Gives each stream that is shown from now on a line that neither these nor the ones before use, and
     /// for which nothing is still on its way, or that would count for the new one.
+    ///
+    /// The phone's own streams keep theirs, which no other one gets: the core knows them by these ports if they
+    /// have a flow of their own. Those of habits have none. What still comes by an earlier order is theirs too, and has other numbers.
     fn give_lines(&mut self, before: &[u8], now: Time) {
         for line in before {
             if let Some(line) = self.lines.get_mut(usize::from(*line)) {
                 line.hidden_at = now;
             }
         }
-        let layer = self.changes.last().map_or(&self.own, |(_, layer)| layer);
+        // Streams of habits come and go too.
+        let kept = match self.doing {
+            Some(_) => 0,
+            None if self.changes.is_empty() => return,
+            None => self.own.progress.len(),
+        };
+        let last = self.changes.last();
+        let layer = last.map_or(&self.own, |(_, layer)| layer);
         let others = (0..=u8::MAX).zip(&self.lines);
         let mut others: Vec<_> = others
+            .skip(kept)
             .filter(|(number, _)| !before.contains(number))
-            .map(|(number, line)| (!line.is_free(now), line.hidden_at, number))
+            .map(|(number, line)| {
+                let is_free = line.is_free(now) && self.left.iter().all(|left| left.line != number);
+                (!is_free, line.hidden_at, number)
+            })
             .collect();
         // If there are too few, those which were hidden the longest ago are at the end of all.
         others.sort_unstable();
@@ -443,7 +537,7 @@ impl Line {
             host,
             first: 0,
             wanted: 0,
-            late: 0..0,
+            late: Vec::new(),
             arrivals: Arrivals::default(),
             hidden_at: Time::ZERO,
         }
@@ -461,6 +555,7 @@ impl Progress {
         self.runs = false;
         self.place = Place::default();
         self.revision = 0;
+        self.patience = 0;
         self.key.turn = self.key.turn.saturating_add(1);
         if let Some(next) = self.next.take() {
             ctx.cancel_timer(next);
@@ -495,10 +590,18 @@ impl OwnTraffic {
         let mut before = Vec::with_capacity(layer.progress.len());
         for (app, progress) in layer.traffic.apps.iter().zip(layer.progress.iter_mut()) {
             before.push(progress.line);
+            progress.patience = 0;
             if let Some(next) = progress.next.take() {
                 ctx.cancel_timer(next);
             }
             let Some(ordered) = progress.ordered.take() else {
+                // The phone did not get to order it anew, but the host may still go by the old order.
+                let stream = progress.key.stream;
+                for ending in &mut self.ending {
+                    if ending.schedule.key.stream == stream && ending.told == Told::Unneeded {
+                        ending.told = Told::NotYet;
+                    }
+                }
                 continue;
             };
             if let Some((_, timer)) = ordered.rest {
@@ -507,44 +610,173 @@ impl OwnTraffic {
             if now >= ordered.schedule.until {
                 continue;
             }
-            // What would have come from now on is not wanted any more.
-            let until_now = Schedule {
-                until: now,
-                ..ordered.schedule
-            };
-            let came = until_now.count(ordered.from).0;
-            let too_much = ordered.counted.minus(came);
-            self.counts.wanted = self.counts.wanted.minus(too_much);
-            let mut packets = 0..0;
-            if let Some(line) = self.lines.get_mut(usize::from(progress.line)) {
-                let end = line.wanted.saturating_sub(too_much.packets);
-                line.wanted = end.saturating_add(LEFT_OUT);
-                line.late = end..line.wanted;
-                packets = line.first..line.wanted;
-            }
-            let revision = ordered.schedule.revision.saturating_add(1);
+            let line = self.lines.get_mut(usize::from(progress.line));
+            // Of its own streams, all orders were for the same line anyway.
+            let is_known = line.as_ref().is_some_and(|line| line.arrivals.end() > 0);
+            let packets = ordered.take_back(line, &mut self.counts, ctx.now());
+            let whose = (app.session, layer.traffic.host);
+            let place = (progress.line, packets);
+            let ending = Ending::new(whose, ordered.schedule, (Told::NotYet, place), now);
             if progress.runs {
-                progress.revision = revision.saturating_add(1);
+                progress.revision = ending.schedule.revision.saturating_add(1);
             }
-            let stream = ordered.schedule.key.stream;
-            self.ending
-                .retain(|ending| ending.schedule.key.stream != stream);
-            self.ending.push(Ending {
-                session: app.session,
-                host: layer.traffic.host,
-                line: progress.line,
-                schedule: Schedule {
-                    start: now,
-                    until: now,
-                    burst: 0,
-                    revision,
-                    ..ordered.schedule
-                },
-                told: Told::NotYet,
-                packets,
-            });
+            ending.replace_in(&mut self.ending, is_known);
         }
         before
+    }
+}
+
+impl OwnTraffic {
+    /// Keeps a burst that waits although its stream is hidden, as long as that is still in the list. `None` if it
+    /// is only an order, which nobody needs any more, or if there is no place for it. Such a burst is added to
+    /// `lost`.
+    fn leave(&mut self, due: Due, lost: &mut Vec<(PduSessionId, Arc<str>)>) -> Option<Due> {
+        let Due::Burst { stream, burst, .. } = due else {
+            return Some(due);
+        };
+        let left = self.burst(stream, burst)?;
+        left.app.stream.uplink?;
+        if self.left.len() >= MAX_WAITING {
+            lost.push((left.app.session, left.app.name));
+            return None;
+        }
+        self.all_left = self.all_left.saturating_add(1);
+        let due = Due::Left(left.number);
+        self.left.push(left);
+        Some(due)
+    }
+
+    /// A burst of a stream that is shown.
+    fn burst(&self, stream: u8, burst: u64) -> Option<Left> {
+        let layer = self.layer();
+        let (app, progress) = layer.get(stream)?;
+        Some(Left {
+            number: self.all_left,
+            app: app.clone(),
+            key: progress.key,
+            burst,
+            host: layer.traffic.host,
+            line: progress.line,
+            first: self.lines.get(usize::from(progress.line))?.first,
+        })
+    }
+
+    /// Forgets all bursts that were left, because nothing waits any more.
+    pub(crate) fn forget_left(&mut self) {
+        self.left.clear();
+    }
+
+    fn take_left(&mut self, number: u64) -> Option<Left> {
+        let place = self.left.iter().position(|left| left.number == number)?;
+        Some(self.left.swap_remove(place))
+    }
+}
+
+impl Ending {
+    /// The end of what was ordered like this.
+    fn new(
+        (session, host): (PduSessionId, Ipv4Addr),
+        ordered: Schedule,
+        (told, place): (Told, (u8, Range<u64>)),
+        now: Duration,
+    ) -> Self {
+        let schedule = Schedule {
+            start: now,
+            until: now,
+            burst: 0,
+            revision: ordered.revision.saturating_add(1),
+            ..ordered
+        };
+        Self {
+            session,
+            host,
+            schedule,
+            told,
+            places: Vec::from([place]),
+            has_more: false,
+        }
+    }
+
+    /// Takes the place of an earlier end of the same stream. It keeps the lines of that, unless something came for
+    /// the newest one, so that the host goes by no order for another one any more.
+    fn replace_in(mut self, all: &mut Vec<Self>, is_known: bool) {
+        let stream = self.schedule.key.stream;
+        let old = all.iter().position(|it| it.schedule.key.stream == stream);
+        if let Some(old) = old.map(|old| all.swap_remove(old))
+            && !is_known
+        {
+            self.has_more |= old.has_more;
+            let mut places = old.places;
+            for (line, packets) in self.places {
+                places.retain(|(its, own)| (*its, own.start) != (line, packets.start));
+                if places.len() >= MOST_PLACES {
+                    places.remove(1);
+                    self.has_more = true;
+                }
+                places.push((line, packets));
+            }
+            self.places = places;
+        }
+        all.push(self);
+    }
+
+    /// The newest line of the stream.
+    fn line(&self) -> u8 {
+        self.places.last().map_or(0, |(line, _)| *line)
+    }
+
+    /// Whether the host sent a packet with this number to this line by an order for the stream.
+    fn has_place(&self, line: u8, number: u64) -> bool {
+        let mut places = self.places.iter();
+        places.any(|(its, packets)| *its == line && packets.contains(&number))
+    }
+}
+
+impl Ordered {
+    /// What would have come from now on is not wanted any more. Returns the numbers of all packets of the line
+    /// until then, with those that may still come.
+    fn take_back(
+        &self,
+        line: Option<&mut Line>,
+        counts: &mut TrafficCounts,
+        now: Time,
+    ) -> Range<u64> {
+        let came = self.came(line.as_deref(), now);
+        let too_much = self.counted.minus(came);
+        counts.wanted = counts.wanted.minus(too_much);
+        let Some(line) = line else { return 0..0 };
+        let end = line.wanted.saturating_sub(too_much.packets);
+        line.wanted = end.saturating_add(LEFT_OUT);
+        if line.late.len() >= MOST_PLACES {
+            line.late.remove(1);
+        }
+        line.late.push(end..line.wanted);
+        line.first..line.wanted
+    }
+
+    /// What the host sent until now of the part that was counted last. If a change comes at the moment of a
+    /// burst, only what arrived tells whether that was sent. It is the same with bursts that were overdue
+    /// when they were ordered, if the change comes at that moment.
+    fn came(&self, line: Option<&Line>, now: Time) -> Amount {
+        let until_now = Schedule {
+            until: now.since(Time::ZERO),
+            ..self.schedule
+        };
+        let came = if self.at == now {
+            Amount::default()
+        } else {
+            until_now.count(self.from).0
+        };
+        let arrived = line.map_or(0, |line| {
+            let start = line.wanted.saturating_sub(self.counted.packets);
+            let end = line.first.saturating_add(line.arrivals.end());
+            end.saturating_sub(start)
+        });
+        if arrived > came.packets {
+            self.schedule.count_packets(self.from, arrived)
+        } else {
+            came
+        }
     }
 }
 
@@ -646,6 +878,12 @@ impl Phone {
 
     /// Starts the streams whose data session is open by now, and stops those that have none any more.
     pub(crate) fn follow_sessions(&mut self, ctx: &mut Ctx<'_>) {
+        let now = ctx.now().since(Time::ZERO);
+        let own = self.traffic.as_ref().filter(|own| own.follows_habits());
+        let doing = own.and_then(|own| own.doing.as_ref());
+        if doing.is_some_and(|doing| doing.turn.ends <= now) {
+            self.leave_what_waits(ctx);
+        }
         let was_next = self.follow_misbehavior(ctx);
         let is_there = self.misbehaves_in().is_some() || self.is_registered();
         let Some(own) = &mut self.traffic else { return };
@@ -656,7 +894,6 @@ impl Phone {
         let is_open = |session: PduSessionId| {
             sessions.is_some_and(|sessions| sessions.open().any(|(id, _)| id == session))
         };
-        let now = ctx.now().since(Time::ZERO);
         let mut is_first = false;
         if let Some(doing) = &mut own.doing {
             is_first = doing.open.is_empty();
@@ -708,10 +945,8 @@ impl Phone {
         }
         let mut ends = Vec::new();
         for ending in &mut own.ending {
-            if matches!(ending.told, Told::At(_)) {
-                continue;
-            }
             if !is_open(ending.session) {
+                // Also if it was said: with another address, the phone would not notice that this got lost.
                 ending.told = Told::NotYet;
             } else if ending.told == Told::NotYet {
                 ending.told = Told::Due;
@@ -731,7 +966,9 @@ impl Phone {
     fn start_stream(&mut self, stream: u8, ctx: &mut Ctx<'_>) {
         let Some(own) = &mut self.traffic else { return };
         let shown = own.shown;
-        let layer = own.layer_mut();
+        let layer = own.changes.last_mut();
+        let layer = layer.map_or(&mut own.own, |(_, layer)| layer);
+        let until = layer.traffic.until;
         let Some((app, progress)) = layer.get(stream) else {
             return;
         };
@@ -739,6 +976,20 @@ impl Phone {
             layer.plan(stream, ctx);
         } else {
             let (session, burst) = (app.session, progress.place.burst);
+            let at = progress.next_burst(app);
+            let line = own.lines.get(usize::from(progress.line));
+            let heard = line.map_or(0, |line| line.arrivals.end());
+            // Without a change, it is an order as any other, and what gets lost is lost.
+            if shown > 0
+                && at < until
+                && let Some(progress) = layer.progress.get_mut(usize::from(stream))
+            {
+                let patience = 1_u32.checked_shl(progress.patience.into());
+                let patience = NOTHING_CAME.saturating_mul(patience.unwrap_or(u32::MAX));
+                let wait = at.since(ctx.now()).saturating_add(patience);
+                progress.heard = heard;
+                progress.next = Some(ctx.set_timer(wait, Timer::OrderAgain(stream)));
+            }
             let due = Due::Burst {
                 shown,
                 stream,
@@ -804,8 +1055,27 @@ impl Phone {
         }
     }
 
+    /// Keeps the bursts that wait for a connection although their streams are about to be hidden. An order would
+    /// come too late.
+    fn leave_what_waits(&mut self, ctx: &mut Ctx<'_>) {
+        let Some(own) = &mut self.traffic else { return };
+        let mut lost = Vec::new();
+        self.unsent.retain_mut(|unsent| {
+            let Some(due) = unsent.traffic() else {
+                return true;
+            };
+            let left = own.leave(*due, &mut lost);
+            *due = left.unwrap_or(*due);
+            left.is_some()
+        });
+        for which in lost {
+            self.report_not_sent(which, SendFailure::NoUserPlane, ctx);
+        }
+    }
+
     /// Hides what is shown, changes the list, and shows what is last then.
     fn show(&mut self, change: impl FnOnce(&mut Vec<(u32, Layer)>), ctx: &mut Ctx<'_>) {
+        self.leave_what_waits(ctx);
         let Some(own) = &mut self.traffic else { return };
         let before = own.hide(ctx);
         change(&mut own.changes);
@@ -851,17 +1121,64 @@ impl Phone {
         }
     }
 
+    /// Orders a stream anew, from where it would be by now, if nothing came of it since it was ordered. The order
+    /// may be lost, or the phone could not send it. Otherwise a change could end a stream for good.
+    pub(crate) fn order_again(&mut self, stream: u8, ctx: &mut Ctx<'_>) {
+        let Some(own) = &mut self.traffic else { return };
+        let (shown, first_number) = (own.shown, own.first_number());
+        let layer = own.changes.last_mut();
+        let layer = layer.map_or(&mut own.own, |(_, layer)| layer);
+        let (Some(app), Some(progress)) = (
+            layer.traffic.apps.get(usize::from(stream)),
+            layer.progress.get_mut(usize::from(stream)),
+        ) else {
+            return;
+        };
+        progress.next = None;
+        let line = own.lines.get_mut(usize::from(progress.line));
+        let (first, end) = line
+            .as_ref()
+            .map_or((0, 0), |line| (line.first, line.arrivals.end()));
+        let came = first_number.saturating_add(first).saturating_add(end);
+        if (progress.ordered.as_ref()).is_some_and(|ordered| came > ordered.schedule.number) {
+            return;
+        }
+        if end > progress.heard {
+            progress.patience = progress.patience.saturating_add(1);
+        }
+        if let Some(ordered) = progress.ordered.take() {
+            if let Some((_, timer)) = ordered.rest {
+                ctx.cancel_timer(timer);
+            }
+            let packets = ordered.take_back(line, &mut own.counts, ctx.now());
+            // The host may know the old order, and must hear of its end if a change comes before the new one.
+            let whose = (app.session, layer.traffic.host);
+            let told = (Told::Unneeded, (progress.line, packets));
+            let now = ctx.now().since(Time::ZERO);
+            let ending = Ending::new(whose, ordered.schedule, told, now);
+            progress.revision = ending.schedule.revision.saturating_add(1);
+            ending.replace_in(&mut own.ending, end > 0);
+        }
+        // An order that still waits for a connection would come too late.
+        self.unsent.retain_mut(|unsent| {
+            !matches!(unsent.traffic(), Some(Due::Burst { shown: its, stream: it, .. })
+                if (*its, *it) == (shown, stream))
+        });
+        self.go_on(stream, ctx);
+    }
+
     /// Counts the next part of a stream that a host begins.
     pub(crate) fn count_on(&mut self, stream: u8, ctx: &mut Ctx<'_>) {
         let Some(own) = &mut self.traffic else { return };
         let ordered = own.progress(stream).and_then(|it| it.ordered.take());
         if let Some(Ordered {
             schedule,
+            at,
             rest: Some((place, _)),
             ..
         }) = ordered.map(|ordered| *ordered)
         {
-            own.count(stream, schedule, place, ctx);
+            own.count(stream, (schedule, at), place, ctx);
         }
     }
 
@@ -894,6 +1211,12 @@ impl Phone {
         let Some(own) = &mut self.traffic else { return };
         let (shown, stream) = match due {
             Due::Burst { shown, stream, .. } => (shown, stream),
+            Due::Left(number) => {
+                if let Some(Left { app, .. }) = own.take_left(number) {
+                    self.report_not_sent((app.session, app.name), reason, ctx);
+                }
+                return;
+            }
             Due::End(stream) => {
                 let ending = own.ending.iter_mut();
                 for ending in ending.filter(|ending| ending.schedule.key.stream == stream) {
@@ -903,18 +1226,44 @@ impl Phone {
             }
         };
         if shown != own.shown {
-            // Nobody misses it any more.
+            // An order for a stream that is hidden.
             return;
         }
+        if let Some((app, _)) = own.layer().get(stream) {
+            let which = (app.session, Arc::clone(&app.name));
+            self.report_not_sent(which, reason, ctx);
+        }
+    }
+
+    /// What a flow is chosen by for a burst, an order or the end of a stream.
+    pub(crate) fn header_of(&self, due: Due) -> Ipv4Header {
+        let way = self.traffic.as_ref().and_then(|own| own.way_of(due));
+        // What is gone by now is not sent.
+        let (host, line, is_order) = way.unwrap_or((Ipv4Addr::UNSPECIFIED, 0, false));
+        let port = if is_order { ORDER_PORT } else { load::PORT };
+        Ipv4Header {
+            traffic_class: 0,
+            protocol: UDP,
+            source: Ipv4Addr::UNSPECIFIED,
+            destination: host,
+            ports: Some((port_of(line), port)),
+        }
+    }
+
+    fn report_not_sent(
+        &mut self,
+        (session, stream): (PduSessionId, Arc<str>),
+        reason: SendFailure,
+        ctx: &mut Ctx<'_>,
+    ) {
+        let Some(own) = &mut self.traffic else { return };
         let failed = &mut own.counts.bursts_not_sent;
         *failed = failed.saturating_add(1);
-        if let Some((app, _)) = own.layer().get(stream) {
-            ctx.emit(|| Event::BurstNotSent {
-                session: app.session,
-                stream: Arc::clone(&app.name),
-                reason,
-            });
-        }
+        ctx.emit(|| Event::BurstNotSent {
+            session,
+            stream,
+            reason,
+        });
     }
 
     /// Sends a burst, or tells the host to begin a stream or to end it.
@@ -928,29 +1277,46 @@ impl Phone {
         let (stream, burst) = match due {
             Due::End(stream) => return self.send_end((session, stream), way, ctx),
             Due::Burst { shown, .. } if shown != own.shown => return,
-            Due::Burst { stream, burst, .. } => (stream, burst),
+            Due::Burst { stream, burst, .. } => (stream, own.burst(stream, burst)),
+            Due::Left(number) => (0, own.take_left(number)),
         };
+        let Some(burst) = burst else { return };
         let (from, flow) = way;
         let first_number = own.first_number();
-        let Some((app, progress)) = own.layer().get(stream) else {
-            return;
-        };
-        let (key, line) = (progress.key, progress.line);
-        let sends = app.stream;
-        let name = Arc::clone(&app.name);
-        let (host, real) = (own.layer().traffic.host, own.layer().traffic.real);
-        let wanted = own.lines.get(usize::from(line)).map(|line| line.wanted);
-        let number = first_number.saturating_add(wanted.unwrap_or_default());
+        let real = own.own.traffic.real;
+        let Left {
+            app:
+                App {
+                    name,
+                    stream: sends,
+                    ..
+                },
+            key,
+            burst,
+            host,
+            line,
+            first,
+            ..
+        } = burst;
         let source = SocketAddrV4::new(from, port_of(line));
         let Some(uplink) = sends.uplink(key, burst) else {
             return self.order(stream, (session, source), flow, ctx);
         };
+        let Some(its_line) = own.lines.get_mut(usize::from(line)) else {
+            return;
+        };
+        if its_line.first != first {
+            // It waited so long that all other ports were needed as well.
+            return self.report_not_sent((session, name), SendFailure::NoUserPlane, ctx);
+        }
+        // If its stream is hidden, the answer has as long as any other.
+        its_line.hidden_at = ctx.now();
         let downlink = sends.downlink(key, burst);
         let first = LoadPacket {
             source,
             destination: SocketAddrV4::new(host, load::PORT),
             wanted: downlink,
-            number,
+            number: first_number.saturating_add(its_line.wanted),
         };
         let packets = uplink.send(first, real);
         let mut sent = packets.map(|packet| self.send_packet(session, flow, packet, ctx));
@@ -994,9 +1360,6 @@ impl Phone {
             ctx.cancel_timer(timer);
             line.wanted = line.wanted.saturating_add(LEFT_OUT);
         }
-        if progress.place.burst == 0 && progress.revision == 0 {
-            progress.place.at = ctx.now().since(Time::ZERO);
-        }
         let schedule = Schedule {
             stream: app.stream,
             key: progress.key,
@@ -1010,9 +1373,6 @@ impl Phone {
         if schedule.count(schedule.beginning()).0 == Amount::default() {
             return;
         }
-        // The end of what it had ordered before is not worth a word any more.
-        own.ending
-            .retain(|ending| ending.schedule.key.stream != progress.key.stream);
         let (number, name) = (progress.line, Arc::clone(&app.name));
         let order = Order {
             source,
@@ -1024,7 +1384,13 @@ impl Phone {
         if self.count_sent(number, sent, None)
             && let Some(own) = &mut self.traffic
         {
-            own.count(stream, schedule, schedule.beginning(), ctx);
+            // The end of what it had ordered before is not worth a word any more, unless this gets lost.
+            for ending in &mut own.ending {
+                if ending.schedule.key.stream == schedule.key.stream {
+                    ending.told = Told::Unneeded;
+                }
+            }
+            own.count(stream, (schedule, ctx.now()), schedule.beginning(), ctx);
             ctx.emit(|| Event::TrafficOrdered {
                 session,
                 stream: name,
@@ -1045,7 +1411,7 @@ impl Phone {
         let ending =
             ending.find(|ending| ending.told == Told::Due && ending.schedule.key.stream == stream);
         let Some(ending) = ending else { return };
-        let line = ending.line;
+        let line = ending.line();
         let order = Order {
             source: SocketAddrV4::new(from, port_of(line)),
             destination: SocketAddrV4::new(ending.host, ORDER_PORT),
@@ -1076,11 +1442,13 @@ impl Phone {
         sent.packets > 0
     }
 
-    /// Tells the host again that a stream has ended if this packet shows that it does not know that.
+    /// Tells the host again that a stream has ended if this packet shows that it does not know that. `is_ours` is
+    /// whether the phone took the packet as traffic that it asked for.
     pub(crate) fn end_again(
         &mut self,
         session: PduSessionId,
         packet: &IpPacket,
+        is_ours: bool,
         ctx: &mut Ctx<'_>,
     ) {
         let Some(own) = self.traffic.as_mut().filter(|own| !own.ending.is_empty()) else {
@@ -1096,22 +1464,39 @@ impl Phone {
         ) else {
             return;
         };
-        let ending = own.ending.iter_mut().find(|ending| {
-            ending.session == session
-                && ending.line == line
-                && ending.host == *load.source.ip()
-                && ending.packets.contains(&number)
-        });
-        let Some(ending) = ending else { return };
-        let is_time = match ending.told {
-            Told::Failed => true,
-            Told::At(told) => ctx.now().since(told) >= STILL_COMES,
-            Told::NotYet | Told::Due => false,
-        };
-        if is_time {
-            ending.told = Told::Due;
-            let due = Due::End(ending.schedule.key.stream);
-            self.send_in(session, What::Traffic(due), ctx);
+        // Then it is of a stream that is shown, unless a place says otherwise.
+        let mut shown = own.layer().progress.iter();
+        let is_shown = is_ours && shown.any(|progress| progress.line == line);
+        let of_host =
+            |ending: &&mut Ending| ending.session == session && ending.host == *load.source.ip();
+        let mut found: Vec<_> = own.ending.iter_mut().filter(of_host).collect();
+        if let Some(place) = found.iter().position(|it| it.has_place(line, number)) {
+            found = Vec::from([found.swap_remove(place)]);
+        } else {
+            // It can be any of those whose line was left out, so the host has to know the end of each.
+            found.retain(|ending| ending.has_more && !is_shown);
+        }
+        if found.is_empty() {
+            return;
+        }
+        // As long as something comes, its port is not free for another stream.
+        if let Some(line) = own.lines.get_mut(usize::from(line)) {
+            line.hidden_at = ctx.now();
+        }
+        let mut again = Vec::new();
+        for ending in found {
+            let is_time = match ending.told {
+                Told::Failed => true,
+                Told::At(told) => ctx.now().since(told) >= STILL_COMES,
+                Told::Unneeded | Told::NotYet | Told::Due => false,
+            };
+            if is_time {
+                ending.told = Told::Due;
+                again.push(ending.schedule.key.stream);
+            }
+        }
+        for stream in again {
+            self.send_in(session, What::Traffic(Due::End(stream)), ctx);
         }
     }
 
@@ -1123,8 +1508,7 @@ impl Phone {
         packet: &IpPacket,
         ctx: &mut Ctx<'_>,
     ) -> bool {
-        let (Ok((address, _)), Some(load)) =
-            (self.way_out(session), LoadPacket::decode(&packet.octets))
+        let (Ok(address), Some(load)) = (self.way_out(session), LoadPacket::decode(&packet.octets))
         else {
             return false;
         };
@@ -1157,8 +1541,7 @@ impl Phone {
             packets.start.saturating_sub(line.first)..packets.end.saturating_sub(line.first);
         let arrival = line.arrivals.look(&of_line);
         if arrival == Arrival::First
-            && line.late.start <= packets.start
-            && packets.end <= line.late.end
+            && (line.late.iter()).any(|late| late.start <= packets.start && packets.end <= late.end)
         {
             counts.wanted = counts.wanted.plus(amount);
         }

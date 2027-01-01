@@ -542,7 +542,14 @@ fn places_of_words(schema: &Value, at: &str) -> BTreeSet<String> {
 }
 
 /// Where the schema expects a word, how to get a word there in the example, and one of them.
-const WORDS: [(&str, &str, &str, &str); 24] = [
+const WORDS: [(&str, &str, &str, &str); 26] = [
+    (
+        "/$defs/FirstRenewal/anyOf/1",
+        "gnbs:\n",
+        "  pcf: {}\ncontracts:\n  c: {data: {included: 1GB, renews_every: 1h, \
+             first_renewal: WORD, then: stop}}\ngnbs:\n",
+        "random",
+    ),
     (
         "/$defs/StepFile/properties/session_type",
         "do: deregister",
@@ -595,6 +602,13 @@ const WORDS: [(&str, &str, &str, &str); 24] = [
         "/$defs/GnbFile/properties/cannot_protect/items",
         "gnb-1:\n",
         "gnb-1:\n    cannot_protect: [WORD]\n",
+        "integrity",
+    ),
+    (
+        "/$defs/GnbGroup/properties/cannot_protect/items",
+        "timeline:",
+        "gnb_groups:\n  masts: {count: 2, first_id: 000101/24, tracking_area: \"000001\", \
+             cannot_protect: [WORD]}\ntimeline:",
         "integrity",
     ),
     (
@@ -701,11 +715,14 @@ const WORDS: [(&str, &str, &str, &str); 24] = [
 fn rejects_a_map_in_place_of_a_word() {
     let schema = serde_json::from_str(&json_schema()).expect("a schema in JSON");
     let mut tested = BTreeSet::from(WORDS.map(|(place, ..)| place.to_owned()));
-    for kind in ["Rate", "Size", "Time", "Phones", "Count", "Packets"] {
+    for kind in [
+        "Rate", "Size", "Delay", "Time", "Phones", "Count", "Packets",
+    ] {
         tested.insert(format!("/$defs/{kind}OrNone/anyOf/1"));
         tested.insert(format!("/$defs/Changed{kind}/anyOf/2"));
     }
     tested.insert("/$defs/ChangedRoom/anyOf/2".to_owned());
+    tested.insert("/$defs/Then/anyOf/0".to_owned());
     assert_eq!(places_of_words(&schema, ""), tested);
 
     for (_, from, to, word) in WORDS {
@@ -717,6 +734,18 @@ fn rejects_a_map_in_place_of_a_word() {
             assert_eq!(problems[0].message, "expected string scalar");
         }
     }
+    // The word that stands among maps.
+    let then = |then: &str| {
+        let data = format!(
+            "  pcf: {{}}\ncontracts:\n  c: {{data: {{included: 1GB, then: {then}}}}}\ngnbs:\n"
+        );
+        edited("gnbs:\n", &data)
+    };
+    assert!(Scenario::parse(&then("stop")).is_ok());
+    rejects(
+        &then("{stop: }"),
+        &[("c:", "unknown field `stop`, expected `slow_down`")],
+    );
     // The word of limits, which stands among numbers.
     let cell = |new: &str| format!("limits: {{cell: {{{new}}}}}\ngnbs:");
     let step =
@@ -729,7 +758,13 @@ fn rejects_a_map_in_place_of_a_word() {
             assert!(Scenario::parse(&edited(from, &to(&format!("{key}: none")))).is_ok());
             let yaml = edited(from, &to(&format!("{key}: {{none: }}")));
             let problems = Scenario::parse(&yaml).expect_err(&yaml);
-            let expected = "invalid type: map, expected a limit or `none`";
+            let expected = if key == "delay" {
+                // It can be a map with other keys.
+                "unknown field `none`, expected one of `from`, `to`, `one_of`, `each_time`, `median`, \
+                 `average`, `at_most`"
+            } else {
+                "invalid type: map, expected a limit or `none`"
+            };
             assert_eq!(problems[0].message, expected);
         }
     }

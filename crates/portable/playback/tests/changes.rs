@@ -13,7 +13,7 @@ use rusty_core_node::{EventId, NodeId, Observer, RunEvent, Time};
 use rusty_core_playback::{
     ChangeError, Playback, Progress, RestoreError, Restoring, Snapshot, Until,
 };
-use rusty_core_setup::{AnyNode, Event, Message, TIMELINE, TIMELINE_NAME, Timer, antennas};
+use rusty_core_setup::{AnyNode, Event, Message, TIMELINE, TIMELINE_NAME, Timer, places};
 use rusty_core_types::collections::{BTreeMap, BTreeSet};
 use serde_json::{Value, json};
 
@@ -52,7 +52,7 @@ impl Lines {
         let mut names = simulation.names.clone();
         names.insert(TIMELINE, TIMELINE_NAME.to_owned());
         Self {
-            rows: Rows::new(simulation.steps.clone(), antennas(playback.scenario())),
+            rows: Rows::new(simulation.steps.clone(), places(playback.scenario())),
             names,
             steps: simulation.steps.len(),
             text: Vec::new(),
@@ -312,6 +312,28 @@ fn new_phones_can_go_from_one_gnb_to_another() {
     check_repeats(&yaml, [&group, restart, LEAVE, &more]);
 }
 
+/// Whichever of the two is off when they become neighbors, both know it once it is back.
+#[test]
+fn a_gnb_that_is_off_learns_of_new_neighbors() {
+    let (start_of_file, _) = MOVING.split_once("groups:").unwrap();
+    let group = moving(GROUP);
+    for who in ["west", "east", "west, east"] {
+        let fail = format!("timeline: {{gone: {{at: 500ms, for: 2s, do: fail, who: [{who}]}}}}");
+        let yaml =
+            format!("{start_of_file}{fail}\ncapture: {{interfaces: []}}\nstop: {{at: 20s}}\n");
+        let mut playback = start(&yaml);
+        let mut lines = Lines::new(&playback);
+        play_to(&mut playback, 1000, &mut lines);
+        change(&mut playback, &group, &mut lines);
+        to_the_end(&mut playback, &mut lines);
+        assert!(lines.has("west", "XnSetUp"), "{who}");
+        assert!(lines.has("east", "XnSetUp"), "{who}");
+        for gnb in ["west", "east"] {
+            assert!(lines.has(gnb, "PathSwitched"), "{who}: from {gnb}");
+        }
+    }
+}
+
 /// Somebody can add it between two messages of the same moment.
 #[test]
 fn a_fault_begins_before_it_strikes() {
@@ -509,7 +531,7 @@ fn slices_and_policies_change_live_too() {
         ),
         (
             POLICIES,
-            "timeline: {odd: {at: 1ms, for: 200ms, who: pcf, do: change_policy, slice: \"2\", uplink: 3Mbps}}",
+            "timeline: {odd: {at: 1ms, for: 200ms, who: pcf, do: change_policy, slice: \"2\", session_rate: {uplink: 3Mbps}}}",
             "pcf",
             "PolicyChanged",
         ),
@@ -663,6 +685,9 @@ fn contents(lines: &Lines) -> Vec<String> {
     let contents = rows.map(|mut row| {
         let time = row["time_ns"].as_u64().unwrap();
         row["id"].take();
+        if let Some(data) = row["data"].as_object_mut() {
+            data.remove("request");
+        }
         row["cause"].take();
         row["timer"].take();
         row["label"] = (!row["label"].is_null()).into();
@@ -691,6 +716,25 @@ fn each_step_with_several_upfs_does_the_same_when_it_is_added_later() {
     assert_eq!(each_step_later(yaml), 6);
 }
 
+/// The PCF learns of phones and their streams when a step can be about them for the first time.
+#[test]
+fn each_step_with_flows_does_the_same_when_it_is_added_later() {
+    let flows = "flows: {small: {streams: [call], five_qi: 2, guaranteed: {uplink: 500kbps, \
+                 downlink: 500kbps}, highest: {uplink: 500kbps, downlink: 500kbps}}}";
+    let step = format!("  help: {{at: 10s, for: 4s, who: pcf, do: change_policy, {flows}}}\n");
+    let yaml = include_str!("../../../../scenarios/calls.yaml");
+    let help = yaml.find("  help:\n").unwrap();
+    let end = yaml.find("capture:\n").unwrap();
+    let yaml = format!("{}{step}\n{}", &yaml[..help], &yaml[end..]);
+    let yaml = yaml.replace("at: 40s", "at: 16s");
+    assert_eq!(each_step_later(&yaml), 2);
+    // Without a contract that has flows, the PCF knows nothing of them before.
+    let flows = yaml.find("    flows:\n").unwrap();
+    let end = yaml.find("phones: {}").unwrap();
+    let without = format!("{}{}", &yaml[..flows], &yaml[end..]);
+    assert_eq!(each_step_later(&without), 2);
+}
+
 #[test]
 fn each_outage_does_the_same_when_it_is_added_later() {
     assert_eq!(each_step_later(SLICES), 3);
@@ -716,6 +760,21 @@ fn each_move_does_the_same_when_it_is_added_later() {
 }
 
 #[test]
+fn each_step_about_a_second_gnb_does_the_same_when_it_is_added_later() {
+    let yaml = include_str!("../../../../scenarios/two-gnbs.yaml");
+    let more = "timeline:
+  b-get: {at: 11s, who: {of: tram, share: \"50%\"}, do: add_second_gnb, to: west, every: 4s, times: 2}
+  c-lose: {at: 14s, who: tram, do: release_second_gnb, over: 2s}
+";
+    let yaml = yaml.replacen("timeline:\n", more, 1);
+    let yaml = yaml.replacen("{at: 1s, who: [tram", "{at: 0s, who: [tram", 1);
+    let yaml = yaml.replacen("two_gnbs: 50%", "two_gnbs: 100%", 1);
+    let yaml = yaml.replacen("count: 10", "count: 3", 1);
+    let yaml = yaml.replacen("at: 60s", "at: 25s", 1);
+    assert_eq!(each_step_later(&yaml), 4);
+}
+
+#[test]
 fn each_group_that_vanishes_does_the_same_when_it_is_added_later() {
     let vanishing = "timeline:
   b-gone: {at: 12s, for: 3s, who: walkers, do: vanish, over: 5s}
@@ -728,16 +787,29 @@ fn each_group_that_vanishes_does_the_same_when_it_is_added_later() {
     assert_eq!(each_step_later(&yaml), 4);
 }
 
+#[test]
+fn each_failure_of_a_gnb_does_the_same_when_it_is_added_later() {
+    let failures = "timeline:
+  b-gone: {at: 12s, for: 3s, who: [west, middle], do: fail, gap: 2s}
+  c-cut: {at: 13s, for: 6s, who: east, do: disconnect}
+  d-gone: {at: 14s, for: 2s, who: east, do: fail, every: 6s, times: 2}
+  e-gone: {at: 25s, who: middle, do: fail}
+";
+    let yaml = MOVING.replacen("timeline:\n", failures, 1);
+    let yaml = yaml.replace("{at: 1s, who", "{at: 0s, who");
+    assert_eq!(each_step_later(&yaml), 5);
+}
+
 /// Some follow one another directly.
 #[test]
 fn each_change_of_policy_does_the_same_when_it_is_added_later() {
     let changes = "timeline:
-  b-first: {at: 5s, for: 1s, who: pcf, do: change_policy, slice: \"1\", uplink: 1Mbps}
-  c-next: {at: 6s, for: 1s, who: pcf, do: change_policy, slice: \"1\", uplink: 2Mbps}
+  b-first: {at: 5s, for: 1s, who: pcf, do: change_policy, slice: \"1\", session_rate: {uplink: 1Mbps}}
+  c-next: {at: 6s, for: 1s, who: pcf, do: change_policy, slice: \"1\", session_rate: {uplink: 2Mbps}}
   d-first: {at: 5s, for: 1s, who: pcf, do: change_policy, phone_rate: {uplink: 1Mbps}}
   e-next: {at: 6s, for: 1s, who: pcf, do: change_policy, phone_rate: {uplink: 2Mbps}}
-  f-first: {at: 8s, for: 1s, who: pcf, do: change_policy, slice: \"2\", uplink: 9Mbps}
-  g-other: {at: 9s, for: 1s, who: pcf, do: change_policy, slice: \"1\", uplink: 8Mbps}
+  f-first: {at: 8s, for: 1s, who: pcf, do: change_policy, slice: \"2\", session_rate: {uplink: 9Mbps}}
+  g-other: {at: 9s, for: 1s, who: pcf, do: change_policy, slice: \"1\", session_rate: {uplink: 8Mbps}}
 ";
     assert_eq!(
         each_step_later(&POLICIES.replacen("timeline:\n", changes, 1)),
@@ -1389,4 +1461,123 @@ fn rounds_of_new_steps_begin_when_they_are_added() {
     });
     let times: Vec<_> = told.map(|row| row["time_ns"].as_u64().unwrap()).collect();
     assert_eq!(times, [3_500_000_000; 20]);
+}
+
+/// Two phones that send and get more than what is usual.
+const FAST: &str = r#"
+format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1"], pcf: {}}
+gnbs:
+  gnb-1: {id: 000001/24, tracking_area: "000001"}
+phones: {}
+groups:
+  old:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [gnb-1]
+    open_session_after: 100ms
+    traffic: {app: {every: 1s, uplink: {packets: 9000, octets: 1358}}}
+    real_packets: "0%"
+  viewer:
+    count: 1
+    first_supi: imsi-999700000000201
+    gnbs: [gnb-1]
+    open_session_after: 100ms
+    traffic: {app: {every: 1s, uplink: {packets: 1, octets: 60}, downlink: {packets: 9900, octets: 1358}}}
+    real_packets: "0%"
+timeline:
+  start: {at: 1s, who: [old, viewer], do: register}
+  gone: {at: 20s, who: [gnb-1, upf], do: restart}
+  again: {at: 25s, who: [old, viewer], do: register}
+capture: {interfaces: []}
+stop: {at: 60s}
+"#;
+
+/// A rate that comes later counts for everybody from then on, also after a restart, and for the phones that come with it.
+#[test]
+fn a_rate_that_is_added_counts_for_all() {
+    let mut playback = start(FAST);
+    let mut lines = Lines::new(&playback);
+    let by = |lines: &Lines, from: u64| -> BTreeSet<String> {
+        let rows = lines.json().filter(|row| row["kind"] == "limit");
+        let rows = rows.filter(|row| row["time_ns"].as_u64().unwrap() >= from * 1_000_000_000);
+        rows.map(|row| row["node"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    play_to(&mut playback, 10_000, &mut lines);
+    assert_eq!(by(&lines, 0), BTreeSet::new());
+    let rate = "timeline: {tight: {at: 0s, who: pcf, do: change_policy, phone_rate: {downlink: 1Mbps}}, \
+                slow: {at: 0s, who: pcf, do: change_policy, slice: \"1\", session_rate: {downlink: 10Mbps}}}";
+    change(&mut playback, rate, &mut lines);
+    let added = "groups: {new: {count: 1, first_supi: imsi-999700000000101, gnbs: [gnb-1], \
+                 open_session_after: 100ms, traffic: {app: {every: 1s, \
+                 uplink: {packets: 9000, octets: 1358}}}, real_packets: \"0%\"}}\n\
+                 timeline: {join: {at: 0s, who: new, do: register}, \
+                 return: {at: 25s, who: new, do: register}}";
+    change(&mut playback, added, &mut lines);
+    let all = ["gnb-1", "new-1", "old-1", "upf"].map(str::to_owned);
+    play_to(&mut playback, 19_000, &mut lines);
+    assert_eq!(by(&lines, 10), BTreeSet::from(all.clone()));
+    play_to(&mut playback, 60_000, &mut lines);
+    assert_eq!(by(&lines, 40), BTreeSet::from(all));
+}
+
+/// Also a contract that says nothing.
+#[test]
+fn a_contract_that_is_added_makes_all_rates_count() {
+    let mut playback = start(FAST);
+    let mut lines = Lines::new(&playback);
+    play_to(&mut playback, 5_000, &mut lines);
+    let is_limit = |row: &Value| row["kind"] == "limit";
+    assert!(!lines.json().any(|row| is_limit(&row)));
+    let added = "contracts: {usual: {}}\n\
+                 phones: {new: {supi: imsi-999700000000101, gnb: gnb-1, contract: usual}}";
+    change(&mut playback, added, &mut lines);
+    play_to(&mut playback, 19_500, &mut lines);
+    let rows = lines.json().filter(is_limit);
+    let nodes: BTreeSet<_> = rows.map(|row| row["node"].to_string()).collect();
+    assert_eq!(
+        nodes,
+        BTreeSet::from(["\"old-1\"", "\"upf\""].map(str::to_owned))
+    );
+}
+
+/// The PCF knows the streams of new phones too, whatever holds at that time.
+#[test]
+fn new_phones_have_the_flows_of_their_contract_and_of_steps() {
+    let yaml = include_str!("../../../../scenarios/calls.yaml");
+    let mut playback = start(yaml);
+    let mut lines = Lines::new(&playback);
+    play_to(&mut playback, 15_000, &mut lines);
+    let group = |name: &str, first: u32, contract: &str| {
+        format!(
+            "  {name}: {{count: 1, first_supi: imsi-999700000000{first}, gnbs: [gnb-1], profile: person, \
+             contract: {contract}, real_packets: \"0%\"}}\n"
+        )
+    };
+    let added = format!(
+        "groups:\n{}{}timeline: {{join: {{at: 0s, who: [rich, poor], do: register}}}}",
+        group("rich", 101, "caller"),
+        group("poor", 102, "plain"),
+    );
+    change(&mut playback, &added, &mut lines);
+    to_the_end(&mut playback, &mut lines);
+    let flows = |phone: u32| -> Vec<(u64, u64)> {
+        let rows = lines.json().filter(|row| {
+            let name = row["name"].as_str().unwrap_or_default();
+            let is_said = ["DataSessionOpened", "DataSessionChanged"].contains(&name);
+            is_said && row["data"]["supi"] == format!("imsi-999700000000{phone}")
+        });
+        let of = |row: Value| {
+            let flows = row["data"]["flows"].as_array().map_or(0, Vec::len);
+            (
+                row["time_ns"].as_u64().unwrap() / 1_000_000_000,
+                flows as u64,
+            )
+        };
+        rows.map(of).collect()
+    };
+    assert_eq!(flows(101), [(15, 1)]);
+    assert_eq!(flows(102), [(15, 0), (20, 1), (30, 0)]);
 }

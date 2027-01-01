@@ -4,14 +4,14 @@
 use alloc::vec::Vec;
 
 use rusty_core_codec::ngap::{
-    Cause, CauseRadioNetwork, CriticalityDiagnostics, ModifyRequestTransfer,
+    Cause, CauseRadioNetwork, CriticalityDiagnostics, InactiveReports, ModifyRequestTransfer,
     ModifyResponseTransfer, PduSessionResourceModifyRequest, PduSessionResourceModifyResponse,
-    QosFlow, RanUeNgapId, SessionItem, SessionToModify, SetupFailureTransfer,
+    QosFlow, RanUeNgapId, RrcState, SessionItem, SessionToModify, SetupFailureTransfer,
     UeContextModificationFailure, UeContextModificationRequest, UeContextModificationResponse,
 };
 use rusty_core_node::NodeId;
 use rusty_core_types::{
-    PduSessionId,
+    Gather as _, PduSessionId,
     collections::{BTreeMap, BTreeSet},
 };
 
@@ -25,13 +25,16 @@ fn change(
     session: &mut DataSession,
     request: &ModifyRequestTransfer,
 ) -> Result<ModifyResponseTransfer, SetupFailureTransfer> {
-    let ids: BTreeSet<_> = request.flows.iter().map(|flow| flow.id).collect();
-    if ids.len() < request.flows.len() {
+    let released = request.released.iter().map(|(flow, _)| *flow);
+    let ids = (request.flows.iter().map(|flow| flow.id)).chain(released.clone());
+    let ids: BTreeSet<_> = ids.gather();
+    if ids.len() < request.flows.len() + request.released.len() {
         // Our choice, as for a new session.
         return Err(failure(CauseRadioNetwork::MultipleQosFlowIdInstances));
     }
     let (flows, failed_flows) = without_rates(&request.flows);
-    if flows.is_empty() && !failed_flows.is_empty() && request.ambr.is_none() {
+    let has_more = request.ambr.is_some() || !request.released.is_empty();
+    if flows.is_empty() && !failed_flows.is_empty() && !has_more {
         // Nothing of the request can be done, so the phone must not hear about it.
         return Err(failure(CauseRadioNetwork::InvalidQosCombination));
     }
@@ -40,7 +43,15 @@ fn change(
         // Our choice, as for a new session (§8.2.1.4). Nobody would know how much this flow may use.
         return Err(failure(CauseRadioNetwork::InvalidQosCombination));
     }
+    let released: BTreeSet<_> = released.gather();
+    if flows.is_empty() && session.flows.iter().all(|flow| released.contains(&flow.id)) {
+        // Our choice too. The SMF releases the session if it wants none of its flows.
+        return Err(failure(CauseRadioNetwork::InvalidQosCombination));
+    }
     session.ambr = ambr;
+    for flow in released {
+        session.end_flow(flow);
+    }
     for new in &flows {
         let earlier = session.flows.iter_mut().find(|flow| flow.id == new.id);
         match earlier {
@@ -89,9 +100,15 @@ impl Gnb {
             self.connections.set_limit(ran_ue_id, limit);
             ctx.emit(|| Event::PhoneLimited { phone, limit });
         }
-        self.note_assistance(ran_ue_id, request.assistance.as_ref(), request.reports);
-        // §8.3.4.2.
+        // §8.3.4.2. If the phone is connected, the response is the single report.
         let state = (request.reports).map(|_| self.rrc_state(ran_ue_id));
+        let reports = match (request.reports, state) {
+            (Some(InactiveReports::OnceConnected), Some(RrcState::Connected)) => {
+                Some(InactiveReports::Stop)
+            }
+            (reports, _) => reports,
+        };
+        self.note_assistance(ran_ue_id, request.assistance.as_ref(), reports);
         let response = UeContextModificationResponse {
             amf_ue_id,
             ran_ue_id,

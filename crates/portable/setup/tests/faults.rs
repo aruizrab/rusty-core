@@ -134,6 +134,8 @@ impl Observer<AnyNode> for Log {
                     }
                     FaultEffect::Duplicated { .. } => "duplicate",
                     FaultEffect::Restarted => "restart",
+                    FaultEffect::Failed => "fail",
+                    FaultEffect::Started => "start",
                     FaultEffect::Disconnected { .. } => "disconnect",
                     // Part of that.
                     FaultEffect::LostUnderWay { .. } => return,
@@ -671,7 +673,7 @@ fn a_fault_does_not_change_with_others_on_the_same_messages() {
   b: {at: 0s, do: drop, who: {interface: n3}, chance: \"30%\"}\n",
     ] {
         let [struck, dropped] = struck_by_z(others);
-        assert_eq!(struck, &alone - &dropped, "{others}");
+        assert!(struck.iter().eq(alone.difference(&dropped)), "{others}");
     }
 }
 

@@ -400,12 +400,13 @@ timeline:
 #[test]
 fn no_preset_relies_on_a_default() {
     /// They are about the subscriber, whom a preset leaves open, or about the preset.
-    const LEFT_OPEN: [&str; 6] = [
+    const LEFT_OPEN: [&str; 7] = [
         "subscription",
         "authentication",
         "slice",
         "requested_slices",
         "server",
+        "contract",
         "based_on",
     ];
     /// What presets with habits have in place of `traffic`. There are none yet.

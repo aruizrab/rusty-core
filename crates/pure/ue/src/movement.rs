@@ -5,18 +5,23 @@ use core::time::Duration;
 
 use rusty_core_codec::{
     nas::{ConfigurationUpdateCommand, GmmCause, RegistrationAccept, SecurityContext},
-    ngap::ChainingCount,
-    rrc::{HandoverCommand, arrival_code},
+    ngap::{CellIdentity, ChainingCount},
+    rrc::{HandoverCommand, InactiveRnti, arrival_code, resume_code},
 };
 use rusty_core_crypto::{TargetCell, key::KAmf};
 use rusty_core_node::{NodeId, Time, TimerId};
-use rusty_core_radio::{A3Event, A3Monitor, Level, Mobility, Position, RadioMap, Route};
+use rusty_core_radio::{
+    A3Event, A3Monitor, Level, Mobility, Position, RadioMap, Route, SecondCellEvents,
+    SecondCellMonitor,
+};
 use rusty_core_types::{PduSessionId, Tai};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Ctx, Downlink, Event, Message, Phone, Registered, State, Timer, Uplink, radio_keys::RadioKeys,
-    refusals::forbids_area, second_gnb::Second,
+    Ctx, Downlink, Event, MeasuredSecond, Message, Phone, Reach, Registered, State, Timer, Uplink,
+    radio_keys::RadioKeys,
+    refusals::forbids_area,
+    second_gnb::{Former, Second},
 };
 
 /// T304: how long a new gNB may take to answer. Our gNB names this value in its command (`t304`).
@@ -30,30 +35,46 @@ pub struct Cells {
     /// The gNB of each cell, in the order of the map. A cell that the phone may not use has
     /// none, but still disturbs the others.
     pub gnbs: Vec<Option<NodeId>>,
+    /// The gNB of each cell, also of those that the phone may not use, in the same order. Without it, the
+    /// phone hears the others also while they are off.
+    #[serde(default)]
+    pub senders: Vec<NodeId>,
     /// The tracking area that each cell broadcasts, in the same order.
     pub areas: Vec<Tai>,
     /// The physical cell identity of each, at most 1007 (TS 38.331 §6.3.2), in the same order.
     pub identities: Vec<u16>,
+    /// The identity in the network that each cell broadcasts, in the same order.
+    pub cell_identities: Vec<CellIdentity>,
 }
 
 impl Cells {
-    /// How strong each cell is at a place, with its number.
-    fn heard_at(&self, position: Position) -> Vec<(usize, Level)> {
-        self.map.all_rsrp(position).enumerate().collect()
+    /// How strong each cell is at a place, with its number. Nobody hears those that are off.
+    fn heard_at(&self, position: Position, ctx: &Ctx<'_>) -> Vec<(usize, Level)> {
+        let heard = self.map.all_rsrp(position).enumerate();
+        let is_on = |number: usize| {
+            let sender = self.senders.get(number).copied();
+            sender
+                .or_else(|| self.gnb(number))
+                .is_none_or(|gnb| !ctx.is_off(gnb))
+        };
+        heard.filter(|(number, _)| is_on(*number)).collect()
     }
 
     fn gnb(&self, number: usize) -> Option<NodeId> {
         self.gnbs.get(number).copied().flatten()
     }
 
+    fn number(&self, gnb: NodeId) -> Option<usize> {
+        self.gnbs.iter().position(|it| *it == Some(gnb))
+    }
+
     fn area(&self, gnb: NodeId) -> Option<Tai> {
-        let number = self.gnbs.iter().position(|it| *it == Some(gnb))?;
-        self.areas.get(number).copied()
+        self.areas.get(self.number(gnb)?).copied()
     }
 
     /// What the key for a gNB depends on.
     fn target(&self, gnb: NodeId) -> Option<TargetCell> {
-        let number = self.gnbs.iter().position(|it| *it == Some(gnb))?;
+        let number = self.number(gnb)?;
         let cell = self.map.cells().get(number)?;
         TargetCell::new(*self.identities.get(number)?, cell.arfcn).ok()
     }
@@ -61,13 +82,46 @@ impl Cells {
     /// The strongest gNB that the phone may use, the first of them if there are several. `refused`
     /// says which areas do not count.
     fn best(&self, heard: &[(usize, Level)], refused: &[RefusedArea]) -> Option<NodeId> {
-        let usable = heard.iter().rev().filter(|(number, _)| {
-            let area = self.areas.get(*number);
-            area.is_none_or(|area| refused.iter().all(|it| it.area != *area))
-        });
+        let usable = heard.iter().rev();
+        let usable = usable.filter(|(number, _)| self.is_allowed(*number, refused));
         let usable = usable.filter_map(|(number, level)| Some((level, self.gnb(*number)?)));
         let best = usable.max_by_key(|(level, _)| **level);
         best.map(|(_, gnb)| gnb)
+    }
+
+    /// How the phone hears its second gNB.
+    fn measured_second(&self, gnb: NodeId, heard: &[(usize, Level)]) -> Option<MeasuredSecond> {
+        let second = self.number(gnb)?;
+        let (_, rsrp) = heard.iter().find(|(number, _)| *number == second)?;
+        Some(MeasuredSecond {
+            gnb,
+            rsrp: *rsrp,
+            sinr: self.map.sinr(second, heard)?,
+        })
+    }
+
+    /// The cells that the phone may use besides the first one. The second one is always there, because
+    /// a step can have the phone use one where it may not register.
+    fn others(
+        &self,
+        (first, second): (usize, Option<usize>),
+        heard: &[(usize, Level)],
+        refused: &[RefusedArea],
+    ) -> Vec<(u32, Level)> {
+        let usable = heard.iter();
+        let usable = usable.filter(|(number, _)| {
+            *number != first && (Some(*number) == second || self.is_allowed(*number, refused))
+        });
+        let usable = usable.filter(|(number, _)| self.gnb(*number).is_some());
+        let usable =
+            usable.filter_map(|(number, level)| Some((u32::try_from(*number).ok()?, *level)));
+        usable.collect()
+    }
+
+    /// Whether a cell is in none of these areas.
+    fn is_allowed(&self, number: usize, refused: &[RefusedArea]) -> bool {
+        let area = self.areas.get(number);
+        area.is_none_or(|area| refused.iter().all(|it| it.area != *area))
     }
 }
 
@@ -86,6 +140,9 @@ pub struct Movement {
     /// Whether it can use a second gNB.
     #[serde(default)]
     pub can_use_two: bool,
+    /// When it tells its gNB how it hears others that could be the second one. `None` if it never does.
+    #[serde(default)]
+    pub second: Option<SecondCellEvents>,
 }
 
 /// How long a phone keeps away from the areas where it was refused. TS 24.501 §5.3.13 allows 12 to
@@ -124,6 +181,15 @@ pub(crate) struct Moving {
     /// The second gNB that it uses.
     #[serde(default)]
     pub(crate) second: Option<Box<Second>>,
+    #[serde(default)]
+    pub(crate) former_seconds: Vec<Former>,
+    /// The gNB that has to know that the phone rests there, and with which identity, because another one let it
+    /// rest.
+    #[serde(default)]
+    pub(crate) listening_for_call: Option<(NodeId, InactiveRnti)>,
+    /// How it hears gNBs that could be the second one.
+    #[serde(default)]
+    around_second: Option<Box<SecondCellMonitor>>,
     /// What the keys for its gNBs come from, once it has keys for the core.
     pub(crate) keys: Option<RadioKeys>,
 }
@@ -151,6 +217,9 @@ impl Moving {
             refused_until: Time::ZERO,
             tried_in: None,
             second: None,
+            former_seconds: Vec::new(),
+            listening_for_call: None,
+            around_second: None,
             keys: None,
         }
     }
@@ -180,6 +249,40 @@ impl Moving {
     /// it is.
     fn best(&self, heard: &[(usize, Level)]) -> Option<NodeId> {
         self.movement.cells.best(heard, &self.refused_in)
+    }
+
+    /// Tells the gNB of the phone about cells that could be its second one, or that the present one
+    /// is weak. Each event counts by itself (TS 38.331 §5.5.4.1), also while the phone hears another
+    /// gNB better, because that one may refuse it.
+    fn look_for_second(
+        &mut self,
+        radio: Radio,
+        gnb: NodeId,
+        (number, heard): (usize, &[(usize, Level)]),
+        ctx: &mut Ctx<'_>,
+    ) {
+        let movement = &self.movement;
+        let Some(events) = movement.second.filter(|_| movement.can_use_two) else {
+            return;
+        };
+        if radio != Radio::InService {
+            self.around_second = None;
+            return;
+        }
+        let cells = &movement.cells;
+        let second = self.second.as_ref();
+        let second = second.and_then(|second| cells.number(second.gnb));
+        let usable = cells.others((number, second), heard, &self.refused_in);
+        let second = second.and_then(|number| u32::try_from(number).ok());
+        let monitor = self.around_second.get_or_insert_default();
+        let report = monitor.measured(&events, ctx.now(), second, &usable);
+        let others = report.others.iter();
+        let others: Vec<_> = others.filter_map(|it| cells.gnb(*it as usize)).collect();
+        let is_weak = report.is_weak;
+        if is_weak || !others.is_empty() {
+            let report = Uplink::HearsSecond { others, is_weak };
+            ctx.send(gnb, Message::Uplink(report));
+        }
     }
 }
 
@@ -295,13 +398,14 @@ impl Phone {
         };
         let before = self.gnb;
         self.measure(radio, ctx);
-        if self.gnb != before && self.no_room.is_some() {
+        if self.gnb != before && matches!(self.reach, Reach::Full(_)) {
             // Only its old gNB had no room (TS 38.331 §5.3.3.6).
-            self.try_again_for_room(ctx);
+            self.try_again(ctx);
         }
+        self.find_cell(ctx);
         if radio == Radio::Free {
             self.check_area(ctx);
-            self.may_have_left(before, ctx);
+            self.may_have_left(ctx);
         }
     }
 
@@ -437,7 +541,7 @@ impl Phone {
         if registered.has_radio() {
             return false;
         }
-        self.choose_gnb(ctx.now());
+        self.choose_gnb(ctx);
         self.enters_area(registered, ctx);
         if registered.is_outdated && registered.answers_call() {
             registered.end_pause(ctx);
@@ -483,6 +587,7 @@ impl Phone {
         moving.arrival = Some(ctx.set_timer(T304, Timer::Arrival));
         if let State::Registered(registered) = &mut self.state {
             registered.sessions.deactivate(without);
+            registered.handed_over();
         }
         let arrive = Uplink::Arrive {
             identity: command.identity,
@@ -506,6 +611,30 @@ impl Phone {
         };
         if to != left && self.has_radio() {
             ctx.send(to, Message::Uplink(uplink));
+        }
+    }
+
+    /// Shows the gNB of the phone that it is the one that `last` let rest with this identity (TS 38.331
+    /// §5.3.13.3). `None` if that is the same gNB.
+    pub(crate) fn proof_of_rest(&self, last: NodeId, identity: InactiveRnti) -> Option<[u8; 2]> {
+        let moving = self.moving.as_ref().filter(|_| self.gnb != last)?;
+        let cells = &moving.movement.cells;
+        let source = *cells.identities.get(cells.number(last)?)?;
+        let target = *cells.cell_identities.get(cells.number(self.gnb)?)?;
+        let key = moving.keys.as_ref()?.present();
+        Some(*resume_code(&key, source, target, identity).as_bytes())
+    }
+
+    /// The phone, which rested, has come back. If `last` let it rest and it is at another gNB, it has a new key
+    /// there (TS 33.501 §6.8.2.1.3).
+    pub(crate) fn take_key_after_rest(&mut self, last: NodeId, count: ChainingCount) {
+        let gnb = self.gnb;
+        if gnb != last
+            && let Some(moving) = &mut self.moving
+            && let Some(cell) = moving.movement.cells.target(gnb)
+            && let Some(keys) = &mut moving.keys
+        {
+            keys.move_to(cell, count, false);
         }
     }
 
@@ -559,7 +688,7 @@ impl Phone {
 
         let position = moving.position(ctx.now());
         let movement = &mut moving.movement;
-        let heard = movement.cells.heard_at(position);
+        let heard = movement.cells.heard_at(position, ctx);
         let cells = &movement.cells;
         if radio == Radio::Free
             && let Some(best) = cells.best(&heard, &moving.refused_in)
@@ -584,7 +713,8 @@ impl Phone {
         }
         let triggered = moving.better.triggered().filter_map(|other| {
             let other = usize::try_from(other).ok()?;
-            heard.get(other).copied()
+            // Those that are off are missing.
+            heard.iter().find(|(number, _)| *number == other).copied()
         });
         let triggered: Vec<_> = triggered.collect();
         // Nor does it want to go where it was refused. In a real network, the gNB knows that from the
@@ -592,6 +722,9 @@ impl Phone {
         if let Some(better) = cells.best(&triggered, &moving.refused_in) {
             ctx.send(gnb, Message::Uplink(Uplink::HearsBetter(better)));
         }
+        moving.look_for_second(radio, gnb, (number, &heard), ctx);
+        let cells = &moving.movement.cells;
+        let second = moving.second.as_ref().map(|second| second.gnb);
         // Only if somebody listens, because this takes long with many cells.
         ctx.emit(|| {
             let sinr = cells.map.sinr(number, &heard);
@@ -601,17 +734,19 @@ impl Phone {
                 rsrp,
                 // It is there, because the phone hears its own cell.
                 sinr: sinr.unwrap_or_default(),
+                second: second.and_then(|gnb| cells.measured_second(gnb, &heard)),
             }
         });
     }
 
     /// A phone that moves takes the gNB that it hears best now, because it is about to connect.
     /// Its last measurement can be long ago.
-    pub(crate) fn choose_gnb(&mut self, now: Time) {
+    pub(crate) fn choose_gnb(&mut self, ctx: &Ctx<'_>) {
+        let now = ctx.now();
         if let Some(moving) = &mut self.moving {
             moving.forget_old_refusals(now);
             let position = moving.position(now);
-            let heard = moving.movement.cells.heard_at(position);
+            let heard = moving.movement.cells.heard_at(position, ctx);
             if let Some(best) = moving.best(&heard) {
                 self.gnb = best;
             }

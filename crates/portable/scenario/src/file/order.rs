@@ -4,7 +4,7 @@ use std::slice;
 use std::time::Duration;
 
 use rusty_core_types::{
-    PduSessionId,
+    Gather as _, PduSessionId,
     collections::{BTreeMap, BTreeSet},
 };
 use serde_saphyr::Location;
@@ -237,11 +237,21 @@ fn steps_of<'a>(
                 most,
             };
             before = before.saturating_add(count);
-            let profiles = &members.of.profiles;
+            let filter = &members.of.filter;
+            // A profile can have none of the contracts.
+            let chosen = (!filter.contracts.is_empty()).then(|| {
+                let portions = file.portions_for(who, filter).into_iter();
+                let names = portions.filter_map(|portion| portion.name);
+                names.gather::<BTreeSet<_>>()
+            });
+            let is_chosen = |profile| match &chosen {
+                Some(chosen) => chosen.contains(profile),
+                None => filter.profiles.is_empty() || filter.profiles.contains(profile),
+            };
             let mix = mixes.get(who).map_or(&[][..], Vec::as_slice);
             let mut is_for_all = true;
             for &profile in mix {
-                if profiles.is_empty() || profiles.contains(profile) {
+                if is_chosen(profile) {
                     let own = by_who.entry((who, Some(profile))).or_default();
                     own.push(((step, window), part));
                 } else {
@@ -271,7 +281,7 @@ fn mixes(file: &File) -> BTreeMap<&Name, Vec<&ProfileName>> {
         let parts = group.parts.iter().filter(|part| part.count > 0);
         (name, parts.map(|part| &part.name).collect())
     });
-    mixes.collect()
+    mixes.gather()
 }
 
 fn place(at: Location) -> (u64, u64) {
@@ -399,6 +409,16 @@ impl Possible {
             ActionWord::HandOver if self.sessions_of_network.is_empty() => Some(format!(
                 "{who} has no data session, and gNBs only hand over phones with one"
             )),
+            ActionWord::AddSecondGnb | ActionWord::ReleaseSecondGnb if !self.is_registered => Some(
+                format!("{who} is not registered, so it cannot have a second gNB"),
+            ),
+            ActionWord::AddSecondGnb | ActionWord::ReleaseSecondGnb
+                if self.sessions_of_network.is_empty() =>
+            {
+                Some(format!(
+                    "{who} has no data session, and only phones with one have a second gNB"
+                ))
+            }
             // Without a session, there is no answer to a ping, which is worth simulating. And an
             // attacker need not be registered.
             _ => None,

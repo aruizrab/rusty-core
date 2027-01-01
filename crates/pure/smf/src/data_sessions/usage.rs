@@ -9,13 +9,23 @@
 //! way at a time. The SMF repeats it until it is answered, and what is reported meanwhile goes with the
 //! next one, or with the end. The PCF can recognize a copy by its number.
 //!
+//! The PCF names what is counted together with a key, and the UPF has a rule for each. If the key
+//! changes, for example because a new month begins, the old rule ends with a last report. So it is
+//! always clear what was used before.
+//!
+//! The PCF says how to count in a notice and in the answer to a report, and these can cross. Only the
+//! latest decision counts, by the number that the PCF gave it. Otherwise the UPF could go back to a
+//! threshold from before a report, and the phone would get more than it has.
+//!
 //! The rule for this does not name the gNB. So a handover or a sleep changes nothing about it.
+
+use alloc::vec::Vec;
 
 use rusty_core_codec::{
     pfcp::{Seid, UrrId, VolumeMeasurement},
     sbi::{
         Request, RequestId, ResponseTo,
-        npcf::{self, SmPolicyRef, UpdateSmPolicy, Used},
+        npcf::{self, Monitoring, SmPolicyRef, UpdateSmPolicy, Used},
         nsmf::SmContextRef,
     },
 };
@@ -23,11 +33,7 @@ use rusty_core_node::{Ctx, NodeId};
 use rusty_core_types::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    Event, NotSent, Smf,
-    data_sessions::Stage,
-    rules::{MEASURE, PlaneChange},
-};
+use crate::{Event, NotSent, Smf, data_sessions::Stage, rules::PlaneChange};
 
 /// What the SMF knows about counting. Nothing for sessions that nobody wants counted.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,18 +46,16 @@ pub(crate) struct Counting {
     reports: BTreeMap<RequestId, Seid>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Meter {
     context: SmContextRef,
     policy: SmPolicyRef,
     /// What the UPF goes by, or will.
-    threshold: Option<u64>,
+    monitoring: Option<Monitoring>,
     /// The report that the PCF has not answered.
     report: Option<RequestId>,
-    /// Whether the PCF decided something newer meanwhile, which its answer may not know.
-    is_outdated: bool,
     /// What was used since then.
-    waiting: Used,
+    waiting: Vec<Used>,
     /// How many reports of the UPF have come. `None` once the UPF had to start a new rule, because it
     /// counts them anew then.
     received: Option<u32>,
@@ -67,6 +71,13 @@ impl Meter {
     }
 }
 
+impl Counting {
+    /// How the UPF counts in this session, if it does.
+    pub(super) fn monitoring(&self, seid: Seid) -> Option<Monitoring> {
+        self.meters.get(&seid)?.monitoring
+    }
+}
+
 /// The UPF is deleting its session. The PCF hears of the rest and of the end together
 /// (TS 29.512 §4.2.5.3).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,12 +88,15 @@ struct End {
     is_over: bool,
 }
 
-/// The octets in a report of a UPF. It only leaves out what is not known.
-fn used(volume: Option<VolumeMeasurement>) -> Used {
-    let octets = volume.unwrap_or_default().octets;
-    Used {
-        uplink: octets.uplink.unwrap_or_default(),
-        downlink: octets.downlink.unwrap_or_default(),
+impl Meter {
+    /// Adds what a UPF reported under a key.
+    fn add(&mut self, used: Used) {
+        let known = self.waiting.iter_mut().find(|known| known.key == used.key);
+        let Some(known) = known else {
+            return self.waiting.push(used);
+        };
+        known.uplink = known.uplink.saturating_add(used.uplink);
+        known.downlink = known.downlink.saturating_add(used.downlink);
     }
 }
 
@@ -92,15 +106,14 @@ impl Smf {
         &mut self,
         (context, seid): (SmContextRef, Seid),
         policy: SmPolicyRef,
-        threshold: Option<u64>,
+        monitoring: Option<Monitoring>,
     ) {
         let meter = Meter {
             context,
             policy,
-            threshold,
+            monitoring,
             report: None,
-            is_outdated: false,
-            waiting: Used::default(),
+            waiting: Vec::new(),
             received: Some(0),
             total: None,
             end: None,
@@ -110,34 +123,51 @@ impl Smf {
         counting.of_context.insert(context, seid);
     }
 
-    /// The PCF wants to hear when so much was used, or nothing any more.
+    /// The PCF wants to hear when so much was used, or nothing any more. What it said before that can
+    /// arrive after it, and then does not count.
     pub(super) fn count_until(
         &mut self,
         context: SmContextRef,
-        threshold: Option<u64>,
+        monitoring: Option<Monitoring>,
         ctx: &mut Ctx<'_, Self>,
     ) {
         let session = self.data_sessions.contexts.get_mut(&context);
         let policy = session.and_then(|session| session.policy.as_deref_mut());
         if let Some(policy) = policy {
-            policy.threshold = threshold;
+            let number = |monitoring: Option<Monitoring>| monitoring.map(|it| it.number);
+            if monitoring.is_some() && number(monitoring) <= number(policy.monitoring) {
+                return;
+            }
+            policy.monitoring = monitoring;
             self.change_counting(context, ctx);
         }
     }
 
-    /// The PCF said on its own how to count. The answer to a report that is under way can be from before
-    /// that, also if it arrives later, for example because it is a copy.
-    pub(super) fn count_as_noticed(
-        &mut self,
-        context: SmContextRef,
-        threshold: Option<u64>,
-        ctx: &mut Ctx<'_, Self>,
-    ) {
-        self.count_until(context, threshold, ctx);
-        let counting = &mut self.data_sessions.counting;
-        let seid = counting.of_context.get(&context);
-        if let Some(meter) = seid.and_then(|seid| counting.meters.get_mut(seid)) {
-            meter.is_outdated = true;
+    /// Opens or closes the gates in the UPF, as the PCF wants. The phone and the gNB do not hear of
+    /// that, so it holds at once, also while the phone sleeps. As with
+    /// [`change_counting`](Self::change_counting), the UPF must have the session first.
+    pub(super) fn change_gates(&mut self, context: SmContextRef, ctx: &mut Ctx<'_, Self>) {
+        let Some(session) = self.data_sessions.contexts.get_mut(&context) else {
+            return;
+        };
+        if matches!(session.stage, Stage::Creating { .. }) {
+            return;
+        }
+        let plane = session.user_plane;
+        let Some((policy, seid)) = session.policy.as_deref_mut().zip(plane) else {
+            return;
+        };
+        if policy.has_open_gates != policy.is_stopped {
+            return;
+        }
+        policy.has_open_gates = !policy.is_stopped;
+        let change = PlaneChange::Gates {
+            qers: policy.at_upf.gates(),
+            is_open: policy.has_open_gates,
+        };
+        // Otherwise the session ends with the association.
+        if let Err(NotSent::Invalid(error)) = self.change_plane(seid, change, ctx) {
+            ctx.emit(|| Event::NotSent(error));
         }
     }
 
@@ -153,7 +183,8 @@ impl Smf {
         let Some(policy) = session.policy.as_deref() else {
             return;
         };
-        let (reference, wanted, plane) = (policy.reference, policy.threshold, session.user_plane);
+        let (reference, wanted, plane) = (policy.reference, policy.monitoring, session.user_plane);
+        let of_flows = policy.at_upf.pdrs();
         let counting = &self.data_sessions.counting;
         let counted = counting.of_context.get(&context).copied();
         let Some(seid) = counted.or(plane.filter(|_| wanted.is_some())) else {
@@ -163,23 +194,27 @@ impl Smf {
             self.start_counting((context, seid), reference, None);
         }
         let meter = self.data_sessions.counting.meters.get(&seid);
-        let Some(threshold) = meter.map(|meter| meter.threshold) else {
+        let Some(before) = meter.map(|meter| meter.monitoring) else {
             return;
         };
-        if wanted == threshold {
+        let rule = |monitoring: Option<Monitoring>| monitoring.map(|it| (it.key, it.threshold));
+        if rule(wanted) == rule(before) {
             return;
         }
+        let before = before.map(|before| before.key);
         let change = PlaneChange::Count {
-            is_new: threshold.is_none(),
-            until: wanted,
+            before,
+            after: wanted,
+            of_flows,
         };
         match self.change_plane(seid, change, ctx) {
             Ok(()) => {
                 if let Some(meter) = self.data_sessions.counting.meters.get_mut(&seid) {
-                    if counted.is_some() && threshold.is_none() {
+                    if counted.is_some() && wanted.is_some_and(|wanted| before != Some(wanted.key))
+                    {
                         meter.received = None;
                     }
-                    meter.threshold = wanted;
+                    meter.monitoring = wanted;
                 }
             }
             // The session ends with the association.
@@ -198,22 +233,27 @@ impl Smf {
         let Some(meter) = self.data_sessions.counting.meters.get_mut(&seid) else {
             return;
         };
-        let mut used = Used::default();
-        for (_, volume) in reports.filter(|(id, _)| *id == MEASURE) {
-            used = used.plus(self::used(volume));
-            meter.received = meter.received.map(|received| received.saturating_add(1));
-        }
-        if used == Used::default() {
-            return;
-        }
-        meter.waiting = meter.waiting.plus(used);
         let SmPolicyRef { supi, session, .. } = meter.policy;
-        ctx.emit(|| Event::DataUsed {
-            supi,
-            session,
-            uplink: used.uplink,
-            downlink: used.downlink,
-        });
+        for (UrrId(key), volume) in reports {
+            meter.received = meter.received.map(|received| received.saturating_add(1));
+            // It only leaves out what is not known.
+            let octets = volume.unwrap_or_default().octets;
+            let used = Used {
+                key,
+                uplink: octets.uplink.unwrap_or_default(),
+                downlink: octets.downlink.unwrap_or_default(),
+            };
+            if used.total() == 0 {
+                continue;
+            }
+            meter.add(used);
+            ctx.emit(|| Event::DataUsed {
+                supi,
+                session,
+                uplink: used.uplink,
+                downlink: used.downlink,
+            });
+        }
         self.report_usage(seid, ctx);
     }
 
@@ -225,7 +265,7 @@ impl Smf {
         else {
             return;
         };
-        if meter.end.is_some() || meter.report.is_some() || meter.waiting == Used::default() {
+        if meter.end.is_some() || meter.report.is_some() || meter.waiting.is_empty() {
             return;
         }
         let operation = UpdateSmPolicy {
@@ -238,7 +278,6 @@ impl Smf {
         counting.reports.insert(id, seid);
         if let Some(meter) = counting.meters.get_mut(&seid) {
             meter.report = Some(id);
-            meter.is_outdated = false;
         }
     }
 
@@ -251,12 +290,11 @@ impl Smf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         self.was_answered(from, response.id, ctx);
-        let counting = &self.data_sessions.counting;
-        let seid = counting.reports.get(&response.id);
-        let meter = seid.and_then(|seid| counting.meters.get(seid));
-        if let Some(meter) = meter.filter(|meter| !meter.is_outdated) {
-            let threshold = response.result.ok().and_then(|answer| answer.threshold);
-            self.count_until(meter.context, threshold, ctx);
+        let meters = &self.data_sessions.counting.meters;
+        let seid = self.data_sessions.counting.reports.get(&response.id);
+        if let Some(meter) = seid.and_then(|seid| meters.get(seid)) {
+            let monitoring = response.result.ok().and_then(|answer| answer.monitoring);
+            self.count_until(meter.context, monitoring, ctx);
         }
         self.report_is_over(response.id, ctx);
     }
@@ -314,8 +352,8 @@ impl Smf {
                 self.tell_the_end(seid, ctx);
             }
             // Nobody asked for this, so there is no last report. The data session ends too.
-            Some(end) => {
-                *end = Some(End {
+            Some(meter_end) => {
+                *meter_end = Some(End {
                     is_counted: true,
                     is_over: false,
                 });
@@ -332,8 +370,7 @@ impl Smf {
             is_over && meter.report.is_none()
         });
         if is_done && let Some(meter) = self.forget_meter(seid) {
-            let rest = Some(meter.waiting).filter(|rest| *rest != Used::default());
-            self.delete_policy(meter.policy, rest, ctx);
+            self.delete_policy(meter.policy, meter.waiting, ctx);
         }
     }
 

@@ -31,9 +31,11 @@ A run fails if, at the end:
 - a phone is registered, although the core should not know it or has a wrong key, or
   although the timeline makes it leave;
 - a phone with a `valid` subscription does not have a data session that the timeline
-  makes it open and does not close, or a phone has any other data session;
+  makes it open and does not close, or a phone has any other data session. One that the network ended while the phone
+  [slept](#quiet-phones) does not count, although the phone hears of it only when it connects again;
 - a phone with a `valid` subscription did not get an answer to each `ping` in a data
-  session that is open before that moment and that no step ends at that moment, or a phone got any other answer;
+  session that is open before that moment and that no step ends at that moment, or a phone got any other answer. Links or
+  cells with a delay can lose a ping while the gNB [lets the phone go](#quiet-phones), but then this does not fail the run;
 - a phone in a group did not get all the [traffic](#traffic) that it asked for, apart from packets that
   were lost while it went to another gNB, dropped because too many waited while it [slept](#quiet-phones), or waited in
   vain because it was at a gNB that its [UPF](#upfs-and-servers) does not reach. The last line says how many these were;
@@ -67,7 +69,7 @@ it has to `register` again, with one exception below. A phone
 that left by itself then uses the keys that it has. One that was removed forgets them and is
 authenticated again (TS 24.501 §5.5.2.3.2), unless it had no connection when it was removed:
 the core cannot call it yet, so it does not learn of it. That is the exception: when an
-`open_session` or `close_session` makes it ask the core for a connection, or it says that it is
+`open_session`, `close_session` or `ping` makes it ask the core for a connection, or it says that it is
 [still there](#quiet-phones), the core tells it to register from the start, and it does so by
 itself. So with the usual time, a phone that was removed while it slept is registered again
 after an hour at most, and `sim` reports that at the end. A `register` at the same time as a
@@ -85,7 +87,7 @@ session again. A scenario cannot change what the core uses:
 | SMF | 172.16.0.1 |
 | UPFs | From 172.16.0.2 on, in the order of their names |
 | Hosts that answer pings and traffic | 198.51.100.1 is `internet`, then the [servers](#upfs-and-servers) in the order of their names |
-| Quality of service | 5QI 9, up to 100 Mbit/s to the phone and 50 Mbit/s from it. Nothing holds a session to these rates yet, but [cells, links and core functions](#limits-of-the-network) can have limits |
+| Quality of service | 5QI 9, up to 100 Mbit/s to the phone and 50 Mbit/s from it. A session is only [held to these rates](#rates-that-are-kept) if the scenario has `contracts` or a step that sets a rate, and [cells, links and core functions](#limits-of-the-network) can have limits |
 
 With a directory, the run is also [recorded](datasets.md) there.
 
@@ -110,7 +112,8 @@ They work with `sim`, `batch`, `play`, `restore` and `fork`, in any order, and w
 run has all of them for itself, so with `--jobs 8` the memory can be eight times as much.
 
 - `--max-phones` refuses the file before it takes any memory, and `--max-memory-mib` does if the phones with their streams of traffic, the gNBs or the text alone
-  need more. Each octet of the text counts as 185, because many short steps and profiles need so much.
+  need more. Each octet of the text counts as 185, because many short steps and profiles need so much. Each gNB in a list
+  counts as 110, because the name of a [group](#groups-of-gnbs) stands for all of its gNBs.
 - `--max-time` is real time, such as `90s` or `2h`. The limits of events and memory end the same run at the same place, and that of
   the recording does not, because its size depends on when it is written.
 - `--max-memory-mib` limits an estimate of what the phones and everything on its way need. The program itself needs 20 to 40 MiB more.
@@ -267,7 +270,9 @@ that support JSON Schema use it for completion when the file starts with:
 | `radio` | How well phones hear the gNBs, for phones that have a place or [move](#movement). Can be absent |
 | `limits` | What cells and links [can carry](#limits-of-the-network), and how much time core functions need. Can be absent, and then nothing has a limit |
 | `gnbs` | Simulated base stations, by name |
+| `gnb_groups` | [Groups of base stations](#groups-of-gnbs) that are alike. Can be absent |
 | `phones` | Simulated phones, by name, and what is [special about each one](#single-phones) |
+| `contracts` | What the network lets phones do, by the name of the [contract](#contracts). Can be absent |
 | `profiles` | What phones are and do by themselves, by the name of the [profile](#profiles). Can be absent |
 | `groups` | [Groups](#groups) of phones that belong together. Can be absent |
 | `timeline` | What happens and when, as [steps](#steps) with names: what phones do, what goes [wrong](#faults) on purpose, and what the operator of the network changes |
@@ -279,12 +284,12 @@ Quote identifiers that consist only of digits, such as `"1"` or `"000001"`.
 `validate` also reads them without quotes, but an editor takes them for numbers
 and marks them as wrong.
 
-Every section but `radio`, `limits`, `profiles`, `groups` and `starts_at` is required, and unknown keys are errors, so a file
-never relies on something that this version ignores.
+Every section but `radio`, `limits`, `gnb_groups`, `contracts`, `profiles`, `groups` and `starts_at` is required, and
+unknown keys are errors, so a file never relies on something that this version ignores.
 
 Everything needs a name of its own, because steps and the output only have that to tell things apart. So a gNB, a
-phone, a group, a UPF and a server cannot share a name. Nor can one be called `amf`, `ausf`, `udm`, `smf`, `internet` or
-`timeline`, nor `nssf`, `pcf` or `eir` if the network has one, or like a phone of a group, such as `sensors-1`. Only a UPF can
+phone, a group of either, a UPF and a server cannot share a name. Nor can one be called `amf`, `ausf`, `udm`, `smf`, `internet` or
+`timeline`, nor `nssf`, `pcf` or `eir` if the network has one, or like a phone or gNB of a group, such as `sensors-1`. Only a UPF can
 be called `upf`.
 
 Subscriber keys are not in the file. They are generated from the seed. Every
@@ -360,7 +365,13 @@ A server has no keys, so write `{}`. A network has at most 256 UPFs and 253 serv
   and keeps its data session, however bad the signal is. If only some of its data sessions have a UPF that reaches the
   gNB, the phone goes there, and the others carry nothing until it is back. The same happens to all of them if it has no
   connection when it gets there
-  ([#737](https://github.com/aruizrab/rusty-core/issues/737)). `validate` gives a hint if phones whose `mobility`
+  ([#737](https://github.com/aruizrab/rusty-core/issues/737)). There, a phone with something to send asks for its
+  data session again after 10 seconds, then after 20 and 40, and then once a minute, and at once at another gNB. For
+  packets that come for it, the SMF waits as long before it tries again, and the UPF drops them in the meantime. The
+  core ends this wait when it learns that the phone is at another gNB, which is when it is handed over, connects or
+  registers again. It does not learn where an idle phone is, so one that is back can miss packets for up to a
+  minute. The same holds whenever a gNB cannot set up a session again. These times are our
+  choice (TS 24.501 §5.6.1.4.1, NOTE 1, leaves it to the phone). `validate` gives a hint if phones whose `mobility`
   says so can move to a gNB that their UPF does not reach. The [traffic](#traffic) that they miss there is no failure of
   the run, whoever sends it: the last line says how many phones were at such a gNB, and
   [`validation.json`](datasets.md#is-the-dataset-valid) names them. A `ping` there gets no answer,
@@ -457,19 +468,18 @@ network:
   pcf: {}
 # and so on
 timeline:
-  limit: {at: 3s, for: 4s, who: pcf, do: change_policy, slice: "2", uplink: 1Mbps, downlink: 5Mbps}
+  limit: {at: 3s, for: 4s, who: pcf, do: change_policy, slice: "2", session_rate: {uplink: 1Mbps, downlink: 5Mbps}}
   urgent: {at: 5s, who: pcf, do: change_policy, slice: "1", five_qi: 8}
 ```
 
 | Key of `change_policy` | Says | If absent |
 |---|---|---|
-| `slice` | The slice whose data sessions change, one of the network | Required, but see `phone_rate` below |
+| `slice` | The slice whose data sessions change, one of the network | Required, but see `phone_rate` and `flows` below |
 | `for` | After how long the change ends | It stays |
-| `uplink` | The most that each data session may send, as a number up to 65535 with `kbps`, `Mbps`, `Gbps` or `Tbps`, and at most `4Tbps` | As before |
-| `downlink` | The most that it may receive | As before |
+| `session_rate` | The most that each data session may send as `uplink` and receive as `downlink`, or one of them. Each is a number up to 65535 with `kbps`, `Mbps`, `Gbps` or `Tbps`, and at most `4Tbps` | As before |
 | `five_qi` | How urgent its traffic is and how much of it may get lost, as a 5QI without a guaranteed rate from TS 23.501 table 5.7.4-1: 5 to 10, 69, 70, 79 or 80 | As before |
 
-A change needs at least one of the last three. If several changes of a slice overlap, the one that began last counts for
+A change needs `session_rate`, `five_qi` or both. If several changes of a slice overlap, the one that began last counts for
 what it says, and the others for the rest. When one is over, data sessions may do what the others say.
 Without such a step, they may do the same as without a PCF.
 
@@ -477,10 +487,11 @@ Without such a step, they may do the same as without a PCF.
 - The core changes an open one with its phone, its gNB and the UPF. In the events of a run, this is `PolicyChanged` or
   `PolicyReverted` of the PCF, `SessionChanged` of the phone and `DataSessionChanged` of the SMF.
 - The core does not call a phone without a connection for this. The data session changes when the phone uses it again.
-- The PCF tells the SMF once. If a fault loses that message, the data session keeps what it has until the next change
-  of its slice.
-- **Nothing enforces the rates so far.** Phone, gNB and UPF know them, but let all packets through, and treat them all
-  alike.
+- If a fault loses what the PCF tells the SMF, the PCF repeats it after 2 seconds, and then after pauses twice as long.
+  After more than eight minutes without an answer it gives up and reports `ChangeUnanswered`. Then the data session
+  keeps what it has until the next change.
+- Nothing treats traffic with another `five_qi` differently so far.
+- A step with [`flows`](#flows-of-their-own) leaves all of that as it is, and gives some streams a flow of their own.
 
 The AMF also asks the PCF about each phone that registers (TS 29.507): how much all its data sessions may use together.
 That is 1 Gbit/s each way, or what a step with `phone_rate` says, which can be less or more:
@@ -489,14 +500,40 @@ That is 1 Gbit/s each way, or what a step with `phone_rate` says, which can be l
   slow-phones: {at: 2s, for: 2s, who: pcf, do: change_policy, phone_rate: {uplink: 20Mbps, downlink: 50Mbps}}
 ```
 
-`uplink` and `downlink` mean the same as in a change of a slice, and at least one of them has to be there. Such a step
+`uplink` and `downlink` mean the same as in `session_rate`, and at least one of them has to be there. Such a step
 has no `slice`, and of several at the same time the newest counts for what it says. It counts for all phones, and their gNB learns it: with the first data
 session, with a phone that moves to it, or at once if it changes in between. In the events of a run, a change is
 `PhonesLimited` or `LimitEnded` of the PCF, and for each phone that uses its data session then, `PhoneLimited` of the
 gNB and `LimitChanged` of the AMF. A limit that comes with a data session or a move has no event of its own, but is in
 the message. Without a PCF, the limit is always 1 Gbit/s each way. If a fault loses what the PCF tells the AMF, the
-phone keeps what it has until the next limit. If it loses the question of the AMF, the PCF does not know the phone,
-which then keeps the 1 Gbit/s of its subscription until it registers again.
+PCF repeats it in the same way, and reports `LimitUnanswered` if it gives up. If a fault loses the question of the
+AMF, the PCF does not know the phone, which then keeps the 1 Gbit/s of its subscription until it registers again.
+
+#### Rates that are kept
+
+**As soon as a scenario has a [contract](#contracts), or a step with `session_rate`, `phone_rate` or `flows`, phones,
+gNBs and UPFs keep to all rates in the whole run**, and drop what is more. That includes the time before and after the
+step, and rates that neither a contract nor a step says, such as the usual 50 Mbit/s from a data session and 100 Mbit/s to it. In
+other runs, nobody drops anything because of a rate. If a contract or such a step [is added to a live
+run](control-api.md#calls), that counts from then on.
+
+| Rate | Who drops what is more |
+|---|---|
+| Of a data session | The phone for what it sends, and the UPF in both directions |
+| Of all data sessions of a phone together | The gNB in both directions |
+| `highest` of a [flow of its own](#flows-of-their-own) | The gNB and the UPF in both directions |
+
+- **A rate is an average over two seconds.** After a quiet time, a phone can use what two seconds allow at once.
+  In two seconds, 1 Mbit/s are 250,000 octets of IP packets.
+- **A higher rate counts from now on.** A phone that has used up a rate has also used it up right after it rises, so a
+  burst in the first two seconds can still lose packets. The same goes for the rate of the whole phone when another data
+  session opens.
+- **The gNB never lets more through than all open data sessions of a phone may use together**, also if `phone_rate` is
+  higher.
+- **What is more is dropped at once** and never waits, unlike in a [cell or link](#limits-of-the-network) with a limit. Nobody sends it
+  again. Of a burst that stands for many packets, those that fit go on.
+- Such a loss is no fault. Each has a [row in the dataset](datasets.md#limits), and once there is one, nobody expects that
+  every ping is answered and all traffic arrives.
 
 [`policy-changes.yaml`](../scenarios/policy-changes.yaml) shows data sessions that open before and during a change.
 
@@ -550,7 +587,7 @@ What `do` can say depends on `who`:
 |---|---|
 | A phone, such as `phone-1`, a group, or a phone of a group, such as `sensors-7` | [What phones do](#what-phones-do) |
 | A link, such as `{interface: n2, from: amf}` | `drop`, `delay`, `change`, `duplicate`, see [Faults](#faults) |
-| A core function, such as a UPF, or a gNB | `restart`, and for a gNB `disconnect`, see [Faults](#faults) |
+| A core function, such as a UPF, or a gNB | `restart`, and for a gNB `fail` and `disconnect`, see [Faults](#faults) |
 | A gNB, a core function, or a link | `change_limits`, see [Limits](#limits-that-change) |
 | `nssf` | `withdraw_slice`, see [Slices that go away](#slices-that-go-away) |
 | `pcf` | `change_policy`, see [Policies that change](#policies-that-change) |
@@ -647,6 +684,8 @@ fault of messages, it counts its rounds. A phone that misbehaves repeats that by
 | `move` | goes to another place, or moves in another way. See [Moving phones during a run](#moving-phones-during-a-run) |
 | `hand_over` | is handed over to another gNB, whatever it hears |
 | `change_traffic`, `resume_habits` | sends and gets something else, or goes on with its own traffic. See [Other traffic during a run](#other-traffic-during-a-run) |
+| `add_data`, `use_up_data`, `renew_data` | gets or loses [included data](#included-data) |
+| `add_second_gnb`, `release_second_gnb` | uses another gNB too from now on, or only one again. See [Two gNBs at once](#two-gnbs-at-once) |
 | `replay`, `flood`, `malformed`, `wrong_keys`, `take_over` | [misbehaves](#misbehaving-phones) |
 
 A step about a data session has more keys, all optional:
@@ -675,10 +714,12 @@ may also send.
 Either side can release a session (`close_session`, `network_close_session`), or both at
 once. Afterwards its address is free, and the phone may open another one right away. A phone
 without a connection does not learn that the network released its session until it connects
-again, because the core cannot call it yet.
+again, because the core cannot call it yet. Until then it takes the session for open, so an `open_session` is refused
+because the session is in use, and the run can fail.
 
 `network_close_session` does nothing if the phone only asks for the session at the same time, because
-there is none yet. Nor does `close_session`, unless the phone still waits to be registered. A phone that
+there is none yet. Nor does `close_session`, unless the phone still waits to be registered, or for a connection
+because it [slept](#quiet-phones). Then it has not asked yet, and does not any more. A phone that
 still has a session does not open it again at the moment when it ends. And an `open_session` right before
 a `register` of the same moment is lost. So leave some time between these steps too.
 
@@ -688,26 +729,6 @@ waits until the core has connected the session again. If a step is not possible,
 that it could not. The same happens if the session is in use already, or if the network told
 the phone to wait before it asks again. A phone that a step registers again starts without data
 sessions.
-
-#### Sessions that a phone asks for again
-
-A phone that wants a session and does not have it asks for it again by itself, and says so with `WillOpenAgain`. That is
-so after the network did not answer, refused the session for a reason that passes, such as too little room, or lost it, for
-example in a [restart](#faults), and after the phone had to register anew because the core did not know it any more.
-
-- **It waits longer each time**: a random time between 5 and 10 seconds, then between 10 and 20 seconds, and so on up to
-  between 5 and 10 minutes. Once it has the session, that starts anew. If the network says how long to wait, this time comes
-  first. These waits are our choice: 3GPP says when a phone gives up after five requests, 80 seconds in all (TS 24.501
-  §6.4.1.6), but not what it does later.
-- **It stops** when a step closes the session (`close_session` or `network_close_session`), or has the phone register,
-  leave or vanish, and when the network removes the phone. If a step closes the session while the phone is asking, it
-  finishes this attempt of up to 80 seconds, which can succeed, but makes no other, also if it loses that session later. For the two steps of the network, the
-  phone gets the command `StopWanting` too, because without a connection it could not tell them from a failure.
-- **It does not ask again** if the network says that it may not have the session, for example because its subscription does
-  not include the data network. And it waits as long as it may not ask at all, for example after the network refused to
-  update its registration.
-- **A later `open_session`** for the same number does not wait. As long as the phone waits, the number is not in use.
-  While it still closes the session, it is: the phone refuses the step (`SessionNotOpened`), and does not come back to it.
 
 ### Other traffic during a run
 
@@ -745,16 +766,47 @@ timeline:
   stream uses. `validate` refuses a stream whose session nobody ever opens.
 - **`behavior` needs everybody whom `who` can choose to have it** in the profile or group. What each phone drew once for
   it is the same as in its habits.
-- **A phone in `phones`**, which has no traffic of its own, can get some in this way. It sends every packet. Phones of a
+- **A phone without traffic of its own** can get some in this way, also one in `phones`. That sends every packet. Phones of a
   group with [`real_packets`](#traffic) keep to what the seed chose for them.
 - **No packet is lost or counts twice** because of a change. What was asked for before still arrives and counts. If a host
   sends by itself, the phone tells it to stop, and what comes until then counts too.
 - A phone without a connection asks for one to tell the host that. If it can't, or if what it says gets lost, it says it
   again when it still hears that stream more than a second later, or when it opens the session anew.
-- **At the very moment of a change**, what is due then in the traffic of before may still be sent.
-- **`validate` does not check whether each of these phones opens the session.** Phones in `phones` only do so if a step
-  says so.
+- **If nothing comes of a stream that the server begins** within 10 s after its first burst was due, the phone orders it
+  again. That can be because the order got lost, the phone could not send it, or its [included data](#included-data) had
+  run out. What was due until then is lost. If the way there and back takes longer than that, it orders a few times
+  too often, and some bursts come twice.
+- **A stream that a step gives has no [flow of its own](#flows-of-their-own) yet**, also if it has the name of one that has.
+  It shares the rest of the session ([#1183](https://github.com/aruizrab/rusty-core/issues/1183)). The phone's own streams
+  are in their flows again afterwards.
+- **At the very moment of a change**, what is due then in the traffic of before may still be sent. What a host is late
+  with then, because the phone had no connection to order it, is not. What the phone was about to send while it had no
+  connection goes out as soon as it has one, but no more than 32 bursts. It reports the others as not sent. If a change
+  of a host's stream is shorter than the way to that host, a burst in between can come twice.
+- **`validate` does not check whether each of these phones opens the session.** Those without
+  `open_session_after` only do so if a step says so.
 - The [event tables](datasets.md#traffic-that-changes) say when each phone changed.
+
+#### Sessions that a phone asks for again
+
+A phone that wants a session and does not have it asks for it again by itself, and says so with `WillOpenAgain`. That is
+so after the network did not answer, refused the session for a reason that passes, such as too little room, or lost it, for
+example in a [restart](#faults), and after the phone had to register anew because the core did not know it any more.
+
+- **It waits longer each time**: a random time between 5 and 10 seconds, then between 10 and 20 seconds, and so on up to
+  between 5 and 10 minutes. Once it has the session, that starts anew. If the network says how long to wait, this time comes
+  first. These waits are our choice: 3GPP says when a phone gives up after five requests, 80 seconds in all (TS 24.501
+  §6.4.1.6), but not what it does later.
+- **It stops** when a step closes the session (`close_session` or `network_close_session`), or has the phone register,
+  leave or vanish, and when the network removes the phone. If a step closes the session while the phone is asking, it
+  finishes this attempt of up to 80 seconds, which can succeed, but makes no other, also if it loses that session later. For the two steps of the network, the
+  phone gets the command `StopWanting` too, because without a connection it could not tell them from a failure. It also
+  gets that after an `open_session` at the moment when a step ends the session that it has.
+- **It does not ask again** if the network says that it may not have the session, for example because its subscription does
+  not include the data network. And it waits as long as it may not ask at all, for example after the network refused to
+  update its registration.
+- **A later `open_session`** for the same number does not wait. As long as the phone waits, the number is not in use.
+  While it still closes the session, it is: the phone refuses the step (`SessionNotOpened`), and does not come back to it.
 
 ### Phones that vanish
 
@@ -801,18 +853,19 @@ timeline:
 
 | `who` | Means |
 |---|---|
-| `fans-7`, `fans`, `gnb-2` | One phone, a whole group, one gNB |
+| `fans-7`, `fans`, `gnb-2`, `masts` | One phone, a whole group, one gNB, a whole [group of gNBs](#groups-of-gnbs) |
 | `[fans, meters-1]` | All of these, which can be phones and groups, or gNBs and core functions |
 | `{of: fans, share: "80%"}` | A share of them |
-| `{of: fans, count: 20}` | Exactly so many of them. More than the group has are refused |
+| `{of: fans, count: 20}`, `{of: masts, count: 2}` | Exactly so many of them. More than the group has are refused |
 | `{of: village, profile: resident}` | Those of them who have this [profile](#profiles). With a list, one of these |
-| `{at_gnb: north}` | The phones that are registered and use this gNB at the moment when the step begins. With a list, one of these |
+| `{contract: basic}` | The phones with this [contract](#contracts). With a list, one of these |
+| `{at_gnb: north}` | The phones that are registered and use this gNB, or one of this group, at the moment when the step begins. With a list, one of these |
 | `{step: stream}` | Those who have begun the step `stream` by then |
 | `{of: fans, except: stream}` | Those who have not. Both keys take the name of one step |
 
 The keys of a choice work together: `{of: fans, at_gnb: north, share: "50%"}` is about half of the fans that are there.
 `share` and `count` choose last, from those who are left by the others.
-With `profile`, `at_gnb` or `step` alone, all phones and groups count. To choose from gNBs or core functions, always say `of`.
+With `profile`, `contract`, `at_gnb` or `step` alone, all phones and groups count. To choose from gNBs or core functions, always say `of`.
 `share`, `count` and `except` need one of the other keys.
 
 - **A `share` is the chance of each one**, so a small group can miss it: 80% of 200 fans were 154 in the example.
@@ -942,8 +995,12 @@ that it is back at once and the core has nothing to do. If something comes for i
 [`resting-phones.yaml`](../scenarios/resting-phones.yaml) shows both.
 
 - Up to 32 packets wait at the gNB for each phone. The last line of a run says how many it dropped.
-- A phone that moves to another gNB connects anew there, and what waited for it at the old one is lost. Real gNBs can
-  fetch what the old one knows ([#763](https://github.com/aruizrab/rusty-core/issues/763)).
+- A phone that moves can rest on at the gNBs that are connected to its own over [Xn](#movement) and belong to the area
+  where it is registered. It goes there without a word, and all of them call it. When it has something to send or hears
+  a call, the gNB where it is gets what the last one knows of it, also the packets that wait. The core only learns where
+  the phone is now, as after a handover (TS 23.502 §4.8.2.2).
+- If it comes to a gNB in another area, it says so and rests on. At one that is not connected to its last gNB, it
+  connects anew, and what waited for it is lost.
 - A phone that does not answer three calls, or does not say now and then that it is still there, loses its connection.
 - A phone that rests still counts in the [limit](#limits-of-the-network) `phones` of its cell.
 - A phone without a data session, or whose sessions gave their radio back, does not rest (TS 38.331 §5.3.8.2).
@@ -979,8 +1036,9 @@ fails at once, and pings and traffic are not sent. The phone still registers or 
 answers if the core calls it. After the
 minute, a single request without an answer brings the next minute of silence.
 
-What a phone sends at the very moment when the gNB lets it go, or one of its sessions, is lost. It repeats a request
-to open or close a data session at once, on a new connection. A packet is gone. A phone that was leaving has left, but
+What a phone sends at the very moment when the gNB lets it go, or one of its sessions, can be lost. It repeats a request
+to open or close a data session at once, on a new connection, and one for the radio of a session that it needs to send
+something. A packet that is already on its way to the gNB is gone. That takes links with a delay. A phone that was leaving has left, but
 the core takes it for registered until it comes back or was silent for too long. A packet that comes for the phone at
 this moment can be lost too, because the core does not yet wait until the UPF has stopped sending
 ([#381](https://github.com/aruizrab/rusty-core/issues/381)). When only a session goes quiet, that takes slow links. With
@@ -1041,11 +1099,13 @@ timeline:
 | `authentication` P | How they prove who they are, as in `phones` | `5g_aka` |
 | `slice` P | The only slice in their subscription | All slices of the network |
 | `requested_slices` P | The slices that each phone asks for, up to 8. They need not be in the subscription or the network | The core chooses |
+| `contract` P | The [contracts](#contracts) of the phones. Does not go with `slice` | The usual rates |
 | `open_session_after` P | Time from when a phone starts to register until it opens data session 1, with IPv4, each time that the timeline makes it register. More than zero. If it is not registered by then, it opens the session as soon as it is. If the timeline makes it register again or leave before, it does not | No data session by itself |
 | `traffic` P | What the phones [send and get](#traffic) | Nothing |
 | `behaviors`, `habits`, `early_or_late` P | What the phones do one after the other, in place of `traffic`. See [Habits](#habits) | They do the same all the time |
 | `server` P | The [server](#upfs-and-servers) that the phones exchange this traffic with | `internet` |
 | `mobility` P | How the phones [move](#movement) | They stay where they are |
+| `two_gnbs` | Which share of the phones can use [two gNBs at once](#two-gnbs-at-once), such as `50%` | `0%` |
 | `real_packets` | Which share of the phones sends every packet, such as `"10%"` | `"100%"` |
 
 The phones have the name of the group and a number: `sensors-1`, `sensors-2` and so on. They do nothing before the
@@ -1059,6 +1119,44 @@ What a phone is and when it does something depends only on the seed, its group a
 SUPI. So changing a group, or adding phones to it, leaves the other phones as they were.
 What the core gives a phone, such as its IP address, can still change, because all phones
 share the core.
+
+### Groups of gNBs
+
+`gnb_groups` stands for many gNBs that are alike, such as those of a stadium or a city:
+
+```yaml
+gnb_groups:
+  masts: # masts-1 to masts-12, in three rows of four.
+    count: 12
+    first_id: 000101/24
+    tracking_area: "000001"
+    grid: {from: {x: 800, y: 0}, spacing: 300, columns: 4}
+groups:
+  fans:
+    gnbs: [masts, town]
+    # and everything else that a group needs
+timeline:
+  crash: {at: 10min, who: {of: masts, count: 3}, do: restart}
+```
+
+| Key | Says | If absent |
+|---|---|---|
+| `count` | How many gNBs it has. All groups together have at most 1000 | Required |
+| `first_id` | gNB ID of the first one. Each other one is one higher than the one before | Required |
+| `tracking_area` | The tracking area of all of them | Required |
+| `grid` | Where they are: the place of the first one, the `spacing` between neighbors in whole meters, and how many `columns` are in a row. The first row goes to the east, and each further one is north of the one before | Required with the section `radio`, and only possible then |
+| `inactivity_timer`, `rest_after`, `height`, `channel`, `limits`, `cannot_protect` | The same as in `gnbs`, for each of them | As in `gnbs` |
+| `xn` | To which gNBs each of them is connected over Xn, as in `gnbs`. The name of a group, also of this one, stands for all others in it to which phones can go, and `[]` for no connection | All gNBs that share a group of moving phones |
+
+- **They are called like the group**, with a hyphen and their number from 1, and behave like gNBs in `gnbs`.
+- **In a list of gNBs, the group stands for all of them.** That is so in `gnbs` of groups, [single phones](#single-phones)
+  and UPFs, and in `xn`. Where only one gNB can be, such as in `gnb` of a phone or `to` of `hand_over`, name one.
+- **Steps can name the group or one of its gNBs**, and so can `node` and `peer` of [`when`](#waiting-for-something-to-happen).
+- **More gNBs take more time.** Phones that move or stay at a place measure all gNBs that they can use, so list only those
+  that are near.
+- **Many gNBs that share moving phones make many connections over Xn**: with 1000, about half a million, which fill the
+  recording. `xn: []` leaves them out. Handovers then go through the AMF.
+- `gnbs` stays required. If all gNBs are in groups, write `gnbs: {}`.
 
 ### Profiles
 
@@ -1097,7 +1195,7 @@ timeline:
 - **A share can be too small for a group.** 1% of 20 phones is none. `validate` then prints a hint, and the file is
   valid all the same. It also does that for a step that is for a profile that none of its phones got. A group can have up to 100 profiles.
 - **A profile can have the keys that are marked with P** in the table above. A group with `profile` can't have them, with
-  one exception: `subscription`, `authentication`, `slice`, `requested_slices` and `server` can be in the group if none of
+  one exception: `subscription`, `authentication`, `slice`, `requested_slices`, `contract` and `server` can be in the group if none of
   its profiles has the same key. A group with one kind of phones needs no profile.
 - **A profile can build on a [preset](presets.md)** that comes with Rusty Core, such as `preset: simple_phone/1`, and change some
   of its values. A group can also name one without a profile: `profile: simple_phone/1`.
@@ -1135,11 +1233,185 @@ phones:
 | `gnbs` | The gNBs that it can use, in place of `gnb`. Several need one of the next three keys | `gnb` is required |
 | `position` | The place where it stays, unless a [step](#moving-phones-during-a-run) sends it somewhere | It has no such place |
 | `area`, `points` | Where it is or moves, as for a [group](#movement). Only one of these and `position` is possible | It has no such place |
+| `two_gnbs` | With `true`, it can use [two gNBs at once](#two-gnbs-at-once) | `false` |
 | `profile` | The name of its [profile](#profiles) or [preset](presets.md) | It has the keys of a profile itself |
 
 It can also have all keys of a [group](#groups) that are marked with P. With `profile`, the same rule as for groups says which of them
 it can still have. Without a place, it always hears its gNB. `real_packets` is only for groups, because it is a share of
 their phones: a single phone sends every packet.
+
+### Contracts
+
+A profile says what a phone does, and a contract what the network lets it do. Try
+[`contracts.yaml`](../scenarios/contracts.yaml).
+
+```yaml
+contracts:
+  basic:
+    session_rate: {uplink: 2Mbps, downlink: 10Mbps}
+  fast:
+    session_rate: {uplink: 100Mbps, downlink: 500Mbps}
+    phone_rate: {downlink: 400Mbps}
+
+groups:
+  people:
+    # and everything else that a group needs
+    profile: resident
+    contract: {basic: "80%", fast: "20%"}
+
+timeline:
+  leave: {at: 1h, who: {contract: basic}, do: deregister}
+```
+
+| Key of a contract | Says | If absent |
+|---|---|---|
+| `session_rate` | The most that each data session may use, as `uplink`, `downlink` or both | 50 Mbit/s up, 100 Mbit/s down |
+| `phone_rate` | The most that all data sessions of a phone may use together | 1 Gbit/s in each direction |
+| `flows` | [Flows of their own](#flows-of-their-own) for some streams of the phone, by name | Everything is in one flow |
+| `data` | How much data it includes, and what comes then. See [Included data](#included-data) | Nothing is counted |
+
+- **`contract` is a name, a list for equal parts, or names with shares**, as `profile` is. A group can have it, or a
+  profile, but not both for one phone. A phone in `phones` can have the name of one.
+- **How many phones have a contract is exact**, among the phones that this `contract` is for: those of the group, or all
+  phones with the profile together. Which ones these are is random and has nothing to do with their
+  profiles. `validate` prints a hint if a share is too small for anybody. Phones that are [added to a live run](control-api.md#calls) share a mix only with those that are added at the
+  same time, so nobody gets another contract because of them.
+- **With at least one contract, everybody keeps to all rates**, as [Rates that are kept](#rates-that-are-kept) says. For a phone
+  without a contract, these are the usual ones.
+- **A phone with a contract cannot have `slice` yet**, because contracts will say themselves which slices it may use.
+- **A step `change_policy` wins over the contract**, for the time that it holds and only for what it says.
+- **A phone with one data session never gets more than its `session_rate`**, also if `phone_rate` is higher. `validate`
+  prints a hint about that.
+
+Prices and priorities will follow. [ADR 23](adr/0023-contracts.md) has the plan.
+
+#### Included data
+
+A contract can include an amount of data. When it is used up, the phone gets slower or is stopped. Try
+[`included-data.yaml`](../scenarios/included-data.yaml).
+
+```yaml
+network:
+  # and everything else that a network needs
+  pcf: {}
+
+contracts:
+  month:
+    session_rate: {uplink: 10Mbps, downlink: 50Mbps}
+    data:
+      included: 1GB
+      renews_every: 720h
+      first_renewal: random
+      then: {slow_down: {session_rate: {uplink: 128kbps, downlink: 1Mbps}}}
+  prepaid:
+    data: {included: 100MB, used_before: 90MB, then: stop}
+
+timeline:
+  buy: {at: 1h, who: {contract: prepaid}, do: add_data, amount: 50MB}
+```
+
+| Key of `data` | Says | If absent |
+|---|---|---|
+| `included` | How much the phone may use before `then`, such as `500MB` or `1GB` | Required |
+| `used_before` | How much of that is gone when the run starts, for a run that begins in the middle of a month. At most `included` | Nothing |
+| `renews_every` | After this time, a new period begins with the full amount. At least `1s` | Never |
+| `first_renewal` | When that happens first, since the start of the run. With `random`, each phone has a time of its own within one `renews_every` | After one `renews_every` |
+| `then` | `stop`, or `slow_down` with `session_rate`, `phone_rate` or both | Required |
+
+- **The amount is one for the whole phone**, over all its data sessions and in both directions. The UPF counts whole IP
+  packets that it lets pass. What it drops doesn't count. What the gNB drops or a fault loses after the UPF does.
+- **`stop` drops all traffic at the UPF.** The phone stays registered, keeps its data sessions and can open new ones. It
+  notices only that nobody answers.
+- **`slow_down` replaces only the rates that it names.** `validate` prints a hint if one is not lower than before.
+- **[Flows of their own](#flows-of-their-own) use up the same amount**, and `stop` drops them too. `slow_down` leaves the rates
+  of a flow with a guaranteed rate as they are.
+- **A bit more than the amount gets through**, because the UPF reports when it is reached, and packets go on until the
+  new rule arrives. A burst that stands for many packets counts as a whole.
+- **Open data sessions change at once.** A phone without a connection learns its new rate when it uses its data session
+  again, and the UPF keeps to the old one until then. A `stop` counts at once for it too.
+- **A step `change_policy` wins over `slow_down`**, but it doesn't lift a `stop`.
+- **`data` needs `pcf: {}` in `network`**, because the [PCF](#policies-that-change) decides all this.
+- **For phones that are [added to a live run](control-api.md#calls)**, all times count from then on.
+- **After an outage between SMF and PCF, the limit can come minutes late**, and the phone goes on as before until then.
+  The SMF repeats a report that nobody answers after 2 seconds, and then after pauses twice as long. After more than
+  eight minutes it gives up, and the PCF never counts what that report said.
+- **Counting survives a restart** of the PCF. What a UPF or SMF had counted and not reported yet is lost when it restarts.
+
+Three steps change the data of phones, also while they are off:
+
+| `do` | The phone |
+|---|---|
+| `add_data` | may use `amount` more, which is required. That lasts until the period ends |
+| `use_up_data` | loses `amount` of what is left, or all of it without `amount`, so that a short run can show what comes then |
+| `renew_data` | begins a new period with the full amount. Later ones keep their times |
+
+- Added data and a new period undo what came after the included data.
+- At least one of the phones of the step has to be able to have a contract with `data`. For the others, the step does
+  nothing.
+- They are no faults, unless the step says `fault: true`.
+
+In the event tables, the PCF reports `DataUsedUp`, `DataAdded`, `DataTaken` and `PeriodBegan`, and the SMF `DataUsed`
+whenever the UPF told it how much a data session used. What a stopped phone loses is a row
+[`Dropped`](datasets.md#limits) with `IncludedData`. Once there is one, nobody expects that every ping is answered and
+all traffic arrives.
+
+`left` in the reports of the PCF is what it knows. The UPF reports only when a part is used up or a data session ends,
+so more can be gone already.
+
+#### Flows of their own
+
+Usually, everything in a data session is treated alike and shares its rate. A flow is a part of a data session that is
+treated in another way (TS 23.501 §5.7.1), such as a call that must not suffer from a large download. Try
+[`calls.yaml`](../scenarios/calls.yaml).
+
+```yaml
+network:
+  # and everything else that a network needs
+  pcf: {}
+
+contracts:
+  caller:
+    session_rate: {uplink: 5Mbps, downlink: 5Mbps}
+    flows:
+      call:
+        streams: [voice]
+        five_qi: 1
+        guaranteed: {uplink: 32kbps, downlink: 32kbps}
+        highest: {uplink: 64kbps, downlink: 64kbps}
+
+timeline:
+  tournament: {at: 1h, for: 2h, who: pcf, do: change_policy, slice: "1", flows: {game: {streams: [game], five_qi: 80}}}
+```
+
+| Key of a flow | Says | If absent |
+|---|---|---|
+| `streams` | The names of the streams in [`traffic`](#traffic) that it carries | Required |
+| `five_qi` | How it is treated, as a 5QI from TS 23.501 table 5.7.4-1. For example, 1 is for calls, 2 for video calls, and 80 for games and other things that need quick answers | Required |
+| `guaranteed` | What it gets also when there is not enough for everybody, as `uplink` and `downlink`. A 5QI with a guaranteed rate needs it, and others cannot have it | Nothing is guaranteed |
+| `highest` | The most that it may use, in the same way. The same 5QIs need it, and others cannot have it. At least as much as `guaranteed` | It shares the rate of its data session |
+
+- **A flow is in each data session that one of its streams uses**, as long as that is open, also while the streams are
+  quiet. A phone without such a stream does not get it. `validate` prints a hint if nobody has one, or if those who do
+  may only use another slice than the step is for.
+- **Streams of [habits](#habits) cannot be in a flow yet** ([#1183](https://github.com/aruizrab/rusty-core/issues/1183)).
+- **A flow with a guaranteed rate has a rate of its own**: neither `session_rate` nor `phone_rate` counts it. One without
+  shares both with everything else.
+- **With `change_policy`**, the flows come on top of those of the contracts, in the data sessions of `slice`, or in all
+  without it. One with the same name replaces the other as a whole. A stream is in one flow only, so of several, the
+  newest gets it. Such a step has no `session_rate`, `five_qi` or `phone_rate`.
+- **Open data sessions change too**, and lose no packets because of that, with one exception: if
+  [N3 is slower](#limits-of-the-network) than N2 and N4, the UPF gives an old flow up before the last packets of the
+  phone in it arrive, and drops these with `no rule is about it`. The UPF counts the rate of the data session anew after a
+  change, so up to two seconds' worth of it can pass there once more. The gNB still counts everything, and drops
+  what is too much for a phone with one data session.
+- At most 15 streams of a data session can be in such flows, because phones have room for 16 packet filters
+  (TS 24.501 §6.4.1.3). A stream counts if any contract or step of the file has it in a flow, also if these are never
+  there at the same time.
+- **A full cell does not prefer such a flow so far**, so a guarantee only keeps it out of the other rates.
+  [#770](https://github.com/aruizrab/rusty-core/issues/770) will change that.
+
+In the events of a run, `DataSessionOpened` and `DataSessionChanged` of the SMF have all `flows` of a data session, with
+their names and numbers, and a change is `FlowsChanged` of the PCF.
 
 ### Movement
 
@@ -1170,15 +1442,17 @@ groups:
 
 A position is a number of whole meters to the east (`x`) and north (`y`) of an origin of your
 choice, at most 100 km away. With the section `radio`, every gNB needs a `position`. The `height` of its
-antenna in meters, from 10 to 150, is optional.
+antenna in meters, from 10 to 150, is optional, and so is its `channel`. Cells on the same channel disturb each other,
+and those on different ones do not.
 
 | Key of `radio` | Says | If absent |
 |---|---|---|
 | `environment` | The kind of place: `rural_macro`, `urban_macro`, or `urban_micro` for antennas below the roofs | Required |
-| `channel` | Number of the channel that all cells use (NR-ARFCN). From 100000 to 875000, which is 0.5 to 7.125 GHz | 632628, which is 3.49 GHz |
+| `channel` | Number of the channel that cells use (NR-ARFCN), unless a gNB has a `channel` of its own. From 100000 to 875000, which is 0.5 to 7.125 GHz | 632628, which is 3.49 GHz |
 | `power` | What each cell sends, in dBm | 46 |
 | `measure_every` | How often a phone measures the cells and reports where it is. At least `1ms` | `200ms` |
 | `handover` | When a phone with a connection goes to another gNB, see below | See below |
+| `second_gnb` | When it uses another gNB too, see [Two gNBs at once](#two-gnbs-at-once) | See there |
 
 An antenna is 35 m high by default for `rural_macro`, 25 m for `urban_macro` and 10 m for `urban_micro`.
 
@@ -1302,8 +1576,75 @@ A phone can only be handed over if it has a connection and a data session, and i
 can also find phones without a place, or of a group that does not use that gNB. If it can't, its gNB reports
 `HandoverNotStarted` and why. The run goes on, and does not fail because of that.
 
+With a slow link to the core, a phone that has just moved over Xn stays for a while. If the AMF takes more than 3 seconds to
+confirm the move, the gNB has asked it again, and lets the phone go on once each request has its answer, or after 9 seconds
+without one. Until then `hand_over` is refused with `Busy`, and what the phone measures starts no handover. So fast phones
+can be in a bad cell for longer.
+
 The [event tables](datasets.md#where-phones-are) say where each phone was and what it heard. That is a row
 for each phone and measurement, so choose a longer `measure_every` for many phones.
+
+#### Two gNBs at once
+
+A phone can use a second gNB besides its own (dual connectivity, TS 37.340). The second one then carries its data
+sessions, and the first one its signaling. Try [`two-gnbs.yaml`](../scenarios/two-gnbs.yaml).
+
+```yaml
+groups:
+  tram:
+    # and everything else that a group needs
+    gnbs: [west, east]
+    two_gnbs: 50%
+```
+
+`two_gnbs` says which share of the phones can do it. It is the chance of each phone, so the share of a small group can
+differ. The group needs `area` or `points` and at least two gNBs, and these have to be connected over [Xn](#xn).
+A [single phone](#single-phones) has `two_gnbs: true` instead.
+
+A phone gets a second gNB if it has a connection and a data session and hears another gNB of its group well enough. When it
+hears that one too badly, it only uses its own again. If it hears a third one clearly better than the second one, that one
+takes its place. All of this goes on if the phone hears another gNB better than its first one, but that one refuses it. The
+key `second_gnb` of `radio` says what well and badly mean, for example
+`second_gnb: {add_above: -95, drop_below: -105}`:
+
+| Key of `second_gnb` | Says | If absent |
+|---|---|---|
+| `add_above` | How well the phone has to hear a gNB that becomes its second one, in dBm | -100 |
+| `drop_below` | How badly it hears its second gNB when it loses that, in dBm. Not more than `add_above` | -110 |
+| `offset` | How much better a third gNB has to be than the second one, in dB. From 0 to 15 | 3 |
+| `hysteresis` | How much further it has to go in each case, in dB. From 0 to 15 | 1 |
+| `time_to_trigger` | How long that has to last. At most `5120ms` | `320ms` |
+| `automatic` | With `false`, none of this happens, and only steps decide | `true` |
+
+If the other gNB refuses or does not answer, the first one asks it again after 1 second at the earliest, and after each
+further failure waits twice as long, up to a minute.
+
+Two steps do it by hand, whatever the phone hears:
+
+```yaml
+timeline:
+  more: {at: 10s, who: camera, do: add_second_gnb, to: east}
+  less: {at: 20s, who: camera, do: release_second_gnb}
+```
+
+- **`add_second_gnb`** moves all data sessions of the phone to the gNB in `to`, as the radio does. Sessions that open later
+  stay at its first gNB. If the phone has a second gNB already, the new one takes its place and gets only the sessions
+  that were there, also if the radio decides. To move the later ones too, release the second gNB first
+  ([#1181](https://github.com/aruizrab/rusty-core/issues/1181)).
+- **`at_gnb` finds phones by their first gNB**, not by their second one.
+- **What the phone hears counts afterwards as before.** So the radio can undo a step as soon as `time_to_trigger` has passed.
+  With `automatic: false` it does not.
+- **If it cannot be done**, the gNB reports `SecondGnbNotAdded` with the cause, or `CommandIgnored` if there is no second gNB to
+  release. The run goes on, and does not fail because of that.
+- **What the phone sends to its second gNB just before it leaves it can be lost**, also if the radio decides. The slower the
+  radio, the more ([#1194](https://github.com/aruizrab/rusty-core/issues/1194)).
+
+A handover ends the use of the second gNB. The phone gets another one as soon as it hears one well enough. The first gNB asks the
+core to send the packets of a session to the second one, and until then passes them on (TS 37.340 §10.2.2). A
+session is always at one of the two gNBs. Splitting its traffic over both is not possible yet
+([#1053](https://github.com/aruizrab/rusty-core/issues/1053)).
+
+If a gNB has an [`inactivity_timer`](#quiet-phones), that one of the second gNB counts for the sessions there.
 
 ### Traffic
 
@@ -1397,8 +1738,8 @@ nobody knows whether it is new or a copy, so it counts as neither. The phone rep
 says how many packets that were.
 
 In a capture, each stream has its own port: the phone uses 50000 for the first one in the order of the names, 50001 for the
-second, and so on. After a step has [changed the traffic](#other-traffic-during-a-run), streams have other ports, up to 50255,
-because packets for those of before may still come. The host has port 50000, and 49999 for the packets that order a stream. The [events](datasets.md#events)
+second, and so on. It keeps these for its own streams during the whole run. Streams that a step
+[gives it](#other-traffic-during-a-run) have other ports, up to 50255, because packets for those of before may still come. The host has port 50000, and 49999 for the packets that order a stream. The [events](datasets.md#events)
 of the phones have the name of the stream.
 
 ### Habits
@@ -1490,10 +1831,10 @@ from one message to the next. How long the attack goes on is up to the turn.
 
 ## Limits of the network
 
-Usually every message arrives at once, however much there is. With the section `limits`, cells and links can carry only
-so much, and core functions need time for messages, as in a real network. Then messages wait for each other, get lost,
-or a gNB turns phones away. Try [`crowded-cell.yaml`](../scenarios/crowded-cell.yaml) and
-[`busy-core.yaml`](../scenarios/busy-core.yaml).
+Usually every message arrives at once, however much there is. With the section `limits`, messages can take [time on their
+way](#delays-that-vary), cells and links can carry only so much, and core functions need time for messages, as in a real
+network. Then messages wait for each other, get lost, or a gNB turns phones away. Try
+[`crowded-cell.yaml`](../scenarios/crowded-cell.yaml) and [`busy-core.yaml`](../scenarios/busy-core.yaml).
 
 ```yaml
 limits:
@@ -1518,10 +1859,10 @@ gnbs:
 
 | Key | Says | If absent |
 |---|---|---|
-| `downlink`, `uplink` | What it carries to and from phones with the best signal. The phones share it, and a weaker signal takes more of it, for groups that [move](#movement) | No limit |
-| `delay` | How long everything takes from when it is sent until it arrives | No time |
+| `downlink`, `uplink` | What it carries to and from phones with the best signal. The phones share it, and a weaker signal takes more of it, for groups that [move](#movement). With [two gNBs at once](#two-gnbs-at-once), the signal of each counts in its own cell | No limit |
+| `delay` | How long everything takes from when it is sent until it arrives. It can [vary](#delays-that-vary) | No time |
 | `queue` | How much can wait for each phone, and how much from it. What finds no room is lost, but never signaling. At least `2kB` | No limit |
-| `phones` | The most phones that can be connected. The gNB sends others away for 1 to 16 seconds. Emergency calls, priority users and phones that the network calls get in anyway | No limit |
+| `phones` | The most phones that can be connected. The gNB sends others away for 1 to 16 seconds. Emergency calls, priority users and phones that the network calls get in anyway. A phone that uses the gNB as its [second one](#two-gnbs-at-once) counts too | No limit |
 
 `links` has a key for each interface: `n2`, `n3`, `n4`, `n6`, `xn`, and `sbi` for the calls between core functions. It
 holds for every link of this kind, and each direction has all of it for itself:
@@ -1529,7 +1870,7 @@ holds for every link of this kind, and each direction has all of it for itself:
 | Key | Says | If absent |
 |---|---|---|
 | `rate` | What it carries, with the headers of tunnels | No limit |
-| `delay` | How long everything takes from when it is sent until it arrives. This is the only key of `sbi` | No time |
+| `delay` | How long everything takes from when it is sent until it arrives. It can [vary](#delays-that-vary). This is the only key of `sbi` | No time |
 | `queue` | How much can wait. What finds no room is lost. On `n2` and `xn`, signaling is sent again later. At least `2kB` | No limit |
 
 `functions` has a key for each core function by its name: `amf`, `ausf`, `udm`, `smf`, `nssf`, `pcf`, `eir`, `upf`, or the
@@ -1553,7 +1894,7 @@ of its own. A packet takes as long as the slower of `packets` and `rate` says:
 | `queue` | How much can wait. What finds no room is lost. At least `2kB` | No limit |
 
 - **Each number can be there alone.** `limits: {links: {n2: {delay: 5ms}}}` only makes messages on N2 take time.
-- **A gNB can have `limits` of its own**, for its cell and its links on `n2`, `n3` and `xn`. On `xn`, that is what it
+- **A gNB, or each one of a [group](#groups-of-gnbs), can have `limits` of its own**, for its cell and its links on `n2`, `n3` and `xn`. On `xn`, that is what it
   sends. Each number that it does not have is that of the section, and `none` takes a limit away.
 - **Timers go on while messages wait** in a function. So whoever gets no answer asks again, and that makes a slow
   function slower.
@@ -1572,6 +1913,43 @@ of its own. A packet takes as long as the slower of `packets` and `rate` says:
 As with faults, `sim` cannot say what should come out of a run with limits. So it exits with 0, and says what would be
 wrong without them.
 
+### Delays that vary
+
+Messages in a real network do not all take the same time. A `delay` can say so, in the same words as
+[traffic](#traffic):
+
+```yaml
+limits:
+  cell: {delay: {each_time: {from: 4ms, to: 12ms}}}
+  links:
+    n2: {delay: {each_time: {median: 9ms, average: 10ms, at_most: 100ms}}}
+    sbi: {delay: 500us}
+```
+
+| Written | The delay is |
+|---|---|
+| `5ms` | always the same |
+| `{each_time: {from: 4ms, to: 12ms}}` | between these two, each time with the same chance |
+| `{each_time: {average: 10ms}}` | often short and sometimes long, from an exponential distribution. One in 20 is above 30 ms |
+| `{each_time: {median: 9ms, average: 10ms}}` | usually about 9 ms, and rarely much longer, from a log-normal distribution. The further the average is above the median, the more it varies |
+
+The last two can have `at_most`. What is more than that becomes that, which lowers the average: with
+`{average: 10ms, at_most: 11ms}`, it is only about 7 ms. Without `at_most`, a few messages can take many times the average, and timers of phones and
+core functions can expire.
+
+- **Nothing overtakes**, as on real links that keep the order: neither on a link nor between a phone and its gNB. So the
+  delay does not jump from message to message, but moves up and down, as when the queues of a real network fill and empty.
+  Messages that are sent close together take about the same time. The further apart they are, the less their times have to
+  do with each other, and nothing at all from 20 standard deviations of the delay on. That is 46 ms for
+  `{from: 4ms, to: 12ms}`.
+- **At each moment, the delay has the distribution that you write**, however much is sent. But one run sees only a part of
+  it if the delay changes slowly. The longer the tail, the slower it is: with `{median: 5ms, average: 20ms}`, only
+  messages that are 1.5 seconds apart have nothing to do with each other. `at_most` makes it change faster.
+- **Each direction of each link has delays of its own**, and so does each phone in a cell. What is the same for all of
+  them is only how they are distributed.
+- **The seed decides them.** The same seed gives the same delays.
+- **They are chosen, not measured**, so take numbers that fit your network.
+
 ### Limits that change
 
 A step with `change_limits` changes numbers for a while:
@@ -1587,8 +1965,9 @@ timeline:
 The step can [repeat](#steps-that-repeat). A gNB as `who` means its cell, and a core function is called by its name. A step is for one of them. Links are named as for a [fault](#faults), also without `from` or `to` for all of them. The
 keys are the same as above, and a number that the step does not name stays as it is. Each can be:
 
-- **a new value**, also where there was no limit;
-- **a share** from `"1%"` to `"1000%"` of what holds without any step, if there is a limit;
+- **a new value**, also where there was no limit. A `delay` can [vary](#delays-that-vary) here too;
+- **a share** from `"1%"` to `"1000%"` of what holds without any step, if there is a limit. Of a delay that varies, it
+  is a share of every number in it;
 - **`none`** for no limit.
 
 For a function, a share in `time` also counts for `times`, and anything else holds for every message. There is no
@@ -1617,14 +1996,16 @@ The output shows the name of the step with everything that it does. This can go 
 | `do` | What happens |
 |---|---|
 | `drop` | Messages do not arrive |
-| `delay` | Messages arrive later. Those sent after them can overtake them |
+| `delay` | Messages arrive later. Those sent after them can overtake them. With a [rate](#limits-of-the-network) on `n2` or `xn`, they wait before the link, and are lost if their sender restarts or fails |
 | `change` | One random part of each message is different: a bit, an octet, a few octets more, or an earlier end |
 | `duplicate` | Messages arrive twice |
 | `restart` | A core function or gNB loses its state and starts again at once. Phones without a connection still hear a gNB that calls them |
-| `disconnect` | The N2 association of a gNB is lost with the messages under way, and both ends learn of it |
+| `fail` | A gNB is off from one moment to the next, and tells nobody. See [gNBs that fail](#gnbs-that-fail) |
+| `disconnect` | The N2 association of a gNB is lost with the messages under way, and both ends learn of it. With `for`, everything between the gNB and the AMF is lost for so long. Without it, the gNB connects again at once |
 
-For `restart`, `who` is `amf`, `ausf`, `udm`, `smf`, `nssf`, `pcf`, `eir`, a UPF or a gNB, and for `disconnect` a gNB. If the
-AMF restarts, all its N2 associations are lost too, which only the gNBs learn. For the other four, `who` is a link:
+For `restart`, `who` is `amf`, `ausf`, `udm`, `smf`, `nssf`, `pcf`, `eir`, a UPF or a gNB, and for `fail` and `disconnect` one gNB
+or a list of them. If the AMF restarts, all its N2 associations are lost too, which only the gNBs learn. For the other
+four, `who` is a link:
 
 | Key of `who` | Says | If absent |
 |---|---|---|
@@ -1688,19 +2069,78 @@ A few things to know:
     learns that it is gone when it wants to use or close it, for example with a `ping`.
     If closing it is the first that the SMF hears after its restart, the phone gets no answer until it asks again 16
     seconds later ([#709](https://github.com/aruizrab/rusty-core/issues/709)).
+    It then mostly gives out other addresses than before, so that late packets for an old session do not reach another
+    phone. It does not know the old ones, but starts further on in its [range](#upfs-and-servers), by 10,000 addresses for
+    each second. Once that has gone round the range, which takes 52 seconds in the largest one, the start can be among
+    the old addresses again. The more of the range is in use, the likelier that is. It also starts among them if phones
+    opened more than 10,000 sessions for each second since the start before.
   - After a restart of the AMF, it is the next session that the AMF asks an SMF for, and the next phone
     that it registers at the UDM or the PCF. The phones have to register again.
   - After a restart of the UPF, it is the next packet of a phone in an old session, the next session that the
     SMF asks it for or changes, or the next time they ask each other whether they still work, which they do every
-    60 seconds. A restarted SMF contacts the UPF at once. The phones are told that their sessions ended. The
+    60 seconds. That time counts in whole seconds, so if the UPF restarts within the second in which it started, only
+    a packet or a session shows it. A restarted SMF contacts the UPF at once. The phones are told that their sessions ended. The
     first session that a phone opens after a restart of the UPF takes 5 seconds longer, because the SMF waits
     before it sets up a new association. If another UPF reaches the gNB, that one takes the session at once. A
     `close_session` during these 5 seconds does nothing, because the phone does not have the session yet.
+  - After a restart of the AUSF, it is the next phone that answers a challenge from before. The AMF then asks
+    for a new challenge, so the phone registers a moment later. If the AUSF forgets that one too, the AMF rejects the
+    phone, which tries again after 12 minutes.
   - The UDM does not learn again who serves a phone, until the phone registers or opens a session
     ([#686](https://github.com/aruizrab/rusty-core/issues/686)).
 - A step with `fault: false` does the same, but the event tables take it for a part of the plan: nothing gets its label. So
   a link that is always slow, or a restart for maintenance, does not look like something to find. A `withdraw_slice` or
   `change_policy` with `fault: true` gets a label, for example if the operator makes a mistake.
+
+### gNBs that fail
+
+Try [`power-cut.yaml`](../scenarios/power-cut.yaml), in which a gNB fails while phones move around it, and another one loses its
+link to the core.
+
+```yaml
+timeline:
+  power-cut: {at: 20s, for: 40s, who: middle, do: fail}
+  dug-up-cable: {at: 90s, for: 20s, who: [west, east], do: disconnect, gap: 30s}
+```
+
+A gNB that fails is off until it starts again after `for`, or until the end of the run. Its state is lost, and nothing
+reaches it.
+
+- **Phones notice after a second.** That is the time of T310 in this simulation, after which a phone declares that its radio
+  link failed (TS 38.331 §5.3.10.3). It reports `RadioLinkFailed`, and its connection is over. If it [moves](#movement), it
+  goes to the gNB that it then hears best, and connects there when it has something to send. A phone without a connection goes
+  there at once, and so does one that [rests](#quiet-phones).
+- **Without another gNB, a phone waits.** It reports `NoCell`, stays registered (TS 24.501 §5.2.3.2.6), and goes on when a gNB is
+  back or it comes to another one. In a scenario without `radio`, a phone knows no gNB but its own.
+- **A phone does not try to go on with its connection elsewhere**, as with an RRC re-establishment (TS 38.331 §5.3.7). It makes a
+  new one, and what was on its way is lost.
+- **The AMF notices after 20 seconds**, because the gNB does not answer any more. That is our choice: with the settings of
+  `run`, SCTP takes 15 to 20 seconds while a message waits for its confirmation, and [up to two minutes](run.md) otherwise. It
+  also does so if the gNB is on again by then but has no link to the core, or if messages from before the failure are still
+  arriving. Until then, the AMF and the UPF count on the gNB, and what they send there is lost. Then the AMF ends the connections of its phones, and calls them through other gNBs if it has something for them.
+- **A gNB that starts again** has the configuration that it started with, and connects to the core and to its neighbors.
+  Phones hear it once the core has accepted it. If it is back before anybody noticed, phones only learn that it lost its state when they use
+  their connection.
+- **Other gNBs are not told.** One that wants to hand a phone over to it gets no answer. A phone measures only gNBs that are on,
+  so this happens only at the moment of the failure. If a phone [rests](#quiet-phones) at another gNB than the one that
+  failed, it connects anew when it has something to say, because the other one cannot ask about it.
+- **If another step says something else meanwhile**, the newest `fail` says when the gNB is back, also if that is sooner, and the
+  newest `disconnect` with `for` says when it has its link again. `restart` does nothing to a gNB that is off. If a
+  `disconnect` with `for` begins while the gNB is off, what the gNB sent before it failed still arrives. Such a
+  step can change when the gNB is back without striking anything, which the dataset reports as a fault without effect. Give
+  it `optional: true` if that is what you want.
+
+While a gNB has no link to the core, phones still hear it, but it turns away those that want to connect. It asks the AMF
+every five seconds to accept it, so it can take so long until it is ready after `for`. What phones want meanwhile can take
+longer than the link needs to come back:
+
+- A phone that a step tells to open a data session cannot do so without a connection. It
+  [asks again by itself](#sessions-that-a-phone-asks-for-again), each time after a longer wait.
+- Other steps that need the core, such as `ping`, fail, and the phone does not try them again.
+- A phone that registers tries five times, ten seconds apart, and then waits 12 minutes (TS 24.501 §5.5.1.2.7).
+
+At the end of a run, a gNB that is still off or without its link is not a problem, nor is what became of phones that hear no
+gNB. `sim` counts only gNBs that are on as connected.
 
 ## Files in format 1
 
@@ -1792,7 +2232,8 @@ The hash identifies what a scenario means. It stays the same when you change:
 - how a time is written, such as `1s` or `1000ms`;
 - whether a default is spelled out;
 - whether a profile names a [preset](presets.md) or has the same values itself;
-- the shares of [profiles](#profiles), if each still has the same number of phones.
+- the shares of [profiles](#profiles), if each still has the same number of phones;
+- how a mix of [contracts](#contracts) is written, such as `[basic, fast]` or both with `"50%"`.
 
 It also leaves out the seed, so runs of one scenario with several seeds share a
 hash. Record both. A new version of Rusty Core may change the hash of a file

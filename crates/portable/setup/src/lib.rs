@@ -21,6 +21,7 @@ mod ciphering;
 mod core;
 mod expected;
 mod faults;
+mod flows;
 mod home_network;
 mod keys;
 mod limits;
@@ -37,7 +38,7 @@ mod timeline;
 mod user_plane;
 mod waiting;
 
-pub use antennas::{Antenna, Reach, antennas};
+pub use antennas::{Antenna, Places, Reach, places};
 pub use between::Between;
 pub use ciphering::nas_ciphering;
 pub use core::{AMF, INTERNET, UPF};

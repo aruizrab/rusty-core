@@ -3,7 +3,7 @@
 use rusty_core_node::NodeId;
 use rusty_core_scenario::NamedStep;
 use rusty_core_setup::{Simulation, TIMELINE, TIMELINE_NAME};
-use rusty_core_types::collections::BTreeMap;
+use rusty_core_types::{Gather as _, collections::BTreeMap};
 
 /// How much of a run somebody knows who has watched it so far. To ask it after each change of the
 /// run gives what is new.
@@ -47,7 +47,7 @@ impl Known {
                 .collect(),
             names: (simulation.added.iter().skip(before.added))
                 .filter_map(name)
-                .collect(),
+                .gather(),
         })
     }
 }

@@ -92,10 +92,18 @@ service ControlService {
     option (google.api.http) = {get: "/v1alpha1/runs/{run}/nodes"};
   }
 
-  // Everything that happens in a run, from its start or from a cursor on. The stream ends when
-  // the run has ended.
+  // What happens in the network of a run, from its start or from a cursor on. The stream ends when
+  // the run has ended. It does not say what the scenario does, such as the faults that it
+  // injects: that is only in StreamLabeledEvents.
   rpc StreamEvents(StreamEventsRequest) returns (stream StreamEventsResponse) {
     option (google.api.http) = {get: "/v1alpha1/runs/{run}/events"};
+  }
+  // What StreamEvents has, with labels and with all that the scenario does. That is its steps, its
+  // faults, what it tells phones to do, and which of them misbehave. The label of an event leads
+  // to the fault or misbehavior that it goes back to. Whoever is to find a fault alone must not
+  // have this call.
+  rpc StreamLabeledEvents(StreamEventsRequest) returns (stream StreamEventsResponse) {
+    option (google.api.http) = {get: "/v1alpha1/runs/{run}/labeledEvents"};
   }
 }
 
@@ -155,7 +163,7 @@ message Limits {
   uint64 event_octets = 4;
   // gNBs in one run.
   uint32 gnbs = 5;
-  // Steps in one run that strike messages, or that restart or disconnect a node.
+  // Steps in one run that strike messages, or that restart, switch off or disconnect a node.
   uint32 faults = 6;
   // Points on the way of phones that move along a path.
   uint32 points = 7;
@@ -260,7 +268,8 @@ message Recording {
   string sha256 = 6;
   // Why it failed. Empty if it did not.
   string problem = 7;
-  // What is wrong in it, as its `validation.json` says. Empty if it is valid or not complete.
+  // What is wrong in it, as its `validation.json` says. Empty if it is valid or not complete. About
+  // steps and faults, it only says that something is wrong with the scenario.
   repeated string invalid = 8;
 }
 
@@ -338,9 +347,9 @@ message ChangeRunRequest {
   // A piece of a scenario file as in docs/scenarios.md, in YAML or JSON, with at least one of the
   // sections `phones`, `groups`, `timeline` and `copies`. The last one is only for changes:
   // `copies: {new: {of: old, count: 5}}` adds a group like one that the run has. It can also have
-  // `profiles` for its groups, which can use those of the run too. New phones do nothing until a
-  // step tells them to. All times count from now. Steps can be about every phone and group of the
-  // run.
+  // `profiles` and `contracts` for its phones and groups, which can use those of the run too. New
+  // phones do nothing until a step tells them to. All times count from now. Steps can be about
+  // every phone and group of the run.
   string change = 2;
 }
 
@@ -490,12 +499,12 @@ message StreamEventsRequest {
 // An event has to fit each list that is not empty. A list has at most 1000 entries, of at most 256
 // octets each.
 message EventFilter {
-  // As in the column `kind` of the event tables.
+  // As in the column `kind` of the event tables. Only StreamLabeledEvents has `fault` and `step`.
   repeated string kinds = 1;
   // Names of nodes. An event fits if it is about one of them, or if one is the other end of the
   // message.
   repeated string nodes = 2;
-  // As in the column `interface` of the event tables.
+  // As in the column `interface` of the event tables. Only StreamLabeledEvents has `command`.
   repeated string interfaces = 3;
   // As in the column `name` of the event tables.
   repeated string names = 4;
@@ -514,7 +523,10 @@ message StreamEventsResponse {
 // One row of the event tables, whose columns docs/datasets.md describes.
 message Event {
   uint64 id = 1;
+  // In StreamEvents, the last event before it that led to it and is in this stream. A measurement
+  // has none there.
   optional uint64 cause = 2;
+  // Only in StreamLabeledEvents.
   optional uint64 label = 3;
   uint64 time_ns = 4;
   string node = 5;

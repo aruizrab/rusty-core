@@ -5,7 +5,10 @@ use std::collections::VecDeque;
 use std::io;
 
 use prost::Message as _;
-use rusty_core_dataset::{History, INTERFACES, KINDS, Known, News, Row, with_timeline};
+use rusty_core_dataset::{
+    Apparent, Appearance, History, INTERFACES, KINDS, Known, News, Row, apparent_data,
+    with_timeline,
+};
 use rusty_core_node::{NodeId, Observer, RunEvent};
 use rusty_core_playback::Playback;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
@@ -21,6 +24,9 @@ pub(crate) const MAX_SEEN: usize = 4096;
 /// of more than 4 MiB unless told otherwise, and no event is nearly as long.
 const MAX_OCTETS: usize = 256 << 10;
 
+/// Kinds and interfaces of events in which only the scenario acts.
+const ONLY_LABELED: [&str; 3] = ["fault", "step", "command"];
+
 /// The newest events of a run.
 #[derive(Clone)]
 pub(crate) struct Events {
@@ -29,7 +35,9 @@ pub(crate) struct Events {
     known: Known,
     /// The names of the nodes of the run.
     names: BTreeMap<NodeId, String>,
-    kept: VecDeque<api::Event>,
+    kept: VecDeque<Kept>,
+    /// Tells what the scenario does from what anybody can see.
+    apparent: Apparent,
     /// How many there were before the first one that is kept.
     dropped: u64,
     /// The memory for those that are kept, roughly. In fact, it can be up to twice as much.
@@ -37,6 +45,27 @@ pub(crate) struct Events {
     max_octets: usize,
     /// An event that could not be turned into a row. Nothing is kept after it.
     problem: Option<String>,
+}
+
+/// Which events somebody gets to see.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Shows {
+    /// Those that happen in the network, without a word on faults and misbehavior.
+    Apparent,
+    /// Also what the scenario does, and what goes back to its faults.
+    Everything,
+}
+
+#[derive(Clone)]
+struct Kept {
+    event: api::Event,
+    appearance: Appearance,
+}
+
+impl Kept {
+    fn size(&self) -> usize {
+        size_of::<Self>() + self.event.encoded_len()
+    }
 }
 
 impl Events {
@@ -47,6 +76,7 @@ impl Events {
             known: Known::new(simulation),
             names: with_timeline(simulation.names.clone()),
             kept: VecDeque::new(),
+            apparent: Apparent::default(),
             dropped: 0,
             octets: 0,
             max_octets,
@@ -92,11 +122,11 @@ impl Events {
         };
         let start = usize::try_from(answer.cursor - self.dropped).unwrap_or(usize::MAX);
         let mut octets = 0;
-        for event in self.kept.iter().skip(start).take(MAX_SEEN) {
+        for kept in self.kept.iter().skip(start).take(MAX_SEEN) {
             answer.cursor += 1;
-            if filter.fits(event) {
+            if let Some(event) = filter.show(kept) {
                 octets += event.encoded_len();
-                answer.events.push(event.clone());
+                answer.events.push(event);
                 if octets >= MAX_OCTETS {
                     break;
                 }
@@ -116,20 +146,16 @@ impl Events {
         Watch(self)
     }
 
-    fn keep(&mut self, event: api::Event) {
-        self.octets += size(&event);
-        self.kept.push_back(event);
+    fn keep(&mut self, kept: Kept) {
+        self.octets += kept.size();
+        self.kept.push_back(kept);
         while self.octets > self.max_octets
             && let Some(oldest) = self.kept.pop_front()
         {
-            self.octets -= size(&oldest);
+            self.octets -= oldest.size();
             self.dropped += 1;
         }
     }
-}
-
-fn size(event: &api::Event) -> usize {
-    size_of::<api::Event>() + event.encoded_len()
 }
 
 /// Keeps what happens in a run.
@@ -148,10 +174,11 @@ impl Observer<AnyNode> for Watch<'_> {
             events.dropped += 1;
             return;
         }
+        let appearance = events.apparent.next(event);
         match events.history.next(event, &events.names) {
             Ok(Some(row)) => {
-                let row = row.into();
-                events.keep(row);
+                let event = row.into();
+                events.keep(Kept { event, appearance });
             }
             Ok(None) => {}
             Err(error) => events.problem = Some(cannot_show(event, &error)),
@@ -187,6 +214,7 @@ impl From<Row<'_>> for api::Event {
 /// Which events somebody wants.
 #[derive(Clone, Debug)]
 pub(crate) struct Filter {
+    shows: Shows,
     kinds: Words,
     nodes: Words,
     interfaces: Words,
@@ -194,12 +222,37 @@ pub(crate) struct Filter {
 }
 
 impl Filter {
-    pub(crate) fn new(filter: api::EventFilter) -> Result<Self, Error> {
+    pub(crate) fn new(shows: Shows, filter: api::EventFilter) -> Result<Self, Error> {
+        if shows == Shows::Apparent {
+            for word in filter.kinds.iter().chain(&filter.interfaces) {
+                if ONLY_LABELED.contains(&word.as_str()) {
+                    let message = format!("only StreamLabeledEvents has events with `{word}`");
+                    return Err(Error::invalid(message));
+                }
+            }
+        }
         Ok(Self {
+            shows,
             kinds: Words::of("kind", filter.kinds, &KINDS)?,
             nodes: Words::new("name of a node", filter.nodes)?,
             interfaces: Words::of("interface", filter.interfaces, &INTERFACES)?,
             names: Words::new("name", filter.names)?,
+        })
+    }
+
+    /// The event as whoever has this filter sees it, if it fits.
+    fn show(&self, Kept { event, appearance }: &Kept) -> Option<api::Event> {
+        let cause = match (self.shows, *appearance) {
+            (Shows::Everything, _) => return self.fits(event).then(|| event.clone()),
+            (Shows::Apparent, Appearance::Hidden) => return None,
+            (Shows::Apparent, Appearance::Visible { cause }) => cause,
+        };
+        let data = event.data.as_deref();
+        self.fits(event).then(|| api::Event {
+            cause,
+            label: None,
+            data: data.and_then(|data| apparent_data(&event.kind, data)),
+            ..event.clone()
         })
     }
 

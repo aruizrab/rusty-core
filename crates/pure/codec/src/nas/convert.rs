@@ -11,9 +11,9 @@ use core::num::{NonZeroU8, NonZeroU16};
 
 use oxirush_nas::{identity as wire_id, nas_5gs as wire};
 use rusty_core_types::{
-    AmfId, ConcealedMsin, Dnn, Guami, Guti, Imeisv, Mcc, Mnc, Msin, PduSessionId, Plmn,
-    ProtectionScheme, RoutingIndicator, STmsi, SchemeOutput, Sd, Snssai, Suci, Tac, Tai, Tmsi,
-    collections::BTreeSet,
+    AmfId, ConcealedMsin, Dnn, Gather as _, Guami, Guti, Imeisv, Mcc, Mnc, Msin, PduSessionId,
+    Plmn, ProtectionScheme, RoutingIndicator, STmsi, SchemeOutput, Sd, Snssai, Suci, Tac, Tai,
+    Tmsi, collections::BTreeSet,
 };
 
 use super::{
@@ -188,7 +188,7 @@ pub(super) fn s_tmsi_to_wire(id: STmsi) -> Result<wire::MobileIdentity, EncodeEr
 /// session status (§9.11.3.44). A session has no other number.
 pub(super) fn sessions_from_wire(numbers: Vec<u8>) -> BTreeSet<PduSessionId> {
     let sessions = numbers.into_iter().map(PduSessionId::new);
-    sessions.filter_map(Result::ok).collect()
+    sessions.filter_map(Result::ok).gather()
 }
 
 pub(super) fn sessions_to_wire(sessions: &BTreeSet<PduSessionId>) -> Vec<u8> {

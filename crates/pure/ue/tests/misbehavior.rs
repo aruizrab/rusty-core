@@ -48,6 +48,7 @@ impl Log {
             Uplink::Connect { nas, .. } => Some((true, &nas.0[..])),
             Uplink::Nas(NasPdu(octets)) => Some((false, &octets[..])),
             Uplink::HearsBetter(_)
+            | Uplink::HearsSecond { .. }
             | Uplink::Arrive { .. }
             | Uplink::UsesSecond { .. }
             | Uplink::LostSecond { .. }
@@ -56,6 +57,8 @@ impl Log {
             | Uplink::StopListening(_)
             | Uplink::Silence
             | Uplink::Release
+            | Uplink::ListenForCall(_)
+            | Uplink::StopListeningForCall(_)
             | Uplink::Data { .. } => None,
         });
         sent.collect()
@@ -94,6 +97,8 @@ fn remembering() -> (Bench, Vec<Uplink>) {
             sim,
             network: None,
             listens: None,
+            rests_at: None,
+            sent: None,
         },
         sent,
     )

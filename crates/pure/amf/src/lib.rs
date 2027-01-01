@@ -208,6 +208,9 @@
 //!   happens.
 //! - If a phone moved while the AMF brings back its user planes, the AMF refuses the path switch.
 //!   The phone loses its connection and has to ask again.
+//! - If a phone moved while the AMF tells it to leave, the path switch gets no answer, although TS 38.413
+//!   §8.4.4 has one for each. The phone gets the message at the new gNB, and then the AMF ends the
+//!   connection. Our gNB asks again after 3 s and gives the phone up after three tries.
 //! - A phone without any session cannot be handed over, because the messages for it name at
 //!   least one (TS 38.413 §9.2.3.4).
 //! - Sessions for emergencies, over several accesses, or from another access or 4G.
@@ -270,6 +273,7 @@ mod rest;
 mod service;
 mod sessions;
 mod slices;
+mod tunnel_move;
 mod update;
 mod waiting;
 

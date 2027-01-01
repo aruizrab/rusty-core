@@ -11,12 +11,13 @@ use rusty_core_dataset::{CurrentMetrics, Recorder};
 use rusty_core_node::{EventId, EventKind, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
-use rusty_core_types::collections::BTreeMap;
+use rusty_core_types::collections::{BTreeMap, BTreeSet};
 use serde_json::{Value, json};
 
 const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
 const TRAFFIC: &str = include_str!("../../../../scenarios/traffic.yaml");
 const SEVERAL_UPFS: &str = include_str!("../../../../scenarios/several-upfs.yaml");
+const CROWDED: &str = include_str!("../../../../scenarios/crowded-cell.yaml");
 const FAULTS: &str = include_str!("../../../../scenarios/faults.yaml");
 const SECOND: u64 = 1_000_000_000;
 
@@ -71,7 +72,14 @@ fn run(yaml: &str) -> Run {
     let rows: Vec<Value> = rows.collect();
     let times: Vec<_> = rows.iter().map(|row| row["time_ns"].as_u64()).collect();
     assert!(times.is_sorted(), "the rows are not in the order of time");
-    let (measured, events) = (rows.into_iter()).partition(|row| row["kind"] == "measured");
+    let (measured, events): (Vec<_>, _) =
+        (rows.into_iter()).partition(|row| row["kind"] == "measured");
+    for row in &measured {
+        if row["data"]["limit"].is_string() {
+            // What is 0 has no cause, and everything else has one.
+            assert_eq!(row["cause"].is_null(), row["data"]["value"] == 0, "{row}");
+        }
+    }
     Run {
         pages,
         events,
@@ -175,6 +183,588 @@ fn each_upf_is_measured() {
     }
 }
 
+impl Run {
+    /// Everything that this node measured under this name, added up.
+    fn sum(&self, node: &str, name: &str) -> u64 {
+        let rows = self.measured.iter();
+        let rows = rows.filter(|row| row["node"] == node && row["name"] == name);
+        rows.map(|row| row["data"]["value"].as_u64().unwrap()).sum()
+    }
+
+    /// How many user packets these events are about. What arrives as it was sent does not say it again.
+    fn packets(&self, is_one: impl Fn(&Value) -> bool) -> u64 {
+        let by_id: BTreeMap<_, _> = self
+            .events
+            .iter()
+            .map(|row| (row["id"].as_u64(), row))
+            .collect();
+        let rows = self.events.iter().filter(|row| is_one(row));
+        rows.map(|mut row| {
+            loop {
+                let data = &row["data"];
+                // Of a burst that did not fit completely, the rest goes on.
+                let packets = [&data["stands_for"], &data["rest"]].map(|it| it["packets"].as_u64());
+                if let Some(packets) = packets.into_iter().flatten().next() {
+                    return packets;
+                }
+                if row["kind"] == "sent" {
+                    return 1;
+                }
+                row = by_id[&row["cause"].as_u64()];
+            }
+        })
+        .sum()
+    }
+}
+
+/// What gNBs and UPFs send on N3 arrives or is lost, because the link is full or because of a fault.
+#[test]
+fn what_is_lost_between_gnbs_and_upfs_is_measured() {
+    let faults = "timeline:
+  wire: {at: 6s, for: 1s, who: {interface: n3}, do: drop, chance: \"30%\"}
+";
+    let yaml = changed(CROWDED, "timeline:\n", faults);
+    let run = run(&yaml);
+    let on_n3 = |row: &Value, kind: &str, node: &str, peer: &str| {
+        row["interface"] == "n3"
+            && row["kind"] == kind
+            && row["node"] == node
+            && row["peer"] == peer
+    };
+    let gnbs = ["town", "village"];
+    let count = |kind: &str, ends: &dyn Fn(&str) -> [String; 2]| -> Vec<u64> {
+        let gnbs = gnbs.iter().map(|gnb| ends(gnb));
+        gnbs.map(|[node, peer]| run.packets(|row| on_n3(row, kind, &node, &peer)))
+            .collect()
+    };
+    let to_gnb = |gnb: &str| ["upf".to_owned(), gnb.to_owned()];
+    let from_gnb = |gnb: &str| [gnb.to_owned(), "upf".to_owned()];
+    let sent_down = count("sent", &to_gnb);
+    let came_down = count("received", &from_gnb);
+    let sent_up: u64 = count("sent", &from_gnb).iter().sum();
+    let came_up: u64 = count("received", &to_gnb).iter().sum();
+    assert_eq!(run.sum("upf", "GTP.InDataPktN3UPF"), came_up);
+    assert_eq!(
+        run.sum("upf", "GTP.OutDataPktN3UPF"),
+        sent_down.iter().sum::<u64>()
+    );
+
+    let mut lost_down = 0;
+    for ((gnb, sent), came) in gnbs.iter().zip(sent_down).zip(came_down) {
+        let lost = run.sum(gnb, "GTP.InDataPktPacketLossN3gNB");
+        assert!(lost > 1000, "{gnb}: {lost}");
+        assert_eq!(sent, came + lost, "{gnb}");
+        lost_down += lost;
+    }
+    assert_eq!(run.sum("upf", "GTP.OutDataPktPacketLossN3UPF"), lost_down);
+    let lost_up = run.sum("upf", "GTP.InDataPktPacketLossN3UPF");
+    assert!(lost_up > 100, "{lost_up}");
+    assert_eq!(sent_up, came_up + lost_up);
+}
+
+/// Two pings at once, over a cell that needs 6.72 ms for each of their packets, and a UPF that needs 10 ms.
+#[test]
+fn waiting_is_measured() {
+    let limits = "gnbs:\n  gnb-1:\n    limits: {cell: {downlink: 100kbps}}";
+    let yaml = changed(PING, "gnbs:\n  gnb-1:", limits);
+    let yaml = changed(&yaml, "at: 4s", "at: 3s");
+    let of_cell = run(&yaml);
+    let functions = "limits: {functions: {upf: {user_plane: {packets: 100}}}}\n\ngnbs:\n";
+    let of_upf = run(&changed(
+        &changed(PING, "gnbs:\n", functions),
+        "at: 4s",
+        "at: 3s",
+    ));
+    for (run, name, limit, value) in [
+        // The first packet is there for 6.72 ms, and the second one for twice as long.
+        (&of_cell, "DRB.AirIfDelayDl", None, 101),
+        (&of_cell, "RRU.PrbTotDl", None, 1),
+        (&of_cell, "Limit.QueueMax", Some("Downlink"), 2 * 84),
+        // 84 octets for 13.44 ms and 84 for 6.72 ms, of one second.
+        (&of_cell, "Limit.QueueMean", Some("Downlink"), 2),
+        (&of_cell, "Limit.WaitMean", Some("Downlink"), 3360),
+        (&of_cell, "Limit.WaitMax", Some("Downlink"), 6720),
+        (&of_cell, "Limit.Dropped", Some("Downlink"), 0),
+        // Two packets in each direction.
+        (&of_upf, "Limit.Use", Some("UserPlane"), 4),
+        (&of_upf, "Limit.WaitMax", Some("UserPlane"), 10_000),
+    ] {
+        let mut rows = run.measured.iter();
+        let row = rows.find(|row| row["name"] == name && row["time_ns"] == 4 * SECOND);
+        let row = row.unwrap_or_else(|| panic!("{name}"));
+        assert_eq!(row["data"]["value"], value, "{name}");
+        assert_eq!(row["data"]["limit"], json!(limit), "{name}");
+        // What is 0 has no cause.
+        assert_eq!(row["cause"].is_null(), value == 0, "{name}");
+    }
+    // What has no limit is not measured.
+    let mut names = of_upf.measured.iter().map(|row| &row["name"]);
+    assert!(names.all(|name| name != "RRU.PrbTotDl"));
+    let line = "\nrusty_core_limit_waitmax{node=\"gnb-1\",limit=\"Downlink\"} 6720 4.000000000\n";
+    assert!(of_cell.metrics.contains(line), "{}", of_cell.metrics);
+}
+
+/// The packets that each limit dropped, by its node, its name and the other end. The measurements and the events have to
+/// agree, also about which was the last one of an interval.
+fn same_drops(run: &Run) -> BTreeMap<[String; 3], u64> {
+    let of = |row: &Value| {
+        let of = [&row["node"], &row["data"]["limit"], &row["peer"]];
+        of.map(|name| name.as_str().unwrap_or_default().to_owned())
+    };
+    let dropped = |rows: &[Value], name: &str, count: &dyn Fn(&Value) -> u64| {
+        let mut dropped = BTreeMap::<_, u64>::new();
+        for row in rows.iter().filter(|row| row["name"] == name) {
+            let mut of = of(row);
+            if row["data"]["limit"] != "N3" {
+                // There, the other end is a phone.
+                of[2].clear();
+            }
+            *dropped.entry(of).or_default() += count(row);
+        }
+        dropped.retain(|_, packets| *packets > 0);
+        dropped
+    };
+    let of_events = dropped(&run.events, "Dropped", &|row| {
+        row["data"]["amount"]["packets"].as_u64().unwrap()
+    });
+    let measured = dropped(&run.measured, "Limit.Dropped", &|row| {
+        row["data"]["value"].as_u64().unwrap()
+    });
+    assert_eq!(measured, of_events);
+    let key = |row: &Value| {
+        let mut key = of(row);
+        if row["data"]["limit"] != "N3" {
+            key[2].clear();
+        }
+        key
+    };
+    let rows = run.measured.iter();
+    for row in rows.filter(|row| row["name"] == "Limit.Dropped" && row["data"]["value"] != 0) {
+        let mut before = run.events.iter().rev().filter(|event| {
+            event["name"] == "Dropped"
+                && event["time_ns"].as_u64() <= row["time_ns"].as_u64()
+                && key(event) == key(row)
+        });
+        assert_eq!(row["cause"], before.next().unwrap()["cause"], "{row}");
+    }
+    measured
+}
+
+/// A limit that ends with its step, in the middle of an interval, still says what it did in it.
+#[test]
+fn a_limit_that_ends_is_measured() {
+    let limits = "timeline:
+  narrow: {at: 6500ms, for: 1200ms, who: {interface: n3, from: upf}, do: change_limits, rate: 1Mbps, queue: 20kB}
+  again: {at: 7900ms, for: 1s, who: {interface: n3, from: upf}, do: change_limits, rate: 1Mbps, queue: 20kB}
+";
+    let run = run(&changed(TRAFFIC, "timeline:\n", limits));
+    let dropped = same_drops(&run);
+    assert!(dropped.values().sum::<u64>() > 0, "{dropped:?}");
+    let used = run.measured.iter().filter(|row| row["name"] == "Limit.Use");
+    let ends = used.map(|row| row["time_ns"].as_u64().unwrap() / SECOND);
+    assert_eq!(ends.collect::<Vec<_>>(), [7, 8, 9]);
+}
+
+const BURST: &str = r#"
+format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1"]}
+limits: LIMITS
+gnbs: {gnb-1: {id: 000001/24, tracking_area: "000001"}}
+phones: {}
+groups:
+  one:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [gnb-1]
+    real_packets: "REAL"
+    traffic: {app: {every: 10s, uplink: {packets: UP, octets: 1000}, downlink: {packets: 10, octets: 1000}}}
+timeline:
+  start: {at: 1s, who: one, do: register}
+  open: {at: 2s, who: one, do: open_session}
+  END
+capture:
+  interfaces: []
+stop: {at: 16s}
+"#;
+
+/// The rows of a run with the traffic of `BURST`: node, name, second and value.
+fn rows_about_limits(limits: &str, real: &str, end: &str) -> Vec<(String, String, u64, u64)> {
+    rows_about(BURST, limits, real, end)
+}
+
+fn rows_about(yaml: &str, limits: &str, real: &str, end: &str) -> Vec<(String, String, u64, u64)> {
+    let yaml = changed(&changed(yaml, "LIMITS", limits), "REAL", real);
+    let yaml = changed(
+        &yaml,
+        "UP",
+        if limits.contains("uplink") { "10" } else { "1" },
+    );
+    let run = run(&changed(&yaml, "END", end));
+    let rows = run.measured.iter();
+    let rows = rows.filter(|row| row["data"]["limit"].is_string());
+    rows.map(|row| {
+        let text = |key: &str| row[key].as_str().unwrap().to_owned();
+        let second = row["time_ns"].as_u64().unwrap() / SECOND;
+        let value = row["data"]["value"].as_u64().unwrap();
+        (text("node"), text("name"), second, value)
+    })
+    .collect()
+}
+
+/// It makes no difference for the times whether something stands for ten packets, or each of them is there.
+#[test]
+fn the_packets_of_a_burst_wait_as_long_as_real_ones() {
+    for limits in [
+        "{cell: {downlink: 8Mbps}}",
+        "{cell: {uplink: 8Mbps}}",
+        "{functions: {upf: {user_plane: {packets: 1000}}}}",
+    ] {
+        let [real, burst] = ["100%", "0%"].map(|real| {
+            let rows = rows_about_limits(limits, real, "");
+            ["Limit.WaitMean", "Limit.WaitMax"].map(|wanted| {
+                let rows = rows.iter().filter(|(_, name, ..)| name == wanted);
+                let values = rows.map(|(.., value)| *value).filter(|value| *value > 1000);
+                values.collect::<Vec<_>>()
+            })
+        });
+        assert_eq!(real, burst, "{limits}");
+        // The last one waits for nine others, for a millisecond each.
+        assert_eq!(burst[1], [9000], "{limits}");
+    }
+}
+
+/// Something small that comes later has waited for nothing, and nothing waits for it.
+#[test]
+fn a_maximum_names_what_reached_it() {
+    let second = "  other:
+    count: 1
+    first_supi: imsi-999700000000002
+    gnbs: [gnb-1]
+    traffic: {app: {every: 10s, uplink: {packets: 1, octets: 1000}, downlink: {packets: 1, octets: 1000}}}
+timeline:
+  other: {at: 1s, who: other, do: register}
+  open-other: {at: 2500ms, who: other, do: open_session}
+";
+    let yaml = changed(BURST, "timeline:\n", second);
+    let yaml = changed(
+        &changed(&yaml, "LIMITS", "{cell: {downlink: 8Mbps}}"),
+        "REAL",
+        "100%",
+    );
+    let run = run(&changed(&changed(&yaml, "UP", "1"), "END", ""));
+    let time = |name| run.cause(name, 13)["time_ns"].as_u64().unwrap();
+    // The burst comes at 12 s, and the small one half a second later.
+    for name in ["Limit.QueueMax", "Limit.WaitMax"] {
+        assert_eq!(time(name) / (SECOND / 10), 120, "{name}");
+        let id = &run.cause(name, 13)["id"];
+        let sent = run.events.iter().filter(|row| row["node"] == "gnb-1");
+        let sent = sent.filter(|row| row["interface"] == "radio" && row["kind"] == "sent");
+        let mut of_burst = sent.filter(|row| row["time_ns"] == time(name));
+        assert_eq!(*id, of_burst.next_back().unwrap()["id"], "{name}");
+    }
+    for name in ["Limit.QueueMean", "Limit.WaitMean", "DRB.AirIfDelayDl"] {
+        assert_eq!(time(name) / (SECOND / 10), 125, "{name}");
+    }
+}
+
+/// A limit that is taken away for a part of an interval still names what came last, and not what came before that.
+#[test]
+fn a_limit_that_comes_back_names_what_came_last() {
+    let often = changed(BURST, "every: 10s", "every: 100ms");
+    for (limits, off) in [
+        (
+            "{cell: {downlink: 1Mbps, queue: 3kB}}",
+            "who: gnb-1, do: change_limits, downlink: none",
+        ),
+        (
+            "{links: {n3: {rate: 1Mbps, queue: 3kB}}}",
+            "who: {interface: n3}, do: change_limits, rate: none",
+        ),
+        (
+            "{functions: {upf: {user_plane: {packets: 100, queue: 3kB}}}}",
+            "who: upf, do: change_limits, user_plane: {packets: none}",
+        ),
+    ] {
+        let yaml = changed(&changed(&often, "LIMITS", limits), "REAL", "100%");
+        let end = format!("off: {{at: 5200ms, for: 400ms, {off}}}");
+        let run = run(&changed(&changed(&yaml, "UP", "1"), "END", &end));
+        // This also compares the causes of what was lost.
+        assert!(same_drops(&run).values().sum::<u64>() > 0, "{limits}");
+        for name in ["Limit.Dropped", "Limit.QueueMean", "Limit.WaitMean"] {
+            let time = run.cause(name, 6)["time_ns"].as_u64().unwrap();
+            assert!(time > 5_600_000_000, "{limits} {name}: {time}");
+        }
+    }
+}
+
+/// Nothing new comes while a function works, and it is still busy because of what came before.
+#[test]
+fn what_goes_on_keeps_its_cause() {
+    let limits = "limits: {functions: {amf: {at_once: 1, time: 3s}}}\n\ngnbs:\n";
+    let run = run(&changed(PING, "gnbs:\n", limits));
+    let busy = run.values("Limit.Use");
+    let alone = busy.iter().filter(|(_, percent)| *percent == 100);
+    assert!(alone.count() > 1, "{busy:?}");
+}
+
+/// Also if nothing is sent any more that could notice it, or only much later.
+#[test]
+fn a_limit_has_no_rows_after_its_end() {
+    let change = |who, limits| format!("off: {{at: 14500ms, {who}, do: change_limits, {limits}}}");
+    let to_gnb = "who: {interface: n3, from: upf}";
+    for (limits, end) in [
+        (
+            "{cell: {downlink: 8Mbps}}",
+            change("who: gnb-1", "downlink: none"),
+        ),
+        ("{links: {n3: {rate: 8Mbps}}}", change(to_gnb, "rate: none")),
+        (
+            "{functions: {amf: {at_once: 1, time: 1ms}}}",
+            change("who: amf", "time: 0ms"),
+        ),
+        (
+            "{functions: {upf: {user_plane: {packets: 1000}}}}",
+            change("who: upf", "user_plane: {packets: none}"),
+        ),
+    ] {
+        let last = |end: &str| {
+            let rows = rows_about_limits(limits, "0%", end);
+            // On N3, the other direction goes on.
+            let rows = rows
+                .iter()
+                .filter(|(node, ..)| !limits.contains("n3") || node == "upf");
+            rows.map(|(_, _, second, _)| *second).max()
+        };
+        assert_eq!(last(""), Some(16), "{limits}");
+        let ended = last(&end).unwrap();
+        assert!(ended <= 15, "{limits}: {ended}");
+    }
+    // The bursts come at 7 s and 12 s.
+    let more = changed(BURST, "every: 10s", "every: 5s");
+    for (limits, end) in [
+        (
+            "{cell: {downlink: 8Mbps}}",
+            "who: gnb-1, do: change_limits, downlink: none",
+        ),
+        (
+            "{links: {n3: {rate: 8Mbps}}}",
+            "who: {interface: n3}, do: change_limits, rate: none",
+        ),
+        (
+            "{functions: {upf: {user_plane: {packets: 1000}}}}",
+            "who: upf, do: change_limits, user_plane: {packets: none}",
+        ),
+    ] {
+        for real in ["0%", "100%"] {
+            let end = format!("off: {{at: 7500ms, {end}}}");
+            let rows = rows_about(&more, limits, real, &end);
+            let last = rows.iter().map(|(_, _, second, _)| *second).max();
+            assert_eq!(last, Some(8), "{limits}");
+        }
+    }
+    // Nothing ever waits there.
+    let rows = rows_about_limits("{functions: {amf: {at_once: none, time: 1ms}}}", "0%", "");
+    assert_eq!(rows, []);
+}
+
+/// Each limit counts what the events say.
+#[test]
+fn what_each_limit_did_is_measured() {
+    let run = run(CROWDED);
+    let dropped = same_drops(&run);
+    assert!(dropped.contains_key(&["upf", "N3", "town"].map(str::to_owned)));
+
+    let most = |node: &str, limit: Option<&str>, name: &str| {
+        let rows = run.measured.iter();
+        let rows = rows.filter(|row| row["node"] == node && row["name"] == name);
+        let rows = rows.filter(|row| limit.is_none_or(|limit| row["data"]["limit"] == limit));
+        rows.map(|row| row["data"]["value"].as_u64().unwrap()).max()
+    };
+    assert_eq!(most("upf", Some("N3"), "Limit.Use"), Some(100));
+    assert_eq!(most("village", None, "RRU.PrbTotDl"), Some(100));
+    assert!(most("town", None, "RRU.PrbTotDl") < Some(50));
+    // A queue is never longer than it may be, apart from what goes through at the moment.
+    let longest = most("upf", Some("N3"), "Limit.QueueMax").unwrap();
+    assert!((1_900_000..2_100_000).contains(&longest), "{longest}");
+}
+
+/// Nobody can use a packet that a fault made unreadable. If another fault drops it then, it is still one packet.
+#[test]
+fn unreadable_packets_are_lost_too() {
+    for (from, name) in [
+        ("gnb-1", "GTP.InDataPktPacketLossN3UPF"),
+        ("upf", "GTP.OutDataPktPacketLossN3UPF"),
+    ] {
+        for is_dropped in [false, true] {
+            let who = format!("{{interface: n3, from: {from}}}");
+            let fault = |what| format!("  {what}: {{at: 6s, for: 2s, who: {who}, do: {what}}}\n");
+            let drop = if is_dropped {
+                fault("drop")
+            } else {
+                String::new()
+            };
+            let timeline = format!("timeline:\n{}{drop}", fault("change"));
+            let run = run(&changed(TRAFFIC, "timeline:\n", &timeline));
+            let struck = run.packets(|row| {
+                let time = row["time_ns"].as_u64().unwrap();
+                let is_sent = row["kind"] == "sent" && row["interface"] == "n3";
+                is_sent && row["node"] == from && (6 * SECOND..8 * SECOND).contains(&time)
+            });
+            assert!(struck > 0);
+            let lost = run.sum("upf", name);
+            if is_dropped {
+                assert_eq!(lost, struck, "{name}");
+            } else {
+                // Some changes leave a packet that can be read.
+                assert!((1..=struck).contains(&lost), "{name}: {lost} of {struck}");
+            }
+        }
+    }
+}
+
+const NARROW: &str = r#"
+format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1"]}
+limits:
+  links:
+    n3: {rate: 1Mbps, queue: 20kB}
+gnbs: {gnb-1: {id: 000001/24, tracking_area: "000001"}}
+phones: {}
+groups:
+  walkers:
+    count: 5
+    first_supi: imsi-999700000000001
+    gnbs: [gnb-1]
+    open_session_after: 1s
+    traffic: {app: {every: 500ms, uplink: {packets: 10, octets: 200}, downlink: {packets: 100, octets: 1000}}}
+    real_packets: "20%"
+timeline:
+  start: {at: 1s, who: walkers, do: register}
+  FAULT
+capture:
+  interfaces: []
+stop: {at: 10s}
+"#;
+
+/// A packet that somebody sent is lost once at most, also if a fault and a full link both strike it. The copies that a
+/// fault makes are not packets that somebody sent.
+#[test]
+fn a_full_link_and_a_fault_count_a_packet_once() {
+    let n3 = "at: 4s, for: 3s, who: {interface: n3, from: upf}";
+    for fault in [
+        "do: delay, by: 30ms",
+        "do: duplicate",
+        "do: duplicate, by: 40ms",
+        "do: change",
+    ] {
+        let run = run(&changed(
+            NARROW,
+            "FAULT",
+            &format!("wire: {{{n3}, {fault}}}"),
+        ));
+        let rows = run.events.iter().map(|row| (row["id"].as_u64(), row));
+        let by_id: BTreeMap<_, _> = rows.collect();
+        // If only a part of it fitted, the copy is behind the row about that.
+        let is_copy = |row: &Value| {
+            let mut row = row;
+            while row["kind"] != "sent" {
+                row = by_id[&row["cause"].as_u64()];
+                if row["name"] == "Duplicated" {
+                    return true;
+                }
+            }
+            false
+        };
+        let on_n3 = |row: &Value, kind: &str| row["interface"] == "n3" && row["kind"] == kind;
+        let sent = run.packets(|row| on_n3(row, "sent") && row["node"] == "upf");
+        let came =
+            run.packets(|row| on_n3(row, "received") && row["node"] == "gnb-1" && !is_copy(row));
+        let lost = run.sum("upf", "GTP.OutDataPktPacketLossN3UPF");
+        assert_eq!(sent, run.sum("upf", "GTP.OutDataPktN3UPF"), "{fault}");
+        assert_eq!(
+            lost,
+            run.sum("gnb-1", "GTP.InDataPktPacketLossN3gNB"),
+            "{fault}"
+        );
+        assert!(lost > 1000, "{fault}: {lost}");
+        if fault == "do: change" {
+            // Some of those that came cannot be read, and are lost.
+            assert!(
+                (sent - came..=sent).contains(&lost),
+                "{lost} of {sent}, {came} came"
+            );
+        } else {
+            assert_eq!(sent, came + lost, "{fault}");
+        }
+    }
+}
+
+/// What waits in a UPF has crossed the link already.
+#[test]
+fn a_restart_loses_nothing_between_gnbs_and_upfs() {
+    let slow = "limits:\n  functions: {upf: {user_plane: {packets: 20, queue: 5MB}}}\n";
+    let link = "limits:\n  links:\n    n3: {rate: 1Mbps, queue: 20kB}\n";
+    let yaml = changed(NARROW, "FAULT", "crash: {at: 5s, who: upf, do: restart}");
+    let run = run(&changed(&yaml, link, slow));
+    let mut events = run.events.iter();
+    assert!(events.any(|row| row["name"] == "LostUnderWay" && row["peer"] == "upf"));
+    assert_eq!(run.sum("upf", "GTP.InDataPktPacketLossN3UPF"), 0);
+}
+
+/// What was under way to it, and waited at the link or not.
+#[test]
+fn packets_to_a_gnb_that_is_off_are_lost() {
+    let off = "off: {at: 4550ms, for: 2s, who: gnb-1, do: fail}";
+    for link in ["rate: 1Mbps, queue: 20kB", "delay: 60ms"] {
+        let yaml = changed(NARROW, "FAULT", off);
+        let run = run(&changed(&yaml, "rate: 1Mbps, queue: 20kB", link));
+        let on_n3 = |row: &Value, kind: &str| row["interface"] == "n3" && row["kind"] == kind;
+        let sent = run.packets(|row| on_n3(row, "sent") && row["node"] == "upf");
+        let came = run.packets(|row| on_n3(row, "received") && row["node"] == "gnb-1");
+        let lost = run.sum("gnb-1", "GTP.InDataPktPacketLossN3gNB");
+        assert_eq!(sent, came + lost, "{link}");
+        assert_eq!(lost, run.sum("upf", "GTP.OutDataPktPacketLossN3UPF"));
+        let is_lost = |row: &Value| row["name"] == "LostUnderWay" && row["node"] == "upf";
+        assert!(run.events.iter().any(is_lost), "{link}");
+    }
+}
+
+/// Each phone counts where it uses the radio, and whoever is turned away counts there too.
+#[test]
+fn the_connections_of_each_gnb_are_measured() {
+    let run = run(CROWDED);
+    let rows = run.measured.iter();
+    let mut rejecting = rows.filter(|row| row["name"] == "RRC.ConnEstabFailCause.NetworkReject");
+    // Where that never happens, no row says so.
+    assert!(rejecting.all(|row| row["node"] == "village"));
+    let rejected = run.events.iter();
+    let rejected = rejected.filter(|row| row["name"] == "PhoneRejected");
+    let rejected = rejected.inspect(|row| assert_eq!(row["node"], "village"));
+    assert_eq!(
+        run.sum("village", "RRC.ConnEstabFailCause.NetworkReject"),
+        rejected.count() as u64
+    );
+    let most = |name: &str, node: &str| {
+        let rows = run.measured.iter();
+        let rows = rows.filter(|row| row["node"] == node && row["name"] == name);
+        let values = rows.map(|row| row["data"]["value"].as_u64().unwrap());
+        assert_eq!(values.clone().count(), 20);
+        values.max().unwrap()
+    };
+    for (gnb, phones) in [("town", 20), ("village", 18)] {
+        assert_eq!(most("RRC.ConnMax", gnb), phones);
+        assert_eq!(most("RRC.ConnMean", gnb), phones);
+    }
+
+    // A phone that drives is at one of both.
+    let run = self::run(CAR);
+    let mean = |gnb: &str| run.sum(gnb, "RRC.ConnMean");
+    assert!(mean("west") > 0 && mean("east") > 0);
+    assert!((28..=29).contains(&(mean("west") + mean("east"))));
+}
+
 /// The table in Parquet has a part at its end that grows with the run.
 #[test]
 fn the_end_of_the_event_table_counts_too() {
@@ -217,12 +807,15 @@ fn prometheus_gets_the_values_of_the_last_interval() {
     for yaml in [PING, TRAFFIC, FAULTS] {
         let run = run(yaml);
         assert!(run.pages.len() > 3);
+        // A counter that begins later has a 0 in the file for the time before, which nobody knew then.
+        let mut names = BTreeSet::new();
+        let samples = run.metrics.lines().filter(|line| !line.starts_with('#'));
+        let first = samples.filter(|line| names.insert(line.split(' ').next()));
+        let begins: BTreeSet<_> = first.filter(|line| line.contains("_total{")).collect();
         for (page, second) in run.pages.iter().zip(1..) {
             let time = format!(" {second}.000000000");
-            let recorded = run
-                .metrics
-                .lines()
-                .filter_map(|line| line.strip_suffix(&time));
+            let recorded = run.metrics.lines().filter(|line| !begins.contains(line));
+            let recorded = recorded.filter_map(|line| line.strip_suffix(&time));
             let recorded: Vec<_> = recorded.collect();
             assert!(recorded.len() > 10);
             let shown = page.lines().filter(|line| !line.starts_with('#'));
@@ -379,6 +972,9 @@ impl Run {
         let mut sums = BTreeMap::new();
         for row in self.measured.iter().filter(|row| row["node"] == gnb) {
             let name = row["name"].as_str().unwrap();
+            if !name.starts_with("MM.") {
+                continue;
+            }
             let cause = row["data"].get("cause").map(Value::to_string);
             let key = format!("{name} {}", cause.unwrap_or_default());
             *sums.entry(key.trim().to_owned()).or_default() +=

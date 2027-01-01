@@ -63,6 +63,8 @@ impl Node for Memory {
 struct Script {
     tampering: Vec<(u32, Trick)>,
     restarts: VecDeque<Time>,
+    fails: VecDeque<Time>,
+    starts: VecDeque<Time>,
     cuts: VecDeque<Time>,
     /// Whether only B learns of a cut.
     hides_cuts: bool,
@@ -93,13 +95,18 @@ impl Hook<Memory> for Script {
     }
 
     fn next_time(&self) -> Option<Time> {
-        self.restarts.iter().chain(&self.cuts).min().copied()
+        let changes = self.restarts.iter().chain(&self.fails).chain(&self.starts);
+        changes.chain(&self.cuts).min().copied()
     }
 
     fn act(&mut self, now: Time, _: &dyn Nodes<Memory>) -> Option<Action<Memory>> {
         let is_due = |time: &mut Time| *time <= now;
         let (event, fault) = if self.restarts.pop_front_if(is_due).is_some() {
             (Incident::Restart(Memory::default()), 100)
+        } else if self.fails.pop_front_if(is_due).is_some() {
+            (Incident::Fail, 300)
+        } else if self.starts.pop_front_if(is_due).is_some() {
+            (Incident::Start(Memory::default()), 400)
         } else {
             self.cuts.pop_front_if(is_due)?;
             let notice = Number(7, 0);
@@ -133,6 +140,8 @@ impl Observer<Memory> for Log {
                 FaultEffect::Changed(message) => format!("{fault} changed to {message:?}"),
                 FaultEffect::Duplicated { after } => format!("{fault} duplicated after {after:?}"),
                 FaultEffect::Restarted => format!("{fault} restarted"),
+                FaultEffect::Failed => format!("{fault} failed"),
+                FaultEffect::Started => format!("{fault} is on again"),
                 FaultEffect::Disconnected { from } => format!("{fault} disconnected from {from}"),
                 FaultEffect::LostUnderWay {
                     to,
@@ -149,6 +158,7 @@ impl Observer<Memory> for Log {
             }
             EventKind::Sent { message, .. } => format!("sent {}", message.with_keys().0),
             EventKind::Input(Input::Start) => "started".to_owned(),
+            EventKind::Lost(_) => "lost".to_owned(),
             _ => return,
         };
         self.0.push((event.id, event.cause, event.node, text));
@@ -529,4 +539,47 @@ fn a_hook_can_let_everything_else_go_first() {
         sim.run_until(milli(1), &mut seen);
         assert_eq!(seen.0, expected);
     }
+}
+
+#[test]
+fn nothing_reaches_a_node_that_is_off_and_it_does_nothing() {
+    let (mut sim, mut log) = run(Script {
+        tampering: vec![(2, Trick::Delay(MILLI * 5)), (3, Trick::Delay(MILLI * 30))],
+        fails: [milli(5), milli(7)].into(),
+        starts: [milli(20), milli(21)].into(),
+        ..Script::default()
+    });
+    sim.run_until(milli(6), &mut log);
+    assert!(sim.is_off(B) && !sim.is_off(A));
+    // It goes on with what it knew.
+    let saved = serde_json::to_string(&sim).unwrap();
+    let mut sim: Sim<Memory, Script> = serde_json::from_str(&saved).unwrap();
+    sim.run_until(milli(100), &mut log);
+    assert!(!sim.is_off(B));
+    let expected = Memory {
+        starts: 1,
+        got: all_at(31, &[3]),
+        // Not that of its first life.
+        expired: 1,
+    };
+    assert_eq!(sim.node(B), Some(&expected));
+    let lost = format!("300 lost 2 to {B} after 0 delayed by 5ms");
+    assert_eq!(log.chain(&lost), ["300 failed", &lost]);
+    assert_eq!(log.chain("started"), ["400 is on again", "started"]);
+    // It cannot fail twice, nor start twice.
+    let times = |text: &str| log.0.iter().filter(|(.., other)| other == text).count();
+    assert_eq!([times("300 failed"), times("400 is on again")], [1, 1]);
+}
+
+/// The other end can find out later that the node is off.
+#[test]
+fn only_the_other_end_of_a_connection_learns_that_it_is_lost_if_the_node_is_off() {
+    let (mut sim, mut log) = run(Script {
+        fails: [milli(3)].into(),
+        cuts: [milli(5)].into(),
+        ..Script::default()
+    });
+    sim.run_until(milli(100), &mut log);
+    assert_eq!(sim.node(A).unwrap().got, all_at(5, &[7]));
+    assert_eq!(sim.node(B).unwrap().got, all_at(1, &[1, 2, 3]));
 }

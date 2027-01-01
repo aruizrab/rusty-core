@@ -16,7 +16,7 @@ use rusty_core_codec::{
     xnap,
 };
 use rusty_core_node::{HideKeys, NodeId};
-use rusty_core_types::{PduSessionId, Qfi, STmsi, Teid};
+use rusty_core_types::{PduSessionId, Qfi, STmsi, Snssai, Teid};
 use serde::{Deserialize, Serialize};
 
 use crate::Neighbor;
@@ -113,6 +113,8 @@ pub enum Command {
         gnb: NodeId,
         /// The sessions that go there. If empty, all, or those that the present second gNB has.
         sessions: Vec<PduSessionId>,
+        /// Whether the phone can hear that gNB at all, as for a handover.
+        hears: bool,
     },
     /// Some sessions of a phone go to the other one of its two gNBs. The second gNB can only give
     /// sessions back.
@@ -177,6 +179,17 @@ pub enum Uplink {
     /// The phone hears another gNB clearly better than this one. It stands for a measurement
     /// report (TS 38.331 §5.5.5) about event A3, and comes again as long as that is so.
     HearsBetter(NodeId),
+    /// The phone could use a second gNB, or another one than its present one, or none any more. It
+    /// stands for measurement reports about the events A4, A3 and A2, and comes again as long as that is
+    /// so (TS 38.331 §5.5.4, TS 37.340 §7.2).
+    HearsSecond {
+        /// The gNBs that it hears well enough, the best one first. If it has a second gNB, they are
+        /// clearly better than that.
+        others: Vec<NodeId>,
+        /// Whether it hears its second gNB too badly.
+        #[serde(default, skip_serializing_if = "Not::not")]
+        is_weak: bool,
+    },
     /// The phone comes from another gNB. It stands for the `RRCReconfigurationComplete` that ends a
     /// reconfiguration with sync (TS 38.331 §5.3.5.3).
     Arrive {
@@ -213,7 +226,17 @@ pub enum Uplink {
         identity: InactiveRnti,
         /// Why it comes.
         cause: ResumeCause,
+        /// Shows another gNB than the one that let it rest that it is that phone, see
+        /// [`resume_code`](rusty_core_codec::rrc::resume_code). A real phone always sends it, but its last gNB does
+        /// not look at it here.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<[u8; 2]>,
     },
+    /// The phone rests and has come here without a word. It listens for calls with this identity. Like
+    /// [`Self::Listen`], there is no such message in RRC.
+    ListenForCall(InactiveRnti),
+    /// The phone does not listen here any more with this identity, with which it rests or did so.
+    StopListeningForCall(InactiveRnti),
     /// The phone does not listen here any more with this identity.
     StopListening(STmsi),
     /// The gNB does not hear the phone any more, which has vanished. The phone sends no such
@@ -238,11 +261,14 @@ impl HideKeys for Uplink {
             }
             | Self::Nas(NasPdu(_))
             | Self::HearsBetter(_)
+            | Self::HearsSecond { .. }
             | Self::Arrive { .. }
             | Self::UsesSecond { .. }
             | Self::LostSecond { .. }
             | Self::Listen(_)
             | Self::Resume { .. }
+            | Self::ListenForCall(_)
+            | Self::StopListeningForCall(_)
             | Self::StopListening(_)
             | Self::Silence
             | Self::Release => self.clone(),
@@ -359,6 +385,13 @@ pub enum Downlink {
         identity: InactiveRnti,
         /// T380: how often it has to say that it is there.
         update_every: Duration,
+        /// The other gNBs where the phone can rest without a word (`ran-NotificationAreaInfo`). Any of them calls
+        /// it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        neighbors: Vec<NodeId>,
+        /// From which key the phone makes the one for another gNB if it comes back there (TS 33.501
+        /// §6.8.2.1.2).
+        chaining_count: ChainingCount,
     },
     /// The gNB looks for the phone that rests with this identity (TS 38.331 §5.3.2).
     CallResting(InactiveRnti),
@@ -372,6 +405,11 @@ pub enum Downlink {
     Release,
     /// There is no connection for what the phone sent. It is no news if a release came before.
     NoConnection,
+    /// Not sent by a gNB. Whoever runs it says to a phone that it went off, so the phone hears nothing of
+    /// it from now on.
+    Silence,
+    /// Not sent by a gNB. It is on again, and the phone hears it.
+    Signal,
 }
 
 /// NAS messages and packets carry no keys, so this changes nothing.
@@ -389,6 +427,8 @@ impl HideKeys for Downlink {
             | Self::UseSecond { .. }
             | Self::SecondServes(_)
             | Self::LeaveSecond
+            | Self::Silence
+            | Self::Signal
             | Self::Page(_)
             | Self::Rest { .. }
             | Self::CallResting(_)
@@ -428,6 +468,8 @@ pub enum Timer {
     RestGuard(RanUeNgapId),
     /// Call the phone with this number again, which rests.
     CallResting(RanUeNgapId),
+    /// The last gNB of a phone should have said what it knows of it. The phone has this number here if it comes.
+    Fetch(RanUeNgapId),
     /// The phone with this number should have moved to another gNB.
     Handover(RanUeNgapId),
     /// Ask the AMF again to switch the path of the phone with this number.
@@ -441,6 +483,12 @@ pub enum Timer {
     SecondGnb(xnap::UeXnapId),
     /// The first gNB of the phone with this number has not answered, or the phone has not come.
     Guest(RanUeNgapId),
+    /// Nothing more comes for the sessions that the phone with this number does not have here any
+    /// more, although it is still a phone of two gNBs.
+    GuestSessions(RanUeNgapId),
+    /// The core has not said whether it sends the packets for the phone with this number to the gNB
+    /// that serves each session.
+    Paths(RanUeNgapId),
 }
 
 /// What a gNB reports about itself.
@@ -501,8 +549,27 @@ pub enum Event {
         phone: NodeId,
         /// Why it came.
         cause: ResumeCause,
+        /// The gNB where it rested, if that is another one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        from: Option<NodeId>,
     },
-    /// A phone that rested wants to come back, but the gNB does not know it. It has to connect anew.
+    /// A phone that rested at another gNB wants to come back here, and one that can be that one was
+    /// asked about it.
+    RestingPhoneWanted {
+        /// The phone.
+        phone: NodeId,
+        /// The other gNB.
+        from: NodeId,
+    },
+    /// A phone that rested here comes back at another gNB, which got what it needs for that.
+    RestingPhoneGone {
+        /// The phone.
+        phone: NodeId,
+        /// The other gNB.
+        to: NodeId,
+    },
+    /// A phone that rested wants to come back, but neither this gNB nor another one knows it, or this one cannot
+    /// serve it. It has to connect anew.
     PhoneNotResumed {
         /// The phone.
         phone: NodeId,
@@ -752,6 +819,22 @@ pub enum Event {
         /// The gNB that was the second one.
         gnb: NodeId,
     },
+    /// The core sends the packets of a session of a phone with two gNBs to this one from now on.
+    PathMoved {
+        /// The phone.
+        phone: NodeId,
+        /// The session.
+        session: PduSessionId,
+        /// The gNB, which is the second one of the phone or the one that reports this.
+        gnb: NodeId,
+    },
+    /// The core does not send the packets of a session to the gNB that serves it.
+    PathNotMoved {
+        /// The phone.
+        phone: NodeId,
+        /// The session.
+        session: PduSessionId,
+    },
     /// One of the two gNBs of a phone did not answer when the other one asked it several times to
     /// end that. This one has forgotten it.
     SecondGnbNotAnswered {
@@ -826,6 +909,8 @@ pub enum Event {
         phone: NodeId,
         /// The session that they are in.
         session: PduSessionId,
+        /// The slice of the session.
+        slice: Option<Snssai>,
         /// Whether they are from or for the phone.
         way: Way,
         /// Which limit they are above.
@@ -866,7 +951,8 @@ pub enum WhyNoHandover {
     NoSession,
     /// The gNB does not know the other one.
     NotNeighbor,
-    /// Another handover of the phone is under way.
+    /// Another handover of the phone is under way, or the AMF may still get a request to switch its
+    /// path to here.
     Busy,
     /// It cannot reach the AMF, or say what it has to.
     NotSent,
@@ -883,13 +969,16 @@ pub enum HandoverCause {
     Xn(xnap::Cause),
 }
 
-/// What limits all data sessions of a phone together: the lower one of these two (TS 23.501 §5.7.2.6).
+/// What limits the traffic of a phone: the lower one of the first two for all flows without a
+/// guaranteed rate together (TS 23.501 §5.7.2.6), and the last one for each of the others.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Rate {
     /// What the AMF said for the phone (UE-AMBR).
     Phone,
     /// The sum of what the SMF said for each session (Session-AMBR).
     Sessions,
+    /// The most that a flow with a guaranteed rate may use (MFBR, TS 23.501 §5.7.2.5).
+    Flow(Qfi),
 }
 
 /// Why a packet was dropped.

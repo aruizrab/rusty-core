@@ -15,7 +15,7 @@ use rusty_core_codec::{
     traffic::Amount,
 };
 use rusty_core_node::{Ctx, Time, TimerId};
-use rusty_core_types::{SmallMap, collections::BTreeSet};
+use rusty_core_types::{Gather as _, SmallMap, collections::BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -409,7 +409,7 @@ pub(crate) struct Measured {
 
 impl Usage {
     fn ids(&self) -> BTreeSet<UrrId> {
-        self.meters.keys().copied().collect()
+        self.meters.keys().copied().gather()
     }
 
     fn is_unused(&self) -> bool {
@@ -461,7 +461,7 @@ impl Usage {
 /// The usage reporting rules that detection rules name.
 fn named(rules: &Rules) -> BTreeSet<UrrId> {
     let pdrs = rules.pdrs.values();
-    pdrs.flat_map(|pdr| &pdr.urrs).copied().collect()
+    pdrs.flat_map(|pdr| &pdr.urrs).copied().gather()
 }
 
 impl Upf {
@@ -630,7 +630,7 @@ impl Upf {
             return;
         }
         // A rule counts a packet once, even if it is named twice.
-        let urrs: BTreeSet<UrrId> = pdr.urrs.iter().copied().collect();
+        let urrs: BTreeSet<UrrId> = pdr.urrs.iter().copied().gather();
         if let Some(usage) = &mut session.usage {
             for urr in &urrs {
                 if let Some(meter) = usage.meters.get_mut(urr) {

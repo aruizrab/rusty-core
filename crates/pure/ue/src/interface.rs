@@ -74,11 +74,14 @@ impl HideKeys for Message {
                 }
                 | Uplink::Nas(NasPdu(_))
                 | Uplink::HearsBetter(_)
+                | Uplink::HearsSecond { .. }
                 | Uplink::Arrive { .. }
                 | Uplink::UsesSecond { .. }
                 | Uplink::LostSecond { .. }
                 | Uplink::Listen(_)
                 | Uplink::Resume { .. }
+                | Uplink::ListenForCall(_)
+                | Uplink::StopListeningForCall(_)
                 | Uplink::StopListening(_)
                 | Uplink::Silence
                 | Uplink::Release,
@@ -95,6 +98,8 @@ impl HideKeys for Message {
                 | Downlink::UseSecond { .. }
                 | Downlink::SecondServes(_)
                 | Downlink::LeaveSecond
+                | Downlink::Silence
+                | Downlink::Signal
                 | Downlink::Page(_)
                 | Downlink::Rest { .. }
                 | Downlink::CallResting(_)
@@ -305,6 +310,17 @@ pub enum Uplink {
     /// The phone hears another gNB clearly better than this one. It stands for a measurement
     /// report (TS 38.331 §5.5.5) about event A3, and comes again as long as that is so.
     HearsBetter(NodeId),
+    /// The phone could use a second gNB, or another one than its present one, or none any more. It
+    /// stands for measurement reports about the events A4, A3 and A2, and comes again as long as that is
+    /// so (TS 38.331 §5.5.4, TS 37.340 §7.2).
+    HearsSecond {
+        /// The gNBs that it hears well enough, the best one first. If it has a second gNB, they are
+        /// clearly better than that.
+        others: Vec<NodeId>,
+        /// Whether it hears its second gNB too badly.
+        #[serde(default, skip_serializing_if = "Not::not")]
+        is_weak: bool,
+    },
     /// The phone comes from another gNB. It stands for the `RRCReconfigurationComplete` that ends a
     /// reconfiguration with sync (TS 38.331 §5.3.5.3).
     Arrive {
@@ -341,7 +357,17 @@ pub enum Uplink {
         identity: InactiveRnti,
         /// Why it comes.
         cause: ResumeCause,
+        /// Shows another gNB than the one that let it rest that it is that phone, see
+        /// [`resume_code`](rusty_core_codec::rrc::resume_code). A real phone always sends it, but its last gNB does
+        /// not look at it here.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<[u8; 2]>,
     },
+    /// The phone rests and has come to this gNB without a word. It listens for calls with this identity. Like
+    /// [`Self::Listen`], there is no such message in RRC.
+    ListenForCall(InactiveRnti),
+    /// The phone does not listen there any more with this identity, with which it rests or did so.
+    StopListeningForCall(InactiveRnti),
     /// The phone does not listen there any more with this identity.
     StopListening(STmsi),
     /// The gNB does not hear the phone any more, which has vanished. The phone sends no such
@@ -449,6 +475,13 @@ pub enum Downlink {
         identity: InactiveRnti,
         /// T380: how often it has to say that it is there.
         update_every: Duration,
+        /// The other gNBs where the phone can rest without a word (`ran-NotificationAreaInfo`). Any of them calls
+        /// it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        neighbors: Vec<NodeId>,
+        /// From which key the phone makes the one for another gNB if it comes back there (TS 33.501
+        /// §6.8.2.1.2).
+        chaining_count: ChainingCount,
     },
     /// The gNB looks for the phone that rests with this identity (TS 38.331 §5.3.2).
     CallResting(InactiveRnti),
@@ -462,6 +495,10 @@ pub enum Downlink {
     Release,
     /// There is no connection for what the phone sent. It is no news if a release came before.
     NoConnection,
+    /// Not sent by the gNB: it went off, and the phone hears nothing of it from now on.
+    Silence,
+    /// Not sent by the gNB: it is on again, and the phone hears it.
+    Signal,
 }
 
 /// What a timer of a phone is for.
@@ -503,6 +540,9 @@ pub enum Timer {
     Turn,
     /// Look further for the place where a stream that was hidden goes on.
     GoOn(u8),
+    /// By now, something should have come of the stream with this number, which a host begins. If nothing did,
+    /// the host may not know of it.
+    OrderAgain(u8),
     /// Time for the next measurement of the cells around a phone that moves.
     Measurement,
     /// T304: the gNB to which the phone was handed over did not answer.
@@ -519,6 +559,8 @@ pub enum Timer {
     ReleaseForUpdate,
     /// T302: the gNB may have room for the phone now.
     NoRoom,
+    /// T310: the phone has heard nothing from its gNB for too long.
+    Silence,
     /// T3346: the core may have time for the phone now.
     CoreIsBusy,
     /// T380: time for a phone that rests to tell its gNB that it is there.
@@ -538,9 +580,33 @@ pub enum EapRefusal {
     Unusable,
 }
 
+/// How a phone hears its second gNB.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct MeasuredSecond {
+    /// The second gNB.
+    pub gnb: NodeId,
+    /// How strong the phone receives it in dBm (TS 38.215 §5.1.1).
+    pub rsrp: Level,
+    /// How much stronger that is than everything else on its channel in dB (TS 38.215 §5.1.5).
+    pub sinr: Level,
+}
+
 /// What a phone reports about itself.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Event {
+    /// The phone heard nothing from its gNB for a second, so its connection has failed (TS 38.331
+    /// §5.3.10.3).
+    RadioLinkFailed {
+        /// The gNB.
+        at: NodeId,
+    },
+    /// All gNBs that the phone may use are off, or too far away to hear. It waits for one.
+    NoCell,
+    /// The phone hears a gNB again, after [`Event::NoCell`].
+    CellFound {
+        /// The gNB.
+        at: NodeId,
+    },
     /// The network called the phone, which has no connection, because something waits for it.
     Paged,
     /// The network proved that it is genuine, and the phone answered its challenge.
@@ -783,6 +849,9 @@ pub enum Event {
         rsrp: Level,
         /// How much stronger that is than everything else in dB (TS 38.215 §5.1.5).
         sinr: Level,
+        /// The same for its second gNB, if it has one or has just been told to use one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        second: Option<MeasuredSecond>,
     },
     /// The phone was told to move in another way, and leaves for this place.
     Moves {
@@ -826,6 +895,8 @@ pub enum Event {
     AboveRate {
         /// The session.
         session: PduSessionId,
+        /// The slice of the session.
+        slice: Option<Snssai>,
         /// How much was dropped.
         amount: Amount,
     },
@@ -853,8 +924,7 @@ pub enum SendFailure {
     Pausing,
     /// The phone has no IPv4 address in the session.
     NoIpv4Address,
-    /// The rules of the session do not say in which flow to send it, or not in a way
-    /// that the phone understands.
+    /// The rules of the session do not say in which flow to send it.
     NoFlow,
 }
 

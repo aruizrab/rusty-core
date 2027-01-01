@@ -9,23 +9,21 @@ use rusty_core_codec::{
     pfcp::{self, NetworkInstance, Timestamp},
     sbi::nudm::{Allowed, DefaultQos, SessionData},
     session::{
-        Ambr, Arp, ArpPriority, BitRate, FiveQi, Protected, Protection, SessionType, SscMode,
+        Ambr, Arp, ArpPriority, FiveQi, Protected, Protection, SessionType, SscMode,
         TrafficProtection,
     },
 };
 use rusty_core_node::NodeId;
-use rusty_core_scenario::{self as scenario, Name, UserTraffic};
+use rusty_core_scenario::{self as scenario, Contract, Name, UserTraffic};
 use rusty_core_smf::{self as smf, AddressRange, Anchor, DataNetwork, Smf, UpfChoice};
 use rusty_core_types::{
-    Dnn, GnbId, SmallMap, Snssai,
+    Dnn, Gather as _, GnbId, SmallMap, Snssai,
     collections::{BTreeMap, BTreeSet},
 };
 use rusty_core_upf::{self as upf, Gnbs};
 
 use crate::core::{INTERNET as INTERNET_NODE, UDM, UPF, UPF_NAME};
 
-/// Whether phones, gNBs and UPFs keep to the rates that they are told. No scenario can ask for it yet (#769).
-pub(crate) const ENFORCES_RATES: bool = false;
 /// The name of the data network, for people and in signaling.
 pub(crate) const INTERNET: &str = "internet";
 /// The host in it that answers pings, from a range for documentation (IETF RFC 5737).
@@ -126,9 +124,9 @@ pub(crate) fn upfs(
 ) -> Vec<UpfPlace> {
     if network.upfs.is_empty() {
         let gnbs = gnbs.values().map(|&(node, _, address)| (address, node));
-        let gnbs = Gnbs::Listed(gnbs.collect());
+        let gnbs = Gnbs::Listed(gnbs.gather());
         return vec![UpfPlace {
-            servers: servers.iter().map(|server| server.node).collect(),
+            servers: servers.iter().map(|server| server.node).gather(),
             ..UpfPlace::only(gnbs, UPF_ADDRESS)
         }];
     }
@@ -140,9 +138,9 @@ pub(crate) fn upfs(
             node: NodeId::new(UPF.group(), number),
             name: name.to_string(),
             address: after(UPF_ADDRESS, number),
-            gnbs: Gnbs::Listed(reached().map(|&(node, _, at)| (at, node)).collect()),
-            gnb_ids: Some(reached().map(|&(_, id, _)| id).collect()),
-            servers: servers.map(|server| server.node).collect(),
+            gnbs: Gnbs::Listed(reached().map(|&(node, _, at)| (at, node)).gather()),
+            gnb_ids: Some(reached().map(|&(_, id, _)| id).gather()),
+            servers: servers.map(|server| server.node).gather(),
             slices: upf.slices.clone(),
             weight: upf.weight,
         }
@@ -182,6 +180,19 @@ fn internet() -> Dnn {
     INTERNET.parse().expect("a valid name")
 }
 
+/// The most that a data session may use if no contract says it.
+pub(crate) const SESSION_LIMIT: Ambr = {
+    let (uplink, downlink) = Contract::USUAL_SESSION_RATE;
+    Ambr { downlink, uplink }
+};
+
+/// Who gets in first when there is no room: all are alike.
+pub(crate) const USUAL_ARP: Arp = Arp {
+    priority: ArpPriority::new(8).expect("a valid priority"),
+    may_preempt: false,
+    preemptable: true,
+};
+
 /// Every slice has the same SMF.
 pub(crate) fn smf_choices(
     slices: &[Snssai],
@@ -196,12 +207,15 @@ pub(crate) fn smf_choices(
         };
         (*slice, choice)
     };
-    slices.iter().map(choice).collect()
+    slices.iter().map(choice).gather()
 }
 
 /// What a subscriber may do in every slice: open IPv4 sessions with the data network, on
-/// the terms of the operator.
-pub(crate) fn data_networks(slices: &[Snssai]) -> SmallMap<Snssai, SmallMap<Dnn, SessionData>> {
+/// the terms of the operator. `ambr` is the most of each session, if the operator does not decide that.
+pub(crate) fn data_networks(
+    slices: &[Snssai],
+    ambr: Option<Ambr>,
+) -> SmallMap<Snssai, SmallMap<Dnn, SessionData>> {
     let data = SessionData {
         types: Allowed {
             default: SessionType::Ipv4,
@@ -212,7 +226,7 @@ pub(crate) fn data_networks(slices: &[Snssai]) -> SmallMap<Snssai, SmallMap<Dnn,
             other: Vec::new(),
         },
         default_qos: None,
-        ambr: None,
+        ambr,
     };
     let networks = SmallMap::from([(internet(), data)]);
     let slices = slices.iter().copied();
@@ -253,18 +267,8 @@ pub(crate) fn smf(
     (protection, inactivity_timer): (TrafficProtection, Option<Duration>),
     epoch: Timestamp,
 ) -> Smf {
-    // A session cannot end at a UPF that reaches no server itself.
-    let anchors: Vec<_> = (upfs.iter().filter(|upf| !upf.servers.is_empty())).collect();
-    let of_slice = |slice: &Snssai| -> Vec<&UpfPlace> {
-        let anchors = anchors.iter().copied();
-        let serves = |upf: &UpfPlace| upf.slices.as_ref().is_none_or(|all| all.contains(slice));
-        anchors.filter(|upf| serves(upf)).collect()
-    };
-    let ranges = slices.iter().map(|slice| of_slice(slice).len()).sum();
-    let mut addresses = (0..).map(|number| phone_addresses(number, ranges));
-    let networks = slices.iter().map(|slice| {
-        let anchors = of_slice(slice).into_iter().zip(&mut addresses);
-        let anchors = anchors.map(|(upf, addresses)| Anchor {
+    let networks = anchors(slices, upfs).into_iter().map(|(slice, anchors)| {
+        let anchors = anchors.into_iter().map(|(upf, addresses)| Anchor {
             upf: upf.node,
             gnbs: upf.gnb_ids.clone(),
             weight: upf.weight,
@@ -276,31 +280,57 @@ pub(crate) fn smf(
             default_qos: DefaultQos {
                 // For traffic without special needs (TS 23.501 §5.7.4).
                 five_qi: FiveQi::new(9).expect("a valid number"),
-                arp: Arp {
-                    priority: ArpPriority::new(8).expect("a valid priority"),
-                    may_preempt: false,
-                    preemptable: true,
-                },
+                arp: USUAL_ARP,
             },
-            ambr: Ambr {
-                downlink: BitRate::new(100_000_000).expect("a valid rate"),
-                uplink: BitRate::new(50_000_000).expect("a valid rate"),
-            },
+            ambr: SESSION_LIMIT,
             protection,
         };
-        (*slice, BTreeMap::from([(internet(), network)]))
+        (slice, [(internet(), network)].into_iter().gather())
     });
     Smf::new(smf::Config {
         name: pfcp::NodeId::Ipv4(address),
         address,
-        upfs: upfs.iter().map(|upf| upf.node).collect(),
+        upfs: upfs.iter().map(|upf| upf.node).gather(),
         udm: UDM,
         pcf,
-        networks: networks.collect(),
+        networks: networks.gather(),
         inactivity_timer,
         epoch,
     })
     .expect("each slice and UPF has addresses of its own")
+}
+
+/// For each slice, the UPFs where its data sessions can end, with the addresses that phones get there.
+fn anchors<'a>(
+    slices: &[Snssai],
+    upfs: &'a [UpfPlace],
+) -> Vec<(Snssai, Vec<(&'a UpfPlace, AddressRange)>)> {
+    // A session cannot end at a UPF that reaches no server itself.
+    let anchors: Vec<_> = (upfs.iter().filter(|upf| !upf.servers.is_empty())).collect();
+    let of_slice = |slice: &Snssai| -> Vec<&UpfPlace> {
+        let anchors = anchors.iter().copied();
+        let serves = |upf: &UpfPlace| upf.slices.as_ref().is_none_or(|all| all.contains(slice));
+        anchors.filter(|upf| serves(upf)).collect()
+    };
+    let ranges = slices.iter().map(|slice| of_slice(slice).len()).sum();
+    let mut addresses = (0..).map(|number| phone_addresses(number, ranges));
+    let with_addresses = slices.iter().map(|slice| {
+        let anchors = of_slice(slice).into_iter().zip(&mut addresses);
+        (*slice, anchors.collect())
+    });
+    with_addresses.collect()
+}
+
+/// The slice of a data session follows from the address of the phone.
+pub(crate) fn slices_by_address(network: &scenario::Network) -> Vec<(AddressRange, Snssai)> {
+    // Which gNBs a UPF reaches does not matter here.
+    let upfs = upfs(network, &servers(network), &BTreeMap::new());
+    let of_slices = anchors(&network.slices, &upfs).into_iter();
+    let ranges = of_slices.flat_map(|(slice, anchors)| {
+        let ranges = anchors.into_iter().map(|(_, addresses)| addresses);
+        ranges.map(move |addresses| (addresses, slice))
+    });
+    ranges.collect()
 }
 
 /// One of so many ranges of addresses for phones, all different. They are in 10.0.0.0/9, without
@@ -320,7 +350,7 @@ fn phone_addresses(number: u32, ranges: usize) -> AddressRange {
 pub(crate) fn upf(
     place: UpfPlace,
     servers: &[Server],
-    checks_senders: bool,
+    (checks_senders, enforces_rates): (bool, bool),
     smf: NodeId,
     epoch: Timestamp,
 ) -> upf::Config {
@@ -339,10 +369,10 @@ pub(crate) fn upf(
         n4_address: place.address,
         n3_address: place.address,
         smfs: [smf].into(),
-        data_networks: parts.collect(),
+        data_networks: parts.gather(),
         gnbs: place.gnbs,
         checks_senders,
-        enforces_rates: ENFORCES_RATES,
+        enforces_rates,
         // Neither restarts during a run.
         silence_after_start: Duration::ZERO,
         epoch,

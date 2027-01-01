@@ -160,8 +160,8 @@ impl<T: Clone> Link<T> {
     }
 
     /// Puts something behind all that waits. Only its first octets come in, as many as [`Link::room`] and the
-    /// size of its packets allow.
-    pub fn push(&mut self, now: Time, arrival: Arrival, octets: u64, item: T) {
+    /// size of its packets allow. The answer is for how long it was busy with them before now, in moments that were free.
+    pub fn push(&mut self, now: Time, arrival: Arrival, octets: u64, item: T) -> Duration {
         self.count(now);
         let size = Size::burst(octets, arrival.size.each);
         let all = work(size, octets, self.each_needs);
@@ -182,6 +182,7 @@ impl<T: Clone> Link<T> {
             // Its first packets go after those that wait already.
             begin = None;
         }
+        let before = Duration::from_nanos(self.nanos_for(from_free));
         let mut item = Item {
             size,
             before: 0,
@@ -206,7 +207,7 @@ impl<T: Clone> Link<T> {
             let is_last = sent.after == 0;
             self.done.push_back(sent);
             if is_last {
-                return;
+                return before;
             }
             item.begin = self.waiting.is_empty().then_some(now);
         }
@@ -215,6 +216,7 @@ impl<T: Clone> Link<T> {
         }
         self.backlog += item.waits(self.each_needs);
         self.waiting.push_back(item);
+        before
     }
 
     /// When the next item or part is through, or `None` if nothing is in it.

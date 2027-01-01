@@ -3,9 +3,10 @@
 use std::{fmt, net::Ipv4Addr};
 
 use rusty_core_codec::{nas::sm::PduAddress, traffic::Amount};
+use rusty_core_gnb::Gnb;
 use rusty_core_node::NodeId;
 use rusty_core_types::{
-    PduSessionId,
+    Gather as _, PduSessionId,
     collections::{BTreeMap, BTreeSet},
 };
 use rusty_core_ue::{Phone, TrafficCounts};
@@ -36,7 +37,7 @@ impl Simulation {
             let name = name(&self.names, id);
             let missed = match explained.missed(id, phone) {
                 0 => String::new(),
-                missed => format!(", and missed {missed} packets of its traffic there"),
+                missed => format!(", and missed {missed} packets of its traffic because of that"),
             };
             Some(format!(
                 "{name} was at a gNB that its UPF does not reach{missed}"
@@ -62,7 +63,7 @@ impl Simulation {
             .iter()
             .zip(0..)
             .filter(|(_, step)| over.contains(step));
-        let over: BTreeSet<_> = over.map(|(step, _)| step.name.as_str()).collect();
+        let over: BTreeSet<_> = over.map(|(step, _)| step.name.as_str()).gather();
         // Those that only wait for one of the others come last, because some places show just the first.
         let missed = expected.missed.iter();
         let mut missed: Vec<_> = missed
@@ -103,10 +104,21 @@ impl fmt::Display for Missing {
     }
 }
 
+/// The names of the gNBs that are on, as this one is, and to which it should have a connection over Xn.
+fn missing_neighbors(simulation: &Simulation, id: NodeId, gnb: &Gnb) -> Option<String> {
+    let Simulation { sim, names, .. } = simulation;
+    let missing = gnb.missing_xn();
+    let missing = missing.filter(|&other| !sim.is_off(id) && !sim.is_off(other));
+    let missing: Vec<_> = missing.map(|other| name(names, other)).collect();
+    (!missing.is_empty()).then(|| missing.join(", "))
+}
+
 fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
     let Simulation { sim, names, .. } = simulation;
     let expected = simulation.expected();
+    let timeline = &sim.hook().timeline;
     let mut totals = Totals::default();
+    let in_core = simulation.sessions_in_core();
     let mut sessions = BTreeSet::new();
     let mut failed = Vec::new();
     let explained = Explained::new(simulation, &mut totals);
@@ -115,14 +127,12 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
         match node {
             AnyNode::Gnb(gnb) => {
                 totals.gnbs += 1;
-                totals.connected += u32::from(gnb.is_ready());
-                if !gnb.is_ready() {
+                totals.connected += u32::from(gnb.is_ready() && !sim.is_off(id));
+                // A scenario that ends before the gNB is back wants it so.
+                if !gnb.is_ready() && !timeline.is_cut_off(id) {
                     failed.push(format!("{} is not connected to the core", name()));
                 }
-                let missing = gnb.missing_xn().map(|other| self::name(names, other));
-                let missing: Vec<_> = missing.collect();
-                if !missing.is_empty() {
-                    let others = missing.join(", ");
+                if let Some(others) = missing_neighbors(simulation, id, gnb) {
                     failed.push(format!("{} is not connected over Xn to {others}", name()));
                 }
             }
@@ -130,7 +140,10 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                 totals.phones += 1;
                 let is_registered = simulation.is_registered(phone);
                 totals.registered += u32::from(is_registered);
-                let is_predictable = !expected.unpredictable.contains(&id);
+                // Nobody can say when the core gives up a phone that hears no gNB.
+                let own_gnb = phone.noticed_gnbs().next();
+                let has_cell = !own_gnb.is_some_and(|gnb| sim.is_off(gnb));
+                let is_predictable = has_cell && !expected.unpredictable.contains(&id);
                 match (is_registered, expected.registered.contains(&id)) {
                     _ if !is_predictable => {}
                     (false, true) if phone.is_registered() => {
@@ -141,16 +154,32 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                     (true, true) | (false, false) => {}
                 }
                 let open = phone.data_sessions().filter(|_| is_registered);
-                let open = open.map(|(session, _)| (id, session));
-                let open: Vec<_> = open.collect();
-                totals.sessions += open.len();
-                if is_predictable {
-                    sessions.extend(open);
+                if !is_predictable {
+                    sessions.extend(expected.sessions_of(id));
+                }
+                for (session, _) in open {
+                    let is_known = in_core.contains(&(phone.supi(), session));
+                    totals.sessions += usize::from(is_known);
+                    if !is_predictable {
+                        continue;
+                    }
+                    let is_expected = expected.sessions.contains(&(id, session));
+                    // Without a connection, a phone cannot hear that the network ended a session.
+                    if is_known || is_expected || phone.asks_at_once() {
+                        sessions.insert((id, session));
+                    }
+                    if !is_known && is_expected {
+                        failed.push(format!(
+                            "the core does not have data session {session} of {} any more",
+                            name()
+                        ));
+                    }
                 }
                 let answers = phone.answered_pings();
                 totals.answers += answers;
                 let wanted = expected.answered_pings.get(&id).copied().unwrap_or(0);
-                if answers != wanted && !expected.uncounted_pings.contains(&id) {
+                let is_counted = !expected.has_dropped;
+                if is_counted && answers != wanted && !expected.uncounted_pings.contains(&id) {
                     let name = name();
                     failed.push(format!(
                         "{name} has {answers} of {wanted} answers to its pings"
@@ -162,7 +191,10 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                     totals.out_of_reach += 1;
                     totals.missed += explained.missed(id, phone);
                 }
-                if !explained.arrived(id, phone) && !expected.uncounted_traffic.contains(&id) {
+                if is_counted
+                    && !explained.arrived(id, phone)
+                    && !expected.uncounted_traffic.contains(&id)
+                {
                     let name = name();
                     failed.push(format!(
                         "{name} got {} of {} packets of the traffic that it asked for",
@@ -207,7 +239,7 @@ impl Explained {
             _ => None,
         });
         let mut found = Self {
-            out_of_reach: gnbs.flat_map(|gnb| gnb.out_of_reach()).collect(),
+            out_of_reach: gnbs.flat_map(|gnb| gnb.out_of_reach()).gather(),
             ..Self::default()
         };
         for node in nodes() {
@@ -322,7 +354,7 @@ pub struct Totals {
     /// Packets for phones that slept, when too many waited already.
     no_room: u64,
     /// Phones that were at a gNB that the UPF of their session does not reach, and packets that they
-    /// missed there.
+    /// missed because of that.
     out_of_reach: u32,
     missed: u64,
     bursts_not_sent: u64,
@@ -402,7 +434,7 @@ impl fmt::Display for Totals {
             )?;
         }
         if *missed > 0 {
-            write!(f, " and missed {missed} packets there")?;
+            write!(f, " and missed {missed} packets because of that")?;
         }
         if *bursts_not_sent > 0 {
             write!(f, ", {bursts_not_sent} bursts not sent")?;

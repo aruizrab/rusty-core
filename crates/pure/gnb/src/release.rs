@@ -47,8 +47,10 @@ impl Gnb {
             on_xn.cancel(cause, ctx);
         }
         self.tell_old_gnb(ran_ue_id, reason, ctx);
+        self.forget_paths(ran_ue_id, false, ctx);
         self.end_second(ran_ue_id, OnXnCause::RadioConnectionWithUeLost, ctx);
         self.handovers.forget(ran_ue_id, ctx);
+        self.seconds.refusals.forget(ran_ue_id);
         let sessions = self.remove_sessions(ran_ue_id, false, ctx);
         if let Some(amf_ue_id) = connection.amf_id {
             // The numbers stay in use until the AMF answers (§10.6).
@@ -128,6 +130,7 @@ impl Gnb {
             }
             // From now on, it is like a phone that is gone.
             self.handovers.forget(id, ctx);
+            self.seconds.refusals.forget(id);
             let sessions = self.remove_sessions(id, false, ctx);
             if let Some((_, lost)) = self.connections.lost(id) {
                 lost.sessions = sessions;
@@ -153,6 +156,9 @@ impl Gnb {
     /// Notes that a phone sends or gets something, if the gNB lets quiet phones go.
     pub(crate) fn use_connection(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
         if self.config.inactivity_timer.is_none() && self.config.rest_after.is_none() {
+            return;
+        }
+        if self.guests.is_over(id) {
             return;
         }
         if self.connections.last_used(id).is_none() {
@@ -277,10 +283,12 @@ impl Gnb {
         let commands = connection.map(|connection| self.end_rest(connection, false, ctx));
         let has_moved = reason == ReleaseReason::HandedOver
             || (self.handovers.has_left(id) && reason == ReleaseReason::Command(Some(success)));
+        self.forget_paths(id, has_moved, ctx);
         self.end_second(id, OnXnCause::NormalRelease, ctx);
         let is_expected = self.handovers.stop_expecting(id);
         self.tell_old_gnb(id, reason, ctx);
         self.handovers.forget(id, ctx);
+        self.seconds.refusals.forget(id);
         let mut sessions = self.remove_sessions(id, has_moved, ctx);
         let Some((Connection { phone, .. }, lost)) = self.connections.remove(id) else {
             return sessions;

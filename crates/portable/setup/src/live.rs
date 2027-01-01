@@ -6,11 +6,13 @@ use rusty_core_node::{NodeId, Time};
 use rusty_core_scenario::{Access, Configuration, KeyFile};
 use rusty_core_sim::{Randomness, Sim};
 use rusty_core_smf::UpfChoice;
-use rusty_core_types::{Supi, collections::BTreeMap};
+use rusty_core_types::{Gather as _, Supi, collections::BTreeMap};
 use rusty_core_udm::{
     Authentication, HomeNetworkKey, InvalidSlices, SequenceNumber, SubscribedSlices, Subscriber,
 };
 use rusty_core_upf::Gnbs;
+
+use rusty_core_pcf::FlowsOfPhones;
 
 use crate::{
     AnyNode, Between, SetupError, UPF,
@@ -73,27 +75,30 @@ impl<R: Randomness> LiveCore<R> {
                 IpAddr::V4(address) => Some((*address, Self::n3_peer(*address))),
                 IpAddr::V6(_) => None,
             });
-            Gnbs::Listed(addresses.collect())
+            Gnbs::Listed(addresses.gather())
         });
         let core = Core {
             plmn: configuration.plmn,
             slices: &configuration.slices,
             has_nssf: false,
             has_pcf: false,
+            flows: FlowsOfPhones::default(),
             prohibited_devices: None,
             ciphering: nas_algorithm(configuration.ciphering),
             periodic_update: configuration.periodic_update,
             session_inactivity_timer: None,
             rest: amf::Rest::No,
             subscribers: subscribers(keys)?,
-            home_network_keys: home_network_keys.collect(),
-            allowed_gnbs: allowed.map(|gnbs| gnbs.keys().copied().collect()),
+            allowances: Vec::new(),
+            home_network_keys: home_network_keys.gather(),
+            allowed_gnbs: allowed.map(|gnbs| gnbs.keys().copied().gather()),
             limits: Some(amf::Limits {
                 gnbs: limits.gnbs,
                 new_phones: limits.new_phones,
                 new_phones_at_gnb: limits.new_phones_at_gnb,
             }),
             checks_senders: true,
+            enforces_rates: false,
             upfs: vec![UpfPlace::only(gnbs, configuration.n3_address)],
             upf_choice: UpfChoice::default(),
             user_traffic: configuration.user_traffic,
@@ -104,7 +109,7 @@ impl<R: Randomness> LiveCore<R> {
         let between = Between {
             measurements: Measurements::new(
                 &configuration.slices,
-                [UPF].into_iter(),
+                ([UPF].into_iter(), [].into_iter()),
                 configuration.capture.measure_every,
                 None,
             ),
@@ -187,7 +192,7 @@ fn subscribers(keys: &KeyFile) -> Result<BTreeMap<Supi, Subscriber>, InvalidSlic
             slices: SubscribedSlices::new(default, other)?,
             // An outside gNB should get one (TS 38.413 §8.2.1.2).
             ue_ambr: Some(PHONE_LIMIT),
-            data_networks: data_networks(slices),
+            data_networks: data_networks(slices, None),
         };
         Ok((supi, subscriber))
     });

@@ -206,6 +206,10 @@ pub(crate) fn modify_request_transfer() -> ngap::ModifyRequestTransfer {
     ngap::ModifyRequestTransfer {
         ambr: Some(ambr()),
         flows: setup_request_transfer().flows,
+        released: vec![(
+            flow(3),
+            ngap::Cause::RadioNetwork(ngap::CauseRadioNetwork::Unspecified),
+        )],
     }
 }
 
@@ -293,6 +297,21 @@ pub(crate) fn path_switched_transfer() -> ngap::PathSwitchedTransfer {
             rates: Some(CheckedRates::default()),
         }),
         uplink: Some(setup_request_transfer().uplink),
+    }
+}
+
+pub(crate) fn modify_indication_transfer() -> ngap::ModifyIndicationTransfer {
+    ngap::ModifyIndicationTransfer {
+        downlink: setup_response_transfer().downlink,
+        flows: vec![flow(1), flow(63)],
+    }
+}
+
+pub(crate) fn modify_confirm_transfer() -> ngap::ModifyConfirmTransfer {
+    ngap::ModifyConfirmTransfer {
+        flows: vec![flow(1), flow(63)],
+        uplink: setup_request_transfer().uplink,
+        failed_flows: setup_response_transfer().failed_flows,
     }
 }
 
@@ -506,6 +525,21 @@ fn handover(amf_ue_id: ngap::AmfUeNgapId, ran_ue_id: ngap::RanUeNgapId) -> Vec<n
         ngap::HandoverCancelAcknowledge {
             amf_ue_id,
             ran_ue_id,
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        ngap::PduSessionResourceModifyIndication {
+            amf_ue_id,
+            ran_ue_id,
+            sessions: vec![item(5, modify_indication_transfer().encode().unwrap())],
+            location: Some(location()),
+        }
+        .into(),
+        ngap::PduSessionResourceModifyConfirm {
+            amf_ue_id,
+            ran_ue_id,
+            modified: Some(vec![item(5, modify_confirm_transfer().encode().unwrap())]),
+            failed: Some(vec![item(15, not_switched())]),
             diagnostics: Some(diagnostics()),
         }
         .into(),
@@ -853,6 +887,13 @@ pub(crate) fn sm() -> Vec<sm::Message> {
     };
     // UDP to port 53 (TS 24.501 table 9.11.4.13.1).
     let dns = sm::Matches::Components(vec![0x30, 17, 0x50, 0, 53]);
+    let new_rule = sm::QosRule {
+        id: 4,
+        default: false,
+        filters: vec![filter(0, sm::Direction::Both, dns.clone())],
+        precedence: 9,
+        flow: flow(2),
+    };
     let rules = vec![
         sm::QosRule {
             id: 1,
@@ -938,6 +979,7 @@ pub(crate) fn sm() -> Vec<sm::Message> {
         sm::ModificationCommand {
             cause: Some(sm::SmCause::RegularDeactivation),
             ambr: Some(ambr()),
+            rules: vec![sm::RuleChange::Create(new_rule), sm::RuleChange::Delete(3)],
             flows: vec![
                 sm::FlowChange::Create(described(2, 7)),
                 sm::FlowChange::Modify(described(1, 8)),
@@ -1356,6 +1398,69 @@ fn xnap_about_a_phone() -> Vec<xnap::Message> {
     ]
 }
 
+/// The messages about a phone that rested.
+fn xnap_about_a_rested_phone() -> Vec<xnap::Message> {
+    use xnap::{Cause, CauseRadioNetwork, UeXnapId};
+    let (source_id, target_id) = (UeXnapId(u32::MAX), UeXnapId(1));
+    let identity = rrc::InactiveRnti::new(0xABCDE, 0x12345);
+    let cell = |number| ngap::CellIdentity::new(GnbId::new(7, 24).unwrap(), number).unwrap();
+    vec![
+        xnap::RetrieveUeContextRequest {
+            target_id,
+            phone: xnap::RestedPhone {
+                identity,
+                c_rnti: rrc::c_rnti(1),
+                pci: 1007,
+            },
+            code: xnap::ResumeCode([0x12, 0x34]),
+            cell: xnap::AnyCell(cell(1)),
+        }
+        .into(),
+        xnap::RetrieveUeContextResponse {
+            target_id,
+            source_id,
+            guami: guami(),
+            context: xnap::RestedContext(xnap_handover_request().context),
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        xnap::RetrieveUeContextFailure {
+            target_id,
+            cause: Some(Cause::RadioNetwork(CauseRadioNetwork::UeContextIdNotKnown)),
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        xnap::XnUAddressIndication {
+            target_id,
+            source_id,
+            sessions: vec![
+                xnap::AddressForSession {
+                    session: session(5),
+                    forwarding: Some(xnap::Forwarding {
+                        flows: vec![flow(1), flow(2)],
+                        downlink: Some(setup_request_transfer().uplink),
+                    }),
+                },
+                xnap::AddressForSession {
+                    session: session(15),
+                    forwarding: None,
+                },
+            ],
+        }
+        .into(),
+        xnap::RanPaging {
+            index: assistance().index,
+            phone: Some(xnap::CalledPhone(identity)),
+            drx: Some(ngap::PagingDrx::V128),
+            area: xnap::CalledArea {
+                plmn: "999-70".parse().unwrap(),
+                cells: vec![cell(1), cell(0xFFF)],
+            },
+        }
+        .into(),
+    ]
+}
+
 /// The numbers that the first and the second gNB of a phone give it.
 const SECOND_IDS: (xnap::UeXnapId, xnap::UeXnapId) = (xnap::UeXnapId(1), xnap::UeXnapId(u32::MAX));
 
@@ -1380,6 +1485,15 @@ fn added_session() -> xnap::AddedSession {
         }),
         failed_flows: vec![(flow(63), None)],
     }
+}
+
+/// Where the packets of a session go that the second gNB gives back.
+fn forwarded() -> Vec<xnap::SessionForwarding> {
+    let forwarding = added_session().forwarding.unwrap();
+    vec![xnap::SessionForwarding {
+        session: session(5),
+        forwarding,
+    }]
 }
 
 fn refused(number: u8, cause: Option<xnap::Cause>) -> xnap::RefusedSession {
@@ -1500,6 +1614,7 @@ fn xnap_modification() -> Vec<xnap::Message> {
         xnap::SNodeModificationConfirm {
             first_id,
             second_id,
+            released: Some(xnap::AfterModification(forwarded())),
             diagnostics: Some(diagnostics()),
         }
         .into(),
@@ -1538,6 +1653,7 @@ fn xnap_end_of_second() -> Vec<xnap::Message> {
         xnap::SNodeReleaseConfirm {
             first_id,
             second_id,
+            released: Some(xnap::AfterRelease(forwarded())),
             diagnostics: Some(diagnostics()),
         }
         .into(),
@@ -1555,6 +1671,16 @@ fn xnap_end_of_second() -> Vec<xnap::Message> {
         xnap::SNodeChangeConfirm {
             first_id,
             second_id,
+            moved: Some(xnap::AfterChange(vec![
+                xnap::ChangedSession {
+                    session: session(5),
+                    forwarding: added_session().forwarding,
+                },
+                xnap::ChangedSession {
+                    session: session(6),
+                    forwarding: None,
+                },
+            ])),
             diagnostics: Some(diagnostics()),
         }
         .into(),
@@ -1616,6 +1742,7 @@ pub(crate) fn xnap() -> Vec<xnap::Message> {
         .into(),
     ];
     messages.extend(xnap_about_a_phone());
+    messages.extend(xnap_about_a_rested_phone());
     messages.extend(xnap_addition());
     messages.extend(xnap_modification());
     messages.extend(xnap_end_of_second());

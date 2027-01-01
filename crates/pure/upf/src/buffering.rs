@@ -211,6 +211,9 @@ impl Upf {
             self.waiting -= waiting.memory();
             match sent {
                 Ok(sent) => self.sent((id, waiting.pdr, Way::Downlink), &packet, sent, ctx),
+                Err(DropReason::GateClosed) => {
+                    self.stop((id, Way::Downlink), packet.amount(), ctx);
+                }
                 Err(reason) => self.drop(Some(id), reason, packet.amount(), ctx),
             }
         }

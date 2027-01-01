@@ -13,6 +13,7 @@ use rusty_core_types::{
 use rusty_core_ue as ue;
 use serde::Serialize;
 
+use crate::VALIDATION;
 use crate::manifest::{Moment, ReachedLimit};
 use crate::node_name;
 
@@ -481,6 +482,24 @@ pub(crate) struct Report {
 }
 
 impl Report {
+    /// The same for somebody who may not know what the scenario does. What went wrong with its steps
+    /// and faults would name them, so it is one line that does not even say which of the two it was.
+    pub(crate) fn apparent_problems(&self) -> Vec<String> {
+        let mut problems = self.problems();
+        let before = problems.len();
+        problems.retain(|problem| {
+            !["steps: ", "faults: "]
+                .iter()
+                .any(|it| problem.starts_with(it))
+        });
+        if problems.len() < before {
+            problems.push(format!(
+                "scenario: {VALIDATION} says what did not go as it should"
+            ));
+        }
+        problems
+    }
+
     /// A line for each check that failed, with its first problem.
     pub(crate) fn problems(&self) -> Vec<String> {
         let checks = self.checks.all().into_iter();
@@ -514,6 +533,8 @@ mod tests {
             report.problems(),
             ["recording: 3 events are missing, because they came faster than they were recorded"]
         );
+        // Nothing in it is about the scenario.
+        assert_eq!(report.apparent_problems(), report.problems());
     }
 
     /// No scenario leads to this, because the same code writes both.

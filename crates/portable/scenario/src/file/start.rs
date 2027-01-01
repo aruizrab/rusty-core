@@ -3,7 +3,7 @@
 use std::fmt;
 use std::time::Duration;
 
-use rusty_core_types::collections::BTreeMap;
+use rusty_core_types::{Gather as _, collections::BTreeMap};
 use schemars::JsonSchema;
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{MapAccess, Visitor};
@@ -91,7 +91,7 @@ pub(super) struct WhenFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "String", transform = without_default)]
     name: Option<Spanned<String>>,
-    /// The node that it happens to, or a group of phones for any of them.
+    /// The node that it happens to, or a group of phones or gNBs for any of them.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Name", transform = without_default)]
     node: Option<Spanned<Name>>,
@@ -389,7 +389,7 @@ impl File {
 
     /// The number of the step that each step names.
     fn named_steps(&self) -> Vec<Option<usize>> {
-        let numbers: BTreeMap<_, _> = self.timeline.keys().zip(0..).collect();
+        let numbers: BTreeMap<_, _> = self.timeline.keys().zip(0..).gather();
         let named = self.timeline.values().map(|step| {
             let named = step.named()?;
             numbers.get(&named.value).copied()
@@ -527,6 +527,9 @@ impl File {
         if self.groups.contains_key(name) {
             return Some(Kind::Phone);
         }
+        if self.gnb_groups.contains_key(name) {
+            return Some(Kind::Gnb);
+        }
         if name.as_str() == TIMELINE {
             return Some(Kind::Other(TIMELINE));
         }
@@ -599,7 +602,11 @@ impl File {
                 .collect()
         };
         let is_alone = match (&when.node, &when.peer) {
-            (Some(node), Some(peer)) => node.value == peer.value && !self.is_group(&node.value),
+            (Some(node), Some(peer)) => {
+                node.value == peer.value
+                    && !self.is_group(&node.value)
+                    && !self.gnb_groups.contains_key(&node.value)
+            }
             _ => false,
         };
         if known.is_empty() || is_alone {

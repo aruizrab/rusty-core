@@ -59,7 +59,12 @@
 //!
 //! Its gNB can let it [rest](Event::Rests) (`RRC_INACTIVE`, TS 38.331 §5.3.8). It keeps its keys and
 //! sessions, and for the core it is connected. When it has something to send, or its gNB calls it, it asks
-//! that gNB to go on. It also says now and then that it is there. At any other gNB, it connects anew.
+//! that gNB to go on. It also says now and then that it is there.
+//!
+//! Its gNB names others where it can rest too, and it goes there without a word. If it leaves them, it says
+//! that it is somewhere else. Wherever it comes back, it shows with its key that it is the one that rested, and
+//! has a new key if that is another gNB (TS 33.501 §6.8.2.1.3). If the gNB there cannot find out about it, it
+//! connects anew.
 //!
 //! # When it misbehaves
 //!
@@ -88,8 +93,8 @@
 //! - It believes a Registration Reject without protection that has cause 81 or 82,
 //!   against TS 24.501 §4.4.4.2, because the codec reads both as an unspecified
 //!   error.
-//! - It does not prove who it is when it stops resting, because the simulated radio does not let anyone
-//!   send in the name of another phone (`resumeMAC-I`, TS 38.331 §5.3.13.3).
+//! - If it stops resting at the gNB that let it rest, it does not prove who it is, because the simulated radio
+//!   does not let anyone send in the name of another phone (`resumeMAC-I`, TS 38.331 §5.3.13.3).
 //! - It does not send its 5GMM capability. So the network does not know which features it has.
 //! - It never names a slice for a data session, and the network chooses one of those that the
 //!   phone may use. After a refusal it does not ask for other slices by itself (TS 24.501
@@ -141,6 +146,7 @@ mod retries;
 mod second_gnb;
 mod service;
 mod session;
+mod silence;
 mod sim_card;
 mod slices;
 mod traffic;
@@ -153,8 +159,9 @@ pub use data_session::DataSession;
 pub use habits::{Behavior, DAY, Habits, Part, Plan};
 pub use identity::{ConcealmentKey, ReservedKeyId};
 pub use interface::{
-    App, Command, Departure, Downlink, EapRefusal, Event, Failure, Message, Misbehavior,
-    NewTraffic, ResumeCause, SendFailure, SessionEnd, SessionFailure, Timer, Traffic, Uplink,
+    App, Command, Departure, Downlink, EapRefusal, Event, Failure, MeasuredSecond, Message,
+    Misbehavior, NewTraffic, ResumeCause, SendFailure, SessionEnd, SessionFailure, Timer, Traffic,
+    Uplink,
 };
 pub use movement::{Cells, Movement};
 pub use traffic::TrafficCounts;
@@ -277,8 +284,7 @@ pub struct Phone {
     moving: Option<Box<Moving>>,
     /// Where and with which identity it waits for the network to call.
     listening: Option<(NodeId, STmsi)>,
-    /// T302. While it runs, the gNB has no room for the phone.
-    no_room: Option<TimerId>,
+    reach: Reach,
     attempt: Attempt,
     /// A connection that it does not use any more.
     remainder: Option<Remainder>,
@@ -378,8 +384,22 @@ struct Deregistered {
 enum Occasion {
     /// The network has ended the connection.
     Release,
-    /// Its gNB may have room for it, and the core time.
+    /// Its gNB may have room for it, or there is a gNB again, and the core may have time.
     MayConnect,
+}
+
+/// Whether the phone can ask its gNB for a connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum Reach {
+    /// As far as it knows.
+    Open,
+    /// The gNB has no room for it until this timer, T302, expires.
+    Full(TimerId),
+    /// It hears nothing from the gNB to which it is connected. The connection has failed when this
+    /// timer, T310, expires.
+    Silent(TimerId),
+    /// It hears no gNB that it may use.
+    None,
 }
 
 impl Deregistered {
@@ -482,7 +502,7 @@ impl Phone {
             misbehaving: replays.then(Default::default),
             moving: movement.map(|movement| Box::new(Moving::new(movement))),
             listening: None,
-            no_room: None,
+            reach: Reach::Open,
             attempt: Attempt::default(),
             remainder: None,
             resting: None,
@@ -501,6 +521,12 @@ impl Phone {
     #[must_use]
     pub const fn is_registered(&self) -> bool {
         matches!(self.state, State::Registered(_))
+    }
+
+    /// Whether the phone can ask for data sessions right now, without a new connection or registration.
+    #[must_use]
+    pub fn asks_at_once(&self) -> bool {
+        matches!(&self.state, State::Registered(registered) if registered.may_use_connection())
     }
 
     /// The gNB that it is connected to, or that it used last.
@@ -784,6 +810,8 @@ impl Phone {
                 | Downlink::UseSecond { .. }
                 | Downlink::SecondServes(_)
                 | Downlink::LeaveSecond
+                | Downlink::Silence
+                | Downlink::Signal
                 | Downlink::Rest { .. }
                 | Downlink::CallResting(_)
                 | Downlink::Resumed
@@ -841,11 +869,13 @@ impl Phone {
             Timer::Arrival => return self.not_arrived(ctx),
             Timer::SecondArrival => return self.lose_second(ctx),
             Timer::Misbehave => return self.misbehave(ctx),
-            Timer::NoRoom => return self.try_again_for_room(ctx),
+            Timer::NoRoom => return self.try_again(ctx),
+            Timer::Silence => return self.link_failed(ctx),
             Timer::Burst(stream) => return self.burst_is_due(stream, ctx),
             Timer::Count(stream) => return self.count_on(stream, ctx),
             Timer::Turn => return self.turn_is_over(ctx),
             Timer::GoOn(stream) => return self.go_on(stream, ctx),
+            Timer::OrderAgain(stream) => return self.order_again(stream, ctx),
             Timer::Release => return self.not_released(ctx),
             Timer::OpenAgain(session) => return self.open_again(session, ctx),
             Timer::CoreIsBusy => return self.try_core_again(ctx),
@@ -1030,6 +1060,11 @@ impl Phone {
     /// Ends all that belongs to the connection. The keys stay.
     fn disconnected(&mut self, mut registered: Registered, ctx: &mut Ctx<'_>) -> Registered {
         let was_connected = core::mem::take(&mut registered.connected);
+        if was_connected {
+            // That aborts the service request (§5.6.1.7 l), but the phone still has something to send, which is
+            // a reason for a new one (§5.6.1.1 d). Giving up if that connection ends too is our choice.
+            registered.postpone_service(ctx);
+        }
         registered.stop_asking(SessionFailure::ConnectionLost, &mut self.retries, ctx);
         self.update_failed(&mut registered, Failure::ConnectionLost, ctx);
         registered.sessions.disconnect();
@@ -1064,21 +1099,25 @@ impl Phone {
             return;
         }
         let wanted = match &self.state {
-            State::Registered(registered) if !registered.has_radio() || self.rests_quietly() => {
+            State::Registered(registered)
+                if (!registered.has_radio() || self.rests_quietly()) && !ctx.is_off(self.gnb) =>
+            {
                 registered.guti.map(|guti| (self.gnb, guti.s_tmsi()))
             }
             _ => None,
         };
-        if wanted == self.listening {
-            return;
+        if wanted != self.listening {
+            if let Some((gnb, identity)) = self.listening
+                && !ctx.is_off(gnb)
+            {
+                ctx.send(gnb, Message::Uplink(Uplink::StopListening(identity)));
+            }
+            if let Some((gnb, identity)) = wanted {
+                ctx.send(gnb, Message::Uplink(Uplink::Listen(identity)));
+            }
+            self.listening = wanted;
         }
-        if let Some((gnb, identity)) = self.listening {
-            ctx.send(gnb, Message::Uplink(Uplink::StopListening(identity)));
-        }
-        if let Some((gnb, identity)) = wanted {
-            ctx.send(gnb, Message::Uplink(Uplink::Listen(identity)));
-        }
-        self.listening = wanted;
+        self.listen_for_call(ctx);
     }
 
     fn drop_connection(&mut self, ctx: &mut Ctx<'_>) {
@@ -1130,7 +1169,7 @@ impl Phone {
         if let Uplink::Connect { attempt, .. } = &mut uplink {
             self.stop_arriving(ctx);
             self.forget_second(ctx);
-            self.choose_gnb(ctx.now());
+            self.choose_gnb(ctx);
             self.replace_remainder(ctx);
             self.tries_here();
             *attempt = self.attempt.next(self.gnb);
@@ -1156,6 +1195,8 @@ impl Node for Phone {
             Input::Timer(timer) => self.handle_timer(timer, ctx),
             Input::Message { from, message } => match message {
                 Message::Command(command) => self.handle_command(command, ctx),
+                Message::Downlink(Downlink::Silence) => self.hears_nothing_from(from, ctx),
+                Message::Downlink(Downlink::Signal) => self.hears_again(from, ctx),
                 Message::Downlink(downlink) if self.has_vanished() => {
                     Self::miss(from, &downlink, ctx);
                 }
@@ -1167,10 +1208,17 @@ impl Node for Phone {
                 Message::Downlink(downlink) if from == self.gnb => {
                     self.handle_downlink(downlink, ctx);
                 }
+                // The gNB that let it rest calls it in its own cell too, where it is not any more.
+                Message::Downlink(Downlink::CallResting(_)) => {}
                 Message::Downlink(downlink) if self.is_second_gnb(from) => {
                     self.hear_second(downlink, ctx);
                 }
                 Message::NotSent(uplink) => self.send_there(from, uplink, ctx),
+                Message::Downlink(Downlink::Data {
+                    session, packet, ..
+                }) if self.is_late_data(from, ctx.now()) => {
+                    self.receive_packet(session, &packet, ctx);
+                }
                 Message::Downlink(_) | Message::Uplink(_) => {
                     ctx.emit(|| Event::Unexpected { from });
                 }

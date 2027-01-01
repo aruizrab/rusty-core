@@ -291,7 +291,7 @@ impl Reel {
         let completed = completed.map_err(|error| format!("cannot write it: {error}"))?;
         Ok(Recorded {
             sha256: completed.checksum,
-            invalid: completed.problems,
+            invalid: completed.apparent_problems,
             octets: size.octets(),
         })
     }

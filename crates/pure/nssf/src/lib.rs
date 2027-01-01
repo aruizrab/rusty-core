@@ -62,7 +62,7 @@ use rusty_core_codec::sbi::{
 };
 use rusty_core_node::{Ctx, HideKeys, Input, Node, NodeId};
 use rusty_core_types::{
-    AmfSet, Plmn, Snssai, Tac, Tai,
+    AmfSet, Gather as _, Plmn, Snssai, Tac, Tai,
     collections::{BTreeMap, BTreeSet},
 };
 use serde::{Deserialize, Serialize};
@@ -223,7 +223,7 @@ impl Nssf {
         let area = self.area(question.area)?;
         let offered = |slices: &BTreeSet<Snssai>| -> BTreeSet<Snssai> {
             let slices = slices.iter().copied();
-            slices.filter(|slice| self.offers(*slice, area)).collect()
+            slices.filter(|slice| self.offers(*slice, area)).gather()
         };
         let there = |amf: &KnownAmf| amf.supported.get(&area).map_or_default(offered);
         let asking = self.amfs.get(&from).filter(|amf| amf.set.is_some());
@@ -248,8 +248,8 @@ impl Nssf {
         }
         let in_network: BTreeSet<_> = (question.subscribed.iter())
             .filter(|slice| self.config.slices.contains(slice))
-            .collect();
-        let requested: BTreeSet<_> = question.requested.iter().copied().collect();
+            .gather();
+        let requested: BTreeSet<_> = question.requested.iter().copied().gather();
         let not_in_network: Vec<_> = requested.difference(&in_network).copied().collect();
         let not_in_area = requested.intersection(&in_network).copied();
         Ok(SelectedSlices {
@@ -370,7 +370,7 @@ impl Nssf {
     fn known_to_amfs(&self) -> BTreeMap<NodeId, Notify> {
         (self.amfs.iter())
             .filter_map(|(id, amf)| Some((*id, self.known_to(amf)?)))
-            .collect()
+            .gather()
     }
 
     /// Does what the operator says, and tells the AMFs for which that changes something

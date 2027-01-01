@@ -17,8 +17,10 @@ use rusty_core_codec::{
     rate::{Passed, RateLimit, WINDOW},
     session::{Ambr, SessionType, SscMode},
 };
-use rusty_core_node::TimerId;
-use rusty_core_types::{Dnn, PduSessionId, Qfi, SmallMap, Snssai, collections::BTreeSet};
+use rusty_core_node::{NodeId, Time, TimerId};
+use rusty_core_types::{
+    Dnn, Gather as _, PduSessionId, Qfi, SmallMap, Snssai, collections::BTreeSet,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -89,6 +91,9 @@ struct Entry {
     /// Whether an open session can carry packets. It cannot after the connection ended,
     /// until the network brings the user plane back.
     has_user_plane: bool,
+    /// If the network said that it serves the phone, but did not bring the user plane back. Boxed, because
+    /// few phones have it.
+    in_vain: Option<Box<InVain>>,
     /// What it sent so far of what it may send, if the phone keeps to that.
     #[serde(default)]
     sent: Passed,
@@ -129,6 +134,23 @@ enum Procedures {
     /// None that the phone knows.
     Unknown,
 }
+
+/// After requests for a user plane that the network accepted, but that brought none, for example because
+/// the gNB does not reach the UPF. When the phone asks again is up to the phone (TS 24.501 §5.6.1.4.1, NOTE 1).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct InVain {
+    /// Another gNB may have what this one lacks.
+    gnb: NodeId,
+    tries: u8,
+    /// Until then, the phone does not ask again.
+    until: Time,
+}
+
+/// How long the phone waits after the first such request. Each further wait is twice as long. These
+/// times are our choice.
+const FIRST_WAIT: Duration = Duration::from_secs(10);
+/// How long it waits at most.
+const LONGEST_WAIT: Duration = Duration::from_mins(1);
 
 impl Entry {
     /// The session, if the phone asks for it again.
@@ -182,10 +204,14 @@ impl DataSessions {
         self.all.get(&id).is_some_and(|entry| entry.has_user_plane)
     }
 
-    /// What an open session may send in this flow and others without a guaranteed rate, and what it sent so far in
-    /// all of them. `None` if the flow has a guaranteed rate, because this limit is not about it (TS 23.501
-    /// §5.7.2.6).
-    pub(crate) fn rate(&mut self, id: PduSessionId, flow: Qfi) -> Option<(RateLimit, &mut Passed)> {
+    /// What an open session may send in this flow and others without a guaranteed rate, what it sent so far in
+    /// all of them, and its slice. `None` if the flow has a guaranteed rate, because this limit is not about it
+    /// (TS 23.501 §5.7.2.6).
+    pub(crate) fn rate(
+        &mut self,
+        id: PduSessionId,
+        flow: Qfi,
+    ) -> Option<(RateLimit, &mut Passed, Option<Snssai>)> {
         let entry = self.all.get_mut(&id)?;
         let State::Open(session) = &entry.state else {
             return None;
@@ -198,7 +224,7 @@ impl DataSessions {
             rate: session.ambr.uplink.get(),
             window: WINDOW,
         };
-        Some((limit, &mut entry.sent))
+        Some((limit, &mut entry.sent, session.slice))
     }
 
     /// Whether any session can carry packets.
@@ -222,7 +248,41 @@ impl DataSessions {
     pub(crate) fn activate(&mut self, id: PduSessionId) {
         if let Some(entry) = self.all.get_mut(&id) {
             entry.has_user_plane = true;
+            entry.in_vain = None;
         }
+    }
+
+    /// The network accepted a request for the user planes of these sessions, which the phone sent at this
+    /// gNB. A user plane comes before that.
+    pub(crate) fn were_asked(&mut self, ids: &BTreeSet<PduSessionId>, gnb: NodeId, now: Time) {
+        for id in ids {
+            let entry = self.all.get_mut(id).filter(|entry| !entry.has_user_plane);
+            if let Some(entry) = entry {
+                let earlier = entry.in_vain.as_ref().filter(|it| it.gnb == gnb);
+                let tries = earlier.map_or(0, |it| it.tries);
+                let wait = FIRST_WAIT
+                    .saturating_mul(1 << tries.min(3))
+                    .min(LONGEST_WAIT);
+                entry.in_vain = Some(Box::new(InVain {
+                    gnb,
+                    tries: tries.saturating_add(1),
+                    until: now.after(wait),
+                }));
+            }
+        }
+    }
+
+    /// The phone may ask for every user plane at once.
+    pub(crate) fn forget_waits(&mut self) {
+        for entry in self.all.values_mut() {
+            entry.in_vain = None;
+        }
+    }
+
+    /// Whether it is too early to ask this gNB for the user plane of a session again.
+    pub(crate) fn asked_in_vain(&self, id: PduSessionId, gnb: NodeId, now: Time) -> bool {
+        let in_vain = self.all.get(&id).and_then(|entry| entry.in_vain.as_ref());
+        in_vain.is_some_and(|it| it.gnb == gnb && now < it.until)
     }
 
     /// These sessions stay open, but have no user plane any more.
@@ -300,7 +360,7 @@ impl DataSessions {
     /// The sessions that the phone has, also those that are being opened or closed
     /// (TS 24.501 §9.11.3.44).
     pub(crate) fn numbers(&self) -> BTreeSet<PduSessionId> {
-        self.all.keys().copied().collect()
+        self.all.keys().copied().gather()
     }
 
     fn is_closing(&self, id: PduSessionId) -> bool {
@@ -545,6 +605,7 @@ impl Phone {
             asks_again,
             state,
             has_user_plane: false,
+            in_vain: None,
             sent: Passed::default(),
         };
         self.request(id, &entry, &mut registered.session, ctx);
@@ -1004,6 +1065,7 @@ impl Phone {
             asks_again,
             state,
             has_user_plane: true,
+            in_vain: None,
             sent: Passed::default(),
         };
         registered.sessions.all.insert(id, entry);
@@ -1044,11 +1106,11 @@ impl Phone {
             let DataSession {
                 qos_rules, flows, ..
             } = &**session;
-            let flows = command.change(qos_rules, flows, session.session_type)?;
-            Ok((flows, command.ambr.unwrap_or(session.ambr)))
+            let (rules, flows) = command.change(qos_rules, flows, session.session_type)?;
+            Ok((rules, flows, command.ambr.unwrap_or(session.ambr)))
         });
         self.waits.modified(dnn.clone());
-        let (flows, ambr) = match changed {
+        let (rules, flows, ambr) = match changed {
             Ok(changed) => changed,
             Err(NotChanged::Released(cause)) => {
                 if let Some(entry) = registered.sessions.take(id, ctx) {
@@ -1065,8 +1127,9 @@ impl Phone {
             }
         };
         // The network repeats a command if it did not get the answer. Then nothing is new.
-        let is_new = (&flows, ambr) != (&session.flows, session.ambr);
-        (session.flows, session.ambr) = (flows, ambr);
+        let before = (&session.qos_rules, &session.flows, session.ambr);
+        let is_new = (&rules, &flows, ambr) != before;
+        (session.qos_rules, session.flows, session.ambr) = (rules, flows, ambr);
         if is_new {
             ctx.emit(|| Event::SessionChanged {
                 session: id,

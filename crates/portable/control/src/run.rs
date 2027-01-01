@@ -434,11 +434,12 @@ impl Run {
             recording: self.tape.describe(),
             ..api::Run::default()
         };
-        for (_, node) in run.simulation().sim.nodes() {
+        let sim = &run.simulation().sim;
+        for (id, node) in sim.nodes() {
             match node {
                 AnyNode::Gnb(gnb) => {
                     described.gnbs += 1;
-                    described.ready_gnbs += u32::from(gnb.is_ready());
+                    described.ready_gnbs += u32::from(gnb.is_ready() && !sim.is_off(id));
                 }
                 AnyNode::Phone(phone) => {
                     described.phones += 1;

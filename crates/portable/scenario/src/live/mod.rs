@@ -6,7 +6,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use rusty_core_types::{
-    GnbId, Plmn, Snssai,
+    Gather as _, GnbId, Plmn, Snssai,
     collections::{BTreeMap, BTreeSet},
 };
 use serde::de::Error as _;
@@ -427,9 +427,9 @@ impl File {
             let gnbs = gnbs.value.into_iter().map(|gnb| {
                 let addresses = gnb.addresses.value.into_iter();
                 let addresses = addresses.map(|address| address.value.to_canonical());
-                (gnb.id.value, addresses.collect())
+                (gnb.id.value, addresses.gather())
             });
-            gnbs.collect()
+            gnbs.gather()
         });
         let every = self.capture.measure_every;
         let limit = self.capture.size_limit_mib;

@@ -17,7 +17,10 @@ use rusty_core_setup::{
     AnyNode, Event, Limit, LimitEvent, LinkKind, LinkLimits, Message, NetworkLimits, Simulation,
     Timer,
 };
-use rusty_core_types::collections::{BTreeMap, BTreeSet};
+use rusty_core_types::{
+    Random,
+    collections::{BTreeMap, BTreeSet},
+};
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/traffic.yaml");
 const MOVING: &str = include_str!("../../../../scenarios/moving-phones.yaml");
@@ -208,7 +211,7 @@ fn run(yaml: &str, links: impl IntoIterator<Item = (LinkKind, LinkLimits)>) -> W
 const fn link(kilobits: u64, millis: u64, queue: u64) -> LinkLimits {
     LinkLimits {
         rate: NonZeroU64::new(kilobits * 1000),
-        delay: Duration::from_millis(millis),
+        delay: Random::Fixed(millis * 1_000_000),
         queue: Some(queue),
     }
 }
@@ -224,11 +227,11 @@ fn without_a_number_nothing_changes() {
 #[test]
 fn a_delay_alone_moves_every_message() {
     let delay = |kind| LinkLimits {
-        delay: Duration::from_millis(1 + kind as u64),
+        delay: Random::Fixed((1 + kind as u64) * 1_000_000),
         ..LinkLimits::default()
     };
     let wires = run(MOVING, KINDS.map(|kind| (kind, delay(kind))));
-    let expected = KINDS.map(|kind| (kind, delay(kind).delay));
+    let expected = KINDS.map(|kind| (kind, Duration::from_millis(1 + kind as u64)));
     assert_eq!(wires.longest, expected.into());
     assert!(wires.dropped.is_empty());
 }

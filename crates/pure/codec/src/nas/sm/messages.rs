@@ -11,7 +11,7 @@ use wire::GsmMessage as Wire;
 
 use super::{
     DecodeError, EncodeError, Fault, FlowChange, FlowDescription, IntegrityRates, NotChanged,
-    PduAddress, QosRule, SmCause, SscModes, Transaction,
+    PduAddress, QosRule, RuleChange, SmCause, SscModes, Transaction,
     elements::{
         address_from_wire, address_to_wire, ambr_from_wire, ambr_to_wire, back_off_from_wire,
         back_off_to_wire, rates_from_wire, rates_to_wire, session_type_from_wire,
@@ -20,8 +20,9 @@ use super::{
     },
     error::Header,
     qos::{
-        change_flows, changes_from_wire, changes_to_wire, check_flows, flows_from_wire,
-        flows_to_wire, rules_from_wire, rules_to_wire,
+        change_flows, change_rules, changes_from_wire, changes_to_wire, check_flows,
+        flows_from_wire, flows_to_wire, rule_changes_from_wire, rule_changes_to_wire,
+        rules_from_wire, rules_to_wire,
     },
 };
 use crate::{
@@ -390,8 +391,8 @@ impl Convert for EstablishmentReject {
 
 /// The network changes a session (TS 24.501 §8.3.9).
 ///
-/// Changes of the rules that sort packets into flows are not implemented. A command with
-/// some is refused with a cause for phones that cannot have more rules (§6.3.2.4). See
+/// Rules that sort packets into flows can be created and deleted. A command that changes one in
+/// another way is refused with a cause for phones that cannot have more rules (§6.3.2.4). See
 /// [`change`](Self::change) for another deviation.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModificationCommand {
@@ -400,18 +401,21 @@ pub struct ModificationCommand {
     /// The most that the flows without a guaranteed rate may use together from now on, if
     /// that changes. It has the same limits as in an [`EstablishmentAccept`].
     pub ambr: Option<Ambr>,
-    /// What happens to the descriptions of flows, in this order.
+    /// What happens to the rules that sort packets into flows, in this order.
+    pub rules: Vec<RuleChange>,
+    /// What happens to the descriptions of flows, in this order, after that.
     pub flows: Vec<FlowChange>,
 }
 
 impl ModificationCommand {
-    /// The descriptions that a session has after the change, if it had these rules and
-    /// `flows` before.
+    /// The rules and the descriptions that a session has after the change, if it had these before.
     ///
-    /// The phone refuses two commands that it should accept, and then ask to delete a flow,
+    /// The phone refuses some commands that it should accept, and then ask to delete a flow,
     /// because it cannot ask for a change yet (issue #158): one with a flow besides the default one
     /// in a session of unstructured data (§6.3.2.4 a, case 16), and one with a flow that lacks a
-    /// rate next to a valid description (§6.3.2.4 b, case 8).
+    /// rate next to a valid description (§6.3.2.4 b, case 8). The same holds for two rules with one
+    /// precedence, a second rule for unstructured data, and a rule for a flow that needs a rate and has
+    /// none (§6.3.2.4 a, cases 5 and 10, and b, case 7).
     ///
     /// # Errors
     ///
@@ -421,8 +425,10 @@ impl ModificationCommand {
         rules: &[QosRule],
         flows: &[FlowDescription],
         session_type: SessionType,
-    ) -> Result<Vec<FlowDescription>, NotChanged> {
-        change_flows(&self.flows, rules, flows, session_type)
+    ) -> Result<(Vec<QosRule>, Vec<FlowDescription>), NotChanged> {
+        let rules = change_rules(&self.rules, rules, session_type)?;
+        let flows = change_flows(&self.flows, &rules, flows, session_type)?;
+        Ok((rules, flows))
     }
 }
 
@@ -430,13 +436,12 @@ impl Convert for ModificationCommand {
     type Wire = wire::PduSessionModificationCommand;
 
     fn from_wire(wire: Self::Wire) -> Result<Self, Fault> {
-        if wire.authorized_qos_rules.is_some() {
-            return Err(Fault::RuleChange);
-        }
         Ok(Self {
             cause: (wire.fgsm_cause).map(|cause| SmCause::from_code_for_phone(cause.value)),
             // A faulty optional element counts as absent (§7.7.1).
             ambr: (wire.session_ambr.as_ref()).and_then(|ambr| ambr_from_wire(ambr).ok()),
+            rules: (wire.authorized_qos_rules.as_ref())
+                .map_or(Ok(Vec::new()), rule_changes_from_wire)?,
             flows: (wire.authorized_qos_flow_descriptions.as_ref())
                 .map_or(Ok(Vec::new()), changes_from_wire)?,
         })
@@ -446,6 +451,7 @@ impl Convert for ModificationCommand {
         let mut wire = Self::Wire::new();
         wire.fgsm_cause = self.cause.map(cause_to_wire);
         wire.session_ambr = self.ambr.map(ambr_to_wire).transpose()?;
+        wire.authorized_qos_rules = rule_changes_to_wire(&self.rules)?;
         wire.authorized_qos_flow_descriptions = changes_to_wire(&self.flows)?;
         Ok(wire)
     }

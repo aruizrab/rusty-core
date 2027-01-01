@@ -263,7 +263,7 @@ impl Phone {
         };
         // Most of what a core reads is signaling.
         if let Some(session) = session
-            && let Ok((_, flow)) = self.way_out(session)
+            && let Some(flow) = self.default_flow(session)
             && ctx.random_below(4) == 0
         {
             let packet = IpPacket {

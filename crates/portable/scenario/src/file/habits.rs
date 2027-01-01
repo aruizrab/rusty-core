@@ -74,7 +74,7 @@ pub(super) struct BehaviorFile {
     /// `misbehave` says.
     #[schemars(
         default,
-        with = "BTreeMap<Name, StreamFile>",
+        with = "crate::file::SchemaMap<Name, StreamFile>",
         extend("minProperties" = 1, "maxProperties" = MAX_STREAMS),
         transform = without_default
     )]
@@ -125,7 +125,7 @@ pub(super) struct PartFile {
     from: Option<TimeOfDay>,
     /// The share of the time for each behavior. They add up to 100%.
     #[schemars(extend("minProperties" = 1))]
-    spend: BTreeMap<Name, Percent>,
+    spend: crate::file::SchemaMap<Name, Percent>,
 }
 
 /// A behavior as far as it could be read.

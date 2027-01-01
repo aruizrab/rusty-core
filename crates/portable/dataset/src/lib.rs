@@ -31,7 +31,7 @@ use std::net::Ipv4Addr;
 use rusty_core_node::{EventKind, NodeId, Observed, Observer, RunEvent};
 use rusty_core_scenario::{Configuration, Interface, Preset, Scenario, TableFormat};
 use rusty_core_setup::{
-    AnyNode, Event, Message, Simulation, Timer, antennas, nas_ciphering, outside_name,
+    AnyNode, Event, Message, Places, Simulation, Timer, nas_ciphering, outside_name, places,
 };
 use rusty_core_types::{Supi, collections::BTreeMap};
 use serde::Serialize;
@@ -50,6 +50,7 @@ use private::Privacy;
 use sctp::Protocol;
 use start::Start;
 pub use tables::Needed;
+pub use tables::{Apparent, Appearance, apparent_data};
 pub use tables::{Content, INTERFACES, KINDS, Row, Rows};
 use tables::{PhoneTable, Sent, Tables};
 use validation::{Captured, Lost, Seen};
@@ -125,6 +126,8 @@ pub struct Dataset<W> {
     pub checksum: String,
     /// Why the dataset is not valid, as `validation.json` says. Empty if it is.
     pub problems: Vec<String>,
+    /// The same for somebody who may not know what the scenario does, such as its faults.
+    pub apparent_problems: Vec<String>,
 }
 
 impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
@@ -143,7 +146,7 @@ impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
         create: F,
     ) -> io::Result<Self> {
         let steps = scenario.named_steps();
-        let rows = Rows::new(steps, antennas(scenario));
+        let rows = Rows::new(steps, places(scenario));
         let manifest = Manifest::new(scenario);
         let tables = &scenario.capture.tables;
         let mut recorder = Self::start(rows, tables, manifest, names, addresses, create)?;
@@ -251,7 +254,7 @@ impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
     ) -> io::Result<Self> {
         let capture = &configuration.capture;
         let manifest = Manifest::live(capture);
-        let rows = Rows::new(Vec::new(), BTreeMap::new());
+        let rows = Rows::new(Vec::new(), Places::default());
         let tables = &capture.tables;
         let mut recorder = Self::start(rows, tables, manifest, names, addresses, create)?;
         recorder.privacy = Privacy::new(capture, configuration.plmn, subscribers);
@@ -425,8 +428,7 @@ impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
             self.complete(name, table.finish()?)?;
         }
         let mut metrics = Hashing::new((self.create)(METRICS)?);
-        let name = |node| node_name(&self.names, node).into_owned();
-        self.metrics.finish(&mut metrics, name)?;
+        self.metrics.finish(&mut metrics)?;
         self.complete(METRICS, metrics)?;
         if let Some(tables) = self.tables.take() {
             let (jsonl, parquet) = tables.finish()?;
@@ -469,6 +471,7 @@ impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
             files: self.files,
             checksum: entry.into_sha256(),
             problems: report.problems(),
+            apparent_problems: report.apparent_problems(),
         })
     }
 
@@ -531,10 +534,8 @@ impl<W: Write + Send, F> Recorder<W, F> {
             message = Some(hidden);
         }
         if let EventKind::Reported(Event::Measured(measured)) = event.kind {
-            let node = event.node;
-            let name = node_name(&self.names, node);
             self.metrics
-                .add(event.time.as_nanos(), node, &name, measured)?;
+                .add(event.time.as_nanos(), event.node, &self.names, measured);
         }
         self.seen.event(event);
         if let Some(tables) = &mut self.tables {

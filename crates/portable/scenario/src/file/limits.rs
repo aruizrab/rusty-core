@@ -1,21 +1,27 @@
 //! The section `limits`, the key of a gNB with the same name, and the step `change_limits`.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::time::Duration;
 
 use rusty_core_codec::session::BitRate;
-use rusty_core_types::collections::BTreeMap;
-use schemars::JsonSchema;
-use serde::de::{Error as _, Visitor};
+use rusty_core_types::{Gather as _, Random, collections::BTreeMap};
+use schemars::{JsonSchema, Schema, SchemaGenerator};
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{Error as _, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_saphyr::Location;
 
+use super::drawn::{self, EachTimeSchema, drawn, problem_of};
 use super::functions::{FunctionChangeFile, FunctionFile, Room};
 use super::values::{Rate, Size};
-use super::{File, GnbFile, NO_XN, Problems, Time, place, present, without_default};
+use super::{File, GnbFile, NO_XN, Problems, SchemaMap, Time, place, present, without_default};
 use crate::{
     CellChange, CellLimits, FaultInterface, Limited, LinkChange, LinkLimits, Name, NetworkLimits,
-    NewLimit, limits::Quantity, spanned::Spanned,
+    NewLimit,
+    limits::Quantity,
+    spanned::Spanned,
+    yaml::{Node, Yaml},
 };
 
 /// Our choice: the longest packet, with the headers of a tunnel, fits into any queue.
@@ -39,7 +45,7 @@ pub(super) struct LimitsFile {
     /// How much time the core functions need, by their names: `amf`, `ausf`, `udm`, `smf`, `nssf`, `pcf`, `eir`, and
     /// the UPFs.
     #[serde(default)]
-    #[schemars(with = "BTreeMap<Name, FunctionFile>")]
+    #[schemars(with = "SchemaMap<Name, FunctionFile>")]
     pub(super) functions: BTreeMap<Name, Spanned<FunctionFile>>,
     /// A limit counts as full when it drops something, or when something waits there for longer than this.
     #[serde(default, deserialize_with = "present")]
@@ -74,8 +80,8 @@ struct CellFile {
     uplink: Option<Spanned<OrNone<Rate>>>,
     /// How long everything takes from when it is sent until it arrives.
     #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "LimitSchema<Time>", transform = without_default)]
-    delay: Option<Spanned<OrNone<Time>>>,
+    #[schemars(with = "LimitSchema<Delay>", transform = without_default)]
+    delay: Option<Spanned<OrNone<Delay>>>,
     /// How much can wait for a phone, and how much from it. What finds no room is lost. At least 2kB.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "LimitSchema<Size>", transform = without_default)]
@@ -136,8 +142,8 @@ struct LinkFile {
     rate: Option<Spanned<OrNone<Rate>>>,
     /// How long everything takes from when it is sent until it arrives.
     #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "LimitSchema<Time>", transform = without_default)]
-    delay: Option<Spanned<OrNone<Time>>>,
+    #[schemars(with = "LimitSchema<Delay>", transform = without_default)]
+    delay: Option<Spanned<OrNone<Delay>>>,
     /// How much can wait. What finds no room is lost, and on `n2` and `xn`, signaling is sent again later. At
     /// least 2kB.
     #[serde(default, deserialize_with = "present")]
@@ -151,8 +157,21 @@ struct LinkFile {
 struct SbiFile {
     /// How long each message takes.
     #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "LimitSchema<Time>", transform = without_default)]
-    delay: Option<Spanned<OrNone<Time>>>,
+    #[schemars(with = "LimitSchema<Delay>", transform = without_default)]
+    delay: Option<Spanned<OrNone<Delay>>>,
+}
+
+/// How long something takes on its way.
+#[derive(Clone, Copy)]
+pub(super) struct Delay(Random);
+
+/// A time that is always the same, or how it varies.
+#[derive(JsonSchema)]
+#[schemars(untagged, rename = "Delay")]
+#[expect(dead_code, reason = "only describes a delay in the schema")]
+enum DelaySchema {
+    Always(Time),
+    Varies(EachTimeSchema<Time>),
 }
 
 /// A number of phones, at least 1.
@@ -185,6 +204,11 @@ pub(super) trait Value: Copy + Sized {
     /// Only some values are plain numbers.
     fn read_number(number: u64) -> Result<Self, String> {
         Self::read(&number.to_string())
+    }
+
+    /// Only some values can be random.
+    fn read_map(_: &Node) -> Result<Self, String> {
+        Err("invalid type: map, expected a limit or `none`".to_owned())
     }
 }
 
@@ -224,6 +248,43 @@ impl Value for Time {
     }
 }
 
+impl Value for Delay {
+    type Number = Random;
+
+    fn number(self) -> Random {
+        self.0
+    }
+
+    fn read(text: &str) -> Result<Self, String> {
+        drawn::time(drawn::Written::Text(text.to_owned())).map(|nanos| Self(Random::Fixed(nanos)))
+    }
+
+    fn read_map(map: &Node) -> Result<Self, String> {
+        let delay = drawn(map, drawn::time).map_err(|(_, message)| message)?;
+        match (problem_of(&delay), delay) {
+            (Some(problem), _) => Err(problem),
+            (None, crate::Value::EachTime(Random::Exponential { average: 0, .. })) => {
+                Err("`average` has to be more than zero".to_owned())
+            }
+            (None, crate::Value::EachTime(random)) => Ok(Self(random)),
+            (None, _) => Err(
+                "a delay that varies does so all the time, so write it as {each_time: {from: 4ms, to: 9ms}}"
+                    .to_owned(),
+            ),
+        }
+    }
+}
+
+impl JsonSchema for Delay {
+    fn schema_name() -> Cow<'static, str> {
+        DelaySchema::schema_name()
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        DelaySchema::json_schema(generator)
+    }
+}
+
 impl Value for Phones {
     type Number = u32;
 
@@ -254,14 +315,6 @@ impl<T: Value> Changed<T> {
         }
     }
 
-    /// The number, if it is one.
-    pub(super) fn value(self) -> Option<T::Number> {
-        match self {
-            Self::Is(value) => Some(value.number()),
-            Self::Share(_) | Self::None => None,
-        }
-    }
-
     fn read(text: &str) -> Result<Self, String> {
         let Some(digits) = text.strip_suffix('%') else {
             return if text == NONE {
@@ -288,13 +341,14 @@ impl<T: Value> Changed<T> {
 enum Written {
     Text(String),
     Number(u64),
+    Map(Node),
 }
 
 impl<'de> Deserialize<'de> for Written {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct TextOrNumber;
 
-        impl Visitor<'_> for TextOrNumber {
+        impl<'de> Visitor<'de> for TextOrNumber {
             type Value = Written;
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -308,6 +362,11 @@ impl<'de> Deserialize<'de> for Written {
             fn visit_u64<E: serde::de::Error>(self, number: u64) -> Result<Written, E> {
                 Ok(Written::Number(number))
             }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Written, A::Error> {
+                let map = Yaml::deserialize(MapAccessDeserializer::new(map))?;
+                Ok(Written::Map(Node::new(map)))
+            }
         }
 
         deserializer.deserialize_any(TextOrNumber)
@@ -319,6 +378,7 @@ impl<'de, T: Value> Deserialize<'de> for Changed<T> {
         let read = match Written::deserialize(deserializer)? {
             Written::Text(text) => Self::read(&text),
             Written::Number(number) => T::read_number(number).map(Self::Is),
+            Written::Map(map) => T::read_map(&map).map(Self::Is),
         };
         read.map_err(D::Error::custom)
     }
@@ -379,6 +439,14 @@ pub(super) fn or_usual<T: Value>(
 }
 
 /// So that it makes no difference whether a file spells out that something takes no time.
+fn delay_or_usual(
+    written: Option<&Spanned<OrNone<Delay>>>,
+    usual: Option<Random>,
+) -> Option<Random> {
+    or_usual(written, usual).filter(|time| *time != Random::Fixed(0))
+}
+
+/// See [`delay_or_usual`].
 pub(super) fn time_or_usual(
     written: Option<&Spanned<OrNone<Time>>>,
     usual: Option<Duration>,
@@ -391,7 +459,7 @@ impl CellFile {
         CellLimits {
             downlink: or_usual(self.downlink.as_ref(), usual.downlink),
             uplink: or_usual(self.uplink.as_ref(), usual.uplink),
-            delay: time_or_usual(self.delay.as_ref(), usual.delay),
+            delay: delay_or_usual(self.delay.as_ref(), usual.delay),
             queue: or_usual(self.queue.as_ref(), usual.queue),
             phones: or_usual(self.phones.as_ref(), usual.phones),
         }
@@ -412,7 +480,7 @@ impl LinkFile {
     fn limits(&self, usual: LinkLimits) -> LinkLimits {
         LinkLimits {
             rate: or_usual(self.rate.as_ref(), usual.rate),
-            delay: time_or_usual(self.delay.as_ref(), usual.delay),
+            delay: delay_or_usual(self.delay.as_ref(), usual.delay),
             queue: or_usual(self.queue.as_ref(), usual.queue),
         }
     }
@@ -492,7 +560,7 @@ impl LimitsFile {
         let links = self.links.each().into_iter();
         let links = links.map(|(interface, link)| (interface, link.limits(LinkLimits::default())));
         let sbi = LinkLimits {
-            delay: time_or_usual(self.links.sbi.delay.as_ref(), None),
+            delay: delay_or_usual(self.links.sbi.delay.as_ref(), None),
             ..LinkLimits::default()
         };
         let links = links.chain([(FaultInterface::Sbi, sbi)]);
@@ -522,7 +590,7 @@ fn with_limits(
 ) -> BTreeMap<FaultInterface, LinkLimits> {
     links
         .filter(|(_, limits)| *limits != LinkLimits::default())
-        .collect()
+        .gather()
 }
 
 impl File {
@@ -592,7 +660,7 @@ pub(super) struct ChangeFile<'a> {
     pub(super) downlink: Option<&'a Spanned<Changed<Rate>>>,
     pub(super) uplink: Option<&'a Spanned<Changed<Rate>>>,
     pub(super) rate: Option<&'a Spanned<Changed<Rate>>>,
-    pub(super) delay: Option<&'a Spanned<Changed<Time>>>,
+    pub(super) delay: Option<&'a Spanned<Changed<Delay>>>,
     pub(super) queue: Option<&'a Spanned<Changed<Room>>>,
     pub(super) phones: Option<&'a Spanned<Changed<Phones>>>,
     /// The others, which only a function has, and again its `queue`.

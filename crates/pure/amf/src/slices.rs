@@ -6,7 +6,7 @@ use rusty_core_codec::{
     nas::{RefusedSlice, SliceRefusal},
     sbi::nudm::SubscribedSlices,
 };
-use rusty_core_types::{Snssai, collections::BTreeSet};
+use rusty_core_types::{Gather as _, Snssai, collections::BTreeSet};
 
 /// The slices that a phone asked for and may not use (TS 24.501 §4.6.2.2). `in_network` are
 /// those that it may use somewhere in the network, and `available` those that there are where
@@ -18,7 +18,7 @@ pub(crate) fn refused(
     in_network: &BTreeSet<Snssai>,
     available: &BTreeSet<Snssai>,
 ) -> Vec<RefusedSlice> {
-    let requested: BTreeSet<_> = requested.iter().copied().collect();
+    let requested: BTreeSet<_> = requested.iter().copied().gather();
     let refused = requested.into_iter().filter_map(|slice| {
         let reason = if !in_network.contains(&slice) {
             SliceRefusal::NotInNetwork
@@ -35,7 +35,7 @@ pub(crate) fn refused(
 /// The slices that a phone may use somewhere in the network.
 pub(crate) fn in_network(subscribed: &SubscribedSlices, of_network: &[Snssai]) -> BTreeSet<Snssai> {
     let slices = subscribed.iter();
-    slices.filter(|slice| of_network.contains(slice)).collect()
+    slices.filter(|slice| of_network.contains(slice)).gather()
 }
 
 /// The slice of a data session for which the phone names none (TS 24.501 §5.4.5.2.3 a).

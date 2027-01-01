@@ -1,5 +1,6 @@
 //! What core functions can do: `functions` in the section `limits`, and the step `change_limits` for one of them.
 
+use rusty_core_types::Gather as _;
 use std::time::Duration;
 
 use rusty_core_types::collections::{BTreeMap, BTreeSet};
@@ -12,7 +13,7 @@ use super::limits::{
     short_queue, time_or_usual, useless_queue,
 };
 use super::values::{Rate, Size};
-use super::{File, Problems, Time, place, present, without_default};
+use super::{File, Problems, SchemaMap, Time, place, present, without_default};
 use crate::{
     EXCHANGES, EventInterface, FunctionChange, FunctionLimits, Kind, Name, NewLimit,
     UserPlaneChange, UserPlaneLimits, faults::UPF, spanned::Spanned,
@@ -39,7 +40,7 @@ pub(super) struct FunctionFile {
     time: Option<Spanned<OrNone<Time>>>,
     /// How long it needs for some messages instead, by their names in the event tables.
     #[serde(default)]
-    #[schemars(with = "BTreeMap<String, LimitSchema<Time>>")]
+    #[schemars(with = "SchemaMap<String, LimitSchema<Time>>")]
     times: BTreeMap<String, Spanned<OrNone<Time>>>,
     /// How many messages can wait. One more is lost.
     #[serde(default, deserialize_with = "present")]
@@ -294,7 +295,7 @@ fn messages_to(function: Kind) -> BTreeSet<&'static str> {
     });
     let names = exchanges.flat_map(|exchange| exchange.names);
     // This one takes no time, because it is no message of the network.
-    names.copied().filter(|name| *name != "N2Lost").collect()
+    names.copied().filter(|name| *name != "N2Lost").gather()
 }
 
 impl File {
@@ -303,7 +304,7 @@ impl File {
         let functions = self.limits.iter().flat_map(|limits| &limits.functions);
         let functions = functions.map(|(name, written)| (name.clone(), written.value.limits()));
         let usual = FunctionFile::default().limits();
-        functions.filter(|(_, limits)| *limits != usual).collect()
+        functions.filter(|(_, limits)| *limits != usual).gather()
     }
 
     pub(super) fn check_function_limits(&self, problems: &mut Problems) {

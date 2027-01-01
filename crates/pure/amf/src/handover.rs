@@ -561,6 +561,7 @@ impl Amf {
             *told = ToldLimit::new(handover.limit);
         }
         self.resume_deliveries(new_id, ctx);
+        self.report_new_place(new_id, supi, ctx);
     }
 
     /// The new gNB took a session that its SMF did not move, or that has ended since. It lets go of
@@ -650,6 +651,7 @@ impl Amf {
     ) {
         self.stop_slice_change(id, ctx);
         self.end_switch(id, ctx);
+        self.phones.end_tunnel_move(id);
         if let Some(old) = self.phones.moves_to(id) {
             self.phones.forget_target(id);
             self.cancel_handover(old, cause, ctx);
@@ -776,7 +778,7 @@ impl Amf {
 
     /// Each message gets a new count (TS 24.501 §4.4.3.1). The phone may have a later one already. While it changes its
     /// keys, it reads nothing with the old ones, and what these protected before is not worth waiting for the new ones.
-    fn repeat_not_delivered(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
+    pub(crate) fn repeat_not_delivered(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
         self.drop_not_delivered(id, ctx);
         let is_changing_keys = self.phones.is_changing_keys(id);
         for message in self.phones.take_not_delivered(id) {

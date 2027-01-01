@@ -281,8 +281,9 @@ fn gnbs_that_share_moving_phones_are_neighbors() {
     let neighbors = |yaml: &str, name: &str| {
         let scenario = parse(yaml);
         let name = name.parse().expect("a name");
-        let neighbors = scenario.neighbors(&name);
+        let neighbors = scenario.neighbors();
         neighbors
+            .of(&name)
             .map(|(other, has_xn)| (other.to_string(), has_xn))
             .collect::<Vec<_>>()
     };
@@ -430,7 +431,7 @@ fn rejects_ways_that_cannot_be() {
         ),
         (
             "who: bus, do: move, to: west, speed: 1m/s",
-            &["and `hand_over` to a gNB"],
+            &["and only `hand_over` and `add_second_gnb` to a gNB"],
         ),
         (
             "who: bus, do: move, to: {x: 100001, y: 1}, speed: 1m/s",
@@ -516,7 +517,7 @@ fn rejects_gnbs_that_cannot_be() {
         ),
         (
             "who: bus, do: register, to: east",
-            &["`to` only belongs to `move` and `hand_over`"],
+            &["`to` only belongs to `move`, `hand_over` and `add_second_gnb`"],
         ),
     ] {
         assert_problems(step, messages);

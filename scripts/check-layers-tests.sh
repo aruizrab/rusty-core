@@ -115,6 +115,7 @@ probe "global state" "no global state" '#![no_std]
 /// Probe.
 pub static COUNT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);'
 probe "polling a future" "state machines are not async" "$(use_type "core::task::Context<'_>")"
+probe "a set with much code" "which has less code" "$(use_type "alloc::collections::BTreeSet<u8>" 'extern crate alloc;')"
 probe "an allow that undoes a rule" "incompatible with previous forbid" \
   "$(use_type core::sync::atomic::AtomicU8 '#![allow(clippy::disallowed_types)]')"
 probe "unsafe code" "declaration of an \`unsafe\` function" '#![no_std]
@@ -200,7 +201,7 @@ beside crates/pure/codec rusty-core-codec "an index in the codec" "indexing may 
 beside crates/pure/other other "an index elsewhere" pass "$index"
 portable() { beside crates/portable/probe portable "$@"; }
 portable "a clean portable crate" pass '/// Stub.
-pub fn stub(_: &std::collections::BTreeMap<u8, u8>) {}'
+pub fn stub(_: &std::collections::VecDeque<u8>) {}'
 portable "printing in a library" "use of \`println!\`" '/// Stub.
 pub fn stub() { println!(); }'
 portable "printing errors in a library" "use of \`eprintln!\`" '/// Stub.
@@ -211,6 +212,8 @@ portable "a clock in a library" "use virtual time" '/// Stub.
 pub fn stub(_: std::time::Instant) {}'
 portable "an unordered map in a library" "its order differs between runs" '/// Stub.
 pub fn stub(_: &std::collections::HashMap<u8, u8>) {}'
+portable "a map with much code" "which has less code" '/// Stub.
+pub fn stub(_: &std::collections::BTreeMap<u8, u8>) {}'
 portable "a function that reads the environment" "a browser has no environment" '/// Stub.
 #[must_use]
 pub fn stub() -> bool { std::env::var("X").is_ok() }'
