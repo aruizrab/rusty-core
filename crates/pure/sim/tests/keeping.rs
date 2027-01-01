@@ -108,6 +108,7 @@ impl Hook<Memory> for Slow {
         _: Time,
         at: Time,
         mut carried: Carried<Number>,
+        _: &dyn Nodes<Memory>,
         reports: &mut Reports<'_, &'static str>,
     ) -> Option<(Time, Carried<Number>)> {
         if self.link.is_zero() {
@@ -161,6 +162,7 @@ impl Hook<Memory> for Slow {
     fn release(
         &mut self,
         now: Time,
+        _: &dyn Nodes<Memory>,
         _: &mut Reports<'_, &'static str>,
     ) -> Option<Released<Number>> {
         let is_due = |(time, _): &mut (Time, _)| *time <= now;
@@ -322,6 +324,7 @@ impl Hook<Memory> for Late {
         _: Time,
         _: Time,
         carried: Carried<Number>,
+        _: &dyn Nodes<Memory>,
         _: &mut Reports<'_, &'static str>,
     ) -> Option<(Time, Carried<Number>)> {
         if carried.message.0 == 1 {
@@ -335,7 +338,12 @@ impl Hook<Memory> for Late {
         self.0.is_some().then_some(Time::ZERO)
     }
 
-    fn release(&mut self, _: Time, _: &mut Reports<'_, &'static str>) -> Option<Released<Number>> {
+    fn release(
+        &mut self,
+        _: Time,
+        _: &dyn Nodes<Memory>,
+        _: &mut Reports<'_, &'static str>,
+    ) -> Option<Released<Number>> {
         self.0.take().map(Released::Arrived)
     }
 }

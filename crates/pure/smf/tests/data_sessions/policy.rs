@@ -48,6 +48,7 @@ pub(super) fn reference() -> SmPolicyRef {
 
 fn changed(megabits: u64, five_qi: u8) -> Event {
     Event::DataSessionChanged {
+        priority: None,
         supi: supi(1),
         session: number(),
         ambr: ambr(megabits),
@@ -248,7 +249,7 @@ impl Core {
         assert_eq!(offers(sent), both(rule));
     }
 
-    fn phone_changed(&mut self, context: SmContextRef) -> Vec<Message> {
+    pub(super) fn phone_changed(&mut self, context: SmContextRef) -> Vec<Message> {
         let (answer, sent) = self.phone_says(context, None, ModificationComplete);
         assert_eq!(answer, DONE);
         sent

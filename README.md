@@ -46,8 +46,8 @@ base stations (gNBs), for research, for testing, and for data to train AI and ma
 |---|---|
 | AMF, SMF, UPF, AUSF, UDM, NSSF and PCF | [AI agents that operate the core](docs/goals.md#ai-agents-operate-the-core) |
 | Registration with 5G-AKA or EAP-AKA', and encrypted identities | [The web console for a core on your machine](docs/goals.md#a-live-core-runs-in-the-browser) |
-| IPv4 data sessions with traffic, also with [a flow of its own and a guaranteed rate](docs/scenarios.md#flows-of-their-own) | [Networks that you draw instead of write](https://github.com/aruizrab/rusty-core/issues/555) |
-| Phones that move, with handovers over Xn and N2 | [Flows that go first in a full cell](https://github.com/aruizrab/rusty-core/issues/770) |
+| IPv4 data sessions with traffic, also with [a flow of its own and a guaranteed rate](docs/scenarios.md#flows-of-their-own), which can [go first](docs/scenarios.md#who-goes-first-in-a-full-cell) | [Networks that you draw instead of write](https://github.com/aruizrab/rusty-core/issues/555) |
+| Phones that move, with handovers over Xn and N2 | [Slices that take only so many phones](https://github.com/aruizrab/rusty-core/issues/775) |
 | Recorded runs, and a core in your browser, in a [web console](docs/console.md) | [Comparing a run with a fork of it](https://github.com/aruizrab/rusty-core/issues/66) |
 | Outside simulators, which [connect to the core](docs/run.md) and whose phones can reach [real networks](docs/run.md#real-networks) | [One container for each function, on Kubernetes](docs/goals.md#the-core-runs-on-a-kubernetes-cluster) |
 

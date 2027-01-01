@@ -381,14 +381,17 @@ messages! {
         19 Ignore Optional diagnostics: CriticalityDiagnostics,
     }
 
-    /// The gNB let sessions go by itself (TS 38.413 §9.2.1.7). The list of flows that it released or
-    /// cannot serve as promised is not supported (issue #946). A message with it is refused.
+    /// The gNB let sessions or flows go by itself, or cannot serve flows as promised (TS 38.413
+    /// §9.2.1.7).
     PduSessionResourceNotify = 30 Initiating Ignore {
         /// The number that the AMF gave the phone.
         10 Reject Required amf_ue_id: AmfUeNgapId,
         /// The number that the gNB gave the phone.
         85 Reject Required ran_ue_id: RanUeNgapId,
-        /// The sessions, 1 to 256, each with a
+        /// The sessions that go on without some flows or promises, 1 to 256, each with a
+        /// [`NotifyTransfer`](super::NotifyTransfer).
+        66 Reject Optional notified: Vec<SessionItem>,
+        /// The sessions that it let go, 1 to 256, each with a
         /// [`ReleaseCommandTransfer`](super::ReleaseCommandTransfer).
         67 Ignore Optional released: Vec<SessionItem>,
         /// Where the phone is.
