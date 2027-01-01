@@ -587,7 +587,8 @@ If a scenario has [faults](scenarios.md#faults) or
 them. It leads to a row of one of these kinds:
 
 - a `fault` row, with the name of the step in `data`
-- the row in which a phone reports that it `Misbehaves`, with how it does in `data`
+- the row in which a phone reports that it `Misbehaves`, with how it does in `data`. That can also be `RestartModem` or
+  `IgnoreWait`, which an app does when [nobody answers](scenarios.md#when-nobody-answers)
 - a `step` row, with the name of the step in `data`, if another step is a fault, such as a `withdraw_slice`,
   `change_policy` or `change_limits` with `fault: true`, or if a fault is undone
 
@@ -618,6 +619,23 @@ the answer to a message that was only late. It misses what has no such trail:
   message. It refuses the phone because of that message.
 
 To find these too, compare with a run of the same scenario and seed without the fault.
+
+### When nobody answers
+
+An app that [waits for an answer in vain](scenarios.md#when-nobody-answers) reports `NoAnswer`, with its `stream`, how many `tries`
+it has made so far, and how long it waits until the next one in `after`, or until it goes on as planned if it `gives_up`. It reports
+`AnswersAgain` as soon as anything comes from the host. What a phone sends after that has no label from the failure.
+
+This counts the registrations of each group of [`outage.yaml`](../scenarios/outage.yaml) by minute, which is the load that the
+outage of a server puts on the core:
+
+```sql
+SELECT time_ns // 60000000000 AS minute, regexp_replace(node, '-[0-9]+$', '') AS devices, count(*) AS registrations
+FROM 'events.parquet' WHERE kind = 'reported' AND name = 'Registered' AND node <> 'amf' GROUP BY ALL ORDER BY ALL;
+```
+
+It shows 50 of each at the beginning. In each minute from 7 to 15, all 50 alarm systems register again, because they are broken,
+and none of the others.
 
 ## Measurements
 

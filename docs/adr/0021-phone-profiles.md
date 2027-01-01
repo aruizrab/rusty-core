@@ -257,6 +257,7 @@ A preset is a profile that ships with Rusty Core. Its name has a version, which 
 - **It leaves open what depends on the network of the file**: everything about the subscriber, and the place.
 - **Once it was in a release, also a candidate, its values never change**, and CI compares their checksum. Better
   values get the next number. `validate` says when there is a newer version, and never takes it by itself.
+  Presets from before there was `on_failure` can't say it, so the values of `patient` never change either.
 - **Each value has its source next to it in the file of the preset**: measured, from a specification, from a maker, or
   our own assumption. A check refuses one without. The documentation is made from that. Sources can be corrected
   without a new version.

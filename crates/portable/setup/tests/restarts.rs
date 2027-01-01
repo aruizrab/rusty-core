@@ -692,7 +692,8 @@ groups:
     first_supi: imsi-999700000000001
     gnbs: [west, east]
     open_session_after: 500ms
-    traffic: {data: {every: 200ms, uplink: {packets: 1, octets: 100}, downlink: {packets: 1, octets: 100}}}
+    traffic: {data: {every: 200ms, uplink: {packets: 1, octets: 100}, downlink: {packets: 1, octets: 100}, \
+                on_failure: {like: patient, answer_within: 1h}}}
     points: [{x: 0, y: 30}, {x: 600, y: 30}]
     mobility: {model: path, speed: 36km/h}
 timeline:

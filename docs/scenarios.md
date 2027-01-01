@@ -1689,6 +1689,7 @@ groups:
 | `uplink` | What the phone sends in a burst | The host begins by itself |
 | `downlink` | What the host sends: an answer to `uplink`, or by itself without it | Nothing. One of the two is required |
 | `session` | Number of the data session that it uses. It has to be one with IPv4 | 1 |
+| `on_failure` | What the app does when [nobody answers](#when-nobody-answers). Only with both `uplink` and `downlink` | `patient` |
 
 There are three ways to say how large a burst is. All count IP packets with their headers, and all packets of a
 burst are sent at once:
@@ -1732,7 +1733,7 @@ can lose half of what it would, or double, or even more ([ADR 22](adr/0022-limit
 So a study of which phone suffers needs `real_packets: "100%"`.
 
 A stream starts when the phone opens its data session, stops when the phone loses that, and starts over with the next
-one, with other random numbers. All end one second before the run, so that everything arrives. A phone that cannot send a
+one, with other random numbers. An app that [closes the session itself](#when-nobody-answers) does not start over. All end one second before the run, so that everything arrives. A phone that cannot send a
 burst, for example because the core does not answer, reports that and drops it. That is not a failure of the run, but its
 last line says how many there were.
 
@@ -1753,6 +1754,66 @@ In a capture, each stream has its own port: the phone uses 50000 for the first o
 second, and so on. It keeps these for its own streams during the whole run. Streams that a step
 [gives it](#other-traffic-during-a-run) have other ports, up to 50255, because packets for those of before may still come. The host has port 50000, and 49999 for the packets that order a stream. The [events](datasets.md#events)
 of the phones have the name of the stream.
+
+### When nobody answers
+
+An app that sends something and gets no answer tries again, and how it does that decides whether a small failure becomes a
+large one. Try [`outage.yaml`](../scenarios/outage.yaml), in which a server is gone for ten minutes. Nothing is wrong with the
+core, but 50 broken devices register with it again every minute, and 50 stubborn ones send 12 times as much as before.
+
+Only a stream with `uplink` and `downlink` waits for answers, each burst for its own. When one has waited too long, the
+stream fails: its planned bursts stay away, and the app only sends that burst again, until anything comes from the host, also a
+late answer. Then it goes on as planned. So where packets get lost now and then, an app whose bursts are single packets also
+stops for a moment each time, as its first wait says. `on_failure` of the stream says how it tries:
+
+```yaml
+traffic:
+  state: {every: 2min, uplink: {size: 200B}, downlink: {size: 100B}, on_failure: stubborn}
+  video: {every: 5s, uplink: {size: 1kB}, downlink: {rate: 4Mbps}, on_failure: {like: patient, answer_within: 30s}}
+```
+
+- `patient` waits longer each time, gives up after ten tries, and goes on as planned a quarter of an hour later. Streams that say
+  nothing are patient.
+- `stubborn` asks every five seconds, without end.
+- `broken` restarts its modem every minute, without end, and asks also if the network told it to wait.
+
+A map changes some values of the one in `like`. Without `like`, it needs all of them:
+
+| Key | Says | `patient` | `stubborn` | `broken` |
+|---|---|---|---|---|
+| `answer_within` | How long the app waits for an answer, from when it wants to send | 10s* | 5s [b] | 10s* |
+| `first_wait` | How long it then waits until it tries again | 1s [a] | 0s [b] | 50s [c] |
+| `grows_by` | What each further wait is multiplied by, from 1 to 100 | 2* | 1 | 1 |
+| `longest_wait` | The waits do not get longer than this | 128s [a] | 0s | 50s |
+| `random_part` | The share of each wait that is random. With `"50%"`, a wait is between half as long and as long as said | `"50%"`* | `"0%"` | `"0%"` |
+| `tries` | How often it tries before it gives up, or `unlimited` | 10* | `unlimited` | `unlimited` |
+| `rest_for` | How long it then sends nothing in this stream. Not with `tries: unlimited` | 15min* | | |
+| `each_try` | `send_again`, or first `reopen_session` or `restart_modem` | `send_again` | `send_again` | `restart_modem` [c] |
+| `ignores_waits` | Whether it asks although the network told it to wait | `false` | `false` | `true`* |
+
+\* Our own assumption, because we found no public source. [a] Default of the [AWS library for
+devices](https://aws.github.io/aws-iot-device-sdk-js-v2/browser/variables/mqtt.DEFAULT_RECONNECT_MAX_SEC.html). [b] and [c]
+Cases that the [GSMA
+describes](https://www.gsma.com/iot/annex-a-connection-efficiency-use-cases-informative-section/): picture frames that asked
+their server every 5 seconds, and home devices that restarted their modems "every minute or so".
+
+- **`reopen_session`** closes the data session of the stream and opens it again. **`restart_modem`** makes the phone disappear
+  without a word and register again, with all data sessions that it had. Then the burst goes out. The stream goes on afterwards where
+  it would be by then, but the other streams of these sessions start over.
+- **The wait for the answer begins with the try**, and not when the burst goes out. So the next try comes at its time also if
+  the session does not open again.
+- **If the network told the phone to wait**, because a [cell is full](#limits-of-the-network), the core has too much to do
+  (TS 24.501 §5.3.9) or the data session was refused for some time (TS 24.501 §6.4.1.4), the try comes when that is over.
+  With `ignores_waits: true`, it comes at its usual time.
+- **The failure ends with the stream.** When the [turn](#habits) is over, a step gives the phone other traffic, or the session
+  ends for another reason, the app stops trying. If its modem is just restarting, the phone still registers, and a session
+  that it has closed still opens again.
+- **What breaks the rules has a label.** Before a phone restarts its modem like this, or asks although it was told to wait, it
+  reports `Misbehaves`, and the [labels](datasets.md#labels) say what came of that. What a stubborn app does is allowed,
+  so it has none.
+
+A host does not answer if a [step makes it fail](#servers-that-fail), but also if anything else between the phone and the host loses
+packets, so apps react to [faults](#faults) of a link, a gNB or the core as well.
 
 ### Habits
 
@@ -2062,12 +2123,13 @@ The output shows the name of the step with everything that it does. This can go 
 | `change` | One random part of each message is different: a bit, an octet, a few octets more, or an earlier end |
 | `duplicate` | Messages arrive twice |
 | `restart` | A core function or gNB loses its state and starts again at once. Phones without a connection still hear a gNB that calls them |
-| `fail` | A gNB is off from one moment to the next, and tells nobody. See [gNBs that fail](#gnbs-that-fail) |
+| `fail` | A gNB is off from one moment to the next, and tells nobody. See [gNBs that fail](#gnbs-that-fail). Or a [server](#servers-that-fail) does not answer |
+| `answer_late` | A [server](#servers-that-fail) sends everything later |
 | `disconnect` | The N2 association of a gNB is lost with the messages under way, and both ends learn of it. With `for`, everything between the gNB and the AMF is lost for so long. Without it, the gNB connects again at once |
 
 For `restart`, `who` is `amf`, `ausf`, `udm`, `smf`, `nssf`, `pcf`, `eir`, a UPF or a gNB, and for `fail` and `disconnect` one gNB
-or a list of them. If the AMF restarts, all its N2 associations are lost too, which only the gNBs learn. For the other
-four, `who` is a link:
+or a list of them. If the AMF restarts, all its N2 associations are lost too, which only the gNBs learn. For `drop`, `delay`,
+`change` and `duplicate`, `who` is a link:
 
 | Key of `who` | Says | If absent |
 |---|---|---|
@@ -2153,6 +2215,22 @@ A few things to know:
 - A step with `fault: false` does the same, but the event tables take it for a part of the plan: nothing gets its label. So
   a link that is always slow, or a restart for maintenance, does not look like something to find. A `withdraw_slice` or
   `change_policy` with `fault: true` gets a label, for example if the operator makes a mistake.
+
+### Servers that fail
+
+A server in the data network, such as `internet` or one of your own [`servers`](#upfs-and-servers), can be gone or slow:
+
+```yaml
+timeline:
+  outage: {at: 5min, for: 10min, who: internet, do: fail}
+  slow: {at: 20min, for: 3min, who: internet, do: answer_late, by: 2s}
+```
+
+- With `fail`, nothing reaches the server and nothing comes from it. It forgets nothing, so a stream that it began goes on
+  after `for`, without what was due meanwhile.
+- With `answer_late`, all that it sends arrives later by `by`, also answers to a `ping`.
+- Without `for`, this goes on until the end.
+- What [apps do about it](#when-nobody-answers) depends on them.
 
 ### gNBs that fail
 

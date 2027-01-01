@@ -16,8 +16,10 @@ use rusty_core_ue as ue;
 use rusty_core_upf as upf;
 
 /// Each burst has 1,000 octets up and 9,000 down, so 10 kB in each second.
+// Its app goes on whatever gets lost, so that what comes shows when data is there.
 const TRAFFIC: &str = "traffic: {data: {every: 1s, uplink: {packets: 10, octets: 100}, \
-                       downlink: {packets: 90, octets: 100}}}";
+                       downlink: {packets: 90, octets: 100}, \
+    on_failure: {like: patient, answer_within: 1h}}}";
 
 /// Phones with this contract, which begin to send at 2 s.
 fn with(data: &str, network: &str, timeline: &str, stop: u32) -> String {

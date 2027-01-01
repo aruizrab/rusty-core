@@ -130,7 +130,7 @@ fn only_broken_devices_register_again_and_again() {
     assert_eq!(log.times("b-", misbehaves).len(), 0);
     assert_eq!(log.times("c-", misbehaves).len(), 0);
     for group in ["a-", "b-", "c-"] {
-        assert!(!log.times(group, misses_answer).is_empty());
+        assert_ne!(log.times(group, misses_answer), [] as [u64; 0]);
     }
     // Whoever did not give up gets an answer soon.
     for group in ["a-", "b-"] {
@@ -158,7 +158,7 @@ fn a_server_fails_alone() {
             "groups:\n{}{START}  outage: {{at: 5min, for: 2min, who: {server}, do: fail}}\n",
             groups.concat()
         ));
-        assert!(!log.times(fails, misses_answer).is_empty());
+        assert_ne!(log.times(fails, misses_answer), [] as [u64; 0]);
         assert_eq!(log.times(goes_on, misses_answer).len(), 0);
     }
 }
