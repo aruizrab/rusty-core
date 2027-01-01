@@ -224,6 +224,96 @@ fn a_share_only_needs_a_delay_on_links_that_there_are() {
     assert!(problem(west, "interface: n3, from: central", share).is_some());
 }
 
+/// On N6, a server at one of the ends says which links it is about.
+#[test]
+fn a_share_on_n6_only_needs_a_delay_to_that_server() {
+    let share = "delay: \"200%\"";
+    let n6 = "limits: {links: {n6: {delay: 10ms}}}";
+    let own = |name| [(name, n6), ("west", "limits: {cell: {delay: 1ms}}")];
+    for who in ["from: cache", "to: cache", "from: edge, to: cache"] {
+        let who = format!("interface: n6, {who}");
+        // Only edge reaches this server.
+        assert_eq!(problem(own("edge"), &who, share), None, "{who}");
+        assert!(problem(own("central"), &who, share).is_some(), "{who}");
+    }
+    assert!(problem(own("edge"), "interface: n6, to: internet", share).is_some());
+    assert!(problem(own("edge"), "interface: n6", share).is_some());
+}
+
+/// What is wrong anywhere is wrong too where no link is.
+#[test]
+fn a_step_for_no_link_is_checked_as_well() {
+    let yaml = EXAMPLE
+        .replacen("    central:\n", "    central:\n      gnbs: []\n", 1)
+        .replacen("      gnbs: [west]\n", "", 1);
+    let who = "{interface: n3, from: central}";
+    let step = format!("\ntimeline:\n  x: {{at: 20s, who: {who}, do: change_limits, queue: 1B}}\n");
+    let problems = Scenario::parse(&yaml.replacen("\ntimeline:\n", &step, 1)).unwrap_err();
+    let short = &problems[0].message;
+    assert!(short.starts_with("a queue needs at least 2kB"), "{short}");
+}
+
+/// Of very many links, the one that is different counts, wherever it is.
+#[test]
+fn a_single_link_among_many_is_checked() {
+    let with = |different: &str, change: &str| {
+        let upfs: Vec<_> = (0..20)
+            .map(|upf| {
+                let queue = if upf == 11 { different } else { "1MB" };
+                format!("    u{upf}: {{limits: {{links: {{n3: {{queue: {queue}}}}}}}}}\n")
+            })
+            .collect();
+        let gnbs: Vec<_> = (1..=20)
+            .map(|gnb| {
+                let id = format!("id: {gnb:06}/24, tracking_area: \"000001\"");
+                format!("  g{gnb}: {{{id}, limits: {{links: {{n3: {{delay: 2ms}}}}}}}}\n")
+            })
+            .collect();
+        let yaml = format!(
+            "format: 2\nseed: 1\nnetwork:\n  plmn: 999-70\n  slices: [\"1\"]\n  upfs:\n{}gnbs:\n{}\
+             limits: {{links: {{n3: {{rate: 1Gbps}}}}}}\nphones: {{}}\ntimeline:\n  \
+             x: {{at: 1s, for: 1s, who: {{interface: n3}}, do: change_limits, {change}}}\n\
+             capture: {{interfaces: []}}\nstop: {{at: 3s}}\n",
+            upfs.concat(),
+            gnbs.concat()
+        );
+        Scenario::parse(&yaml)
+            .err()
+            .map(|all| all[0].message.clone())
+    };
+    assert_eq!(with("1MB", "queue: \"1%\""), None);
+    let short = with("100kB", "queue: \"1%\"").unwrap();
+    assert!(short.starts_with("a queue needs at least 2kB"), "{short}");
+    let none = with("none", "queue: \"1%\"").unwrap();
+    assert_eq!(
+        none,
+        "the link between g1 and u11 usually has no `queue`, so there is no share of it"
+    );
+}
+
+/// A gNB can leave the rate to its UPF, as it can leave it to the section.
+#[test]
+fn a_queue_of_a_gnb_can_go_with_the_rate_of_its_upf() {
+    let parse = |upf: &str| {
+        let upf = format!("    {upf}:\n      limits: {{links: {{n3: {{rate: 1Gbps}}}}}}\n");
+        let name = upf.lines().next().unwrap().to_owned() + "\n";
+        let yaml = EXAMPLE.replacen(&name, &upf, 1);
+        let yaml = yaml.replacen("    central:\n", "    central:\n      gnbs: [east]\n", 1);
+        let west = "  west:\n    limits: {links: {n3: {queue: 1MB}}}\n";
+        Scenario::parse(&yaml.replacen("  west:\n", west, 1))
+    };
+    let scenario = parse("edge").unwrap();
+    let mut edge = scenario.network.upfs.iter();
+    let edge = edge.find_map(|(_, upf)| upf.limits.as_ref()).unwrap();
+    let link = edge.n3_to.values().next().unwrap();
+    assert!(link.rate.is_some());
+    assert_eq!(link.queue, Some(1_000_000));
+
+    // The other one does not reach it.
+    let problems = parse("central").unwrap_err();
+    assert!(problems[0].message.starts_with("nothing ever waits here"));
+}
+
 /// The keys mean the same as for all links, so what is wrong there is wrong here.
 #[test]
 fn a_queue_of_a_upf_needs_a_rate() {

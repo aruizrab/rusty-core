@@ -82,8 +82,8 @@ pub(super) type UpfFiles = Spanned<BTreeMap<Name, Spanned<UpfFile>>>;
 pub(super) type ServerFiles = BTreeMap<Name, Spanned<ServerFile>>;
 
 /// Some of the UPFs of a file, a bit for each in the order of their names.
-#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct UpfSet([u64; MAX_UPFS.div_ceil(64)]);
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct UpfSet([u64; MAX_UPFS.div_ceil(64)]);
 
 impl UpfSet {
     fn insert(&mut self, upf: usize) {
@@ -244,11 +244,6 @@ impl File {
     fn reach(&self) -> Option<&Reach> {
         let upfs = self.upfs().filter(|upfs| upfs.len() <= MAX_UPFS)?;
         Some(self.reach.get_or_init(|| Reach::new(upfs)))
-    }
-
-    /// The UPFs that reach a gNB, or `None` if all do because the file does not list any.
-    pub(super) fn upfs_of(&self, gnb: &Name) -> Option<UpfSet> {
-        Some(self.reach()?.gnbs.of(gnb.as_str()))
     }
 
     /// Whether packets go directly between a UPF and a gNB, or a server.

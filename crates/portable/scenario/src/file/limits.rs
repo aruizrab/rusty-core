@@ -663,10 +663,17 @@ impl File {
                 (limits.links.each().into_iter()).map(|(on, link)| (on, link, &usual.links)),
             );
         }
-        let gnbs = self.gnbs.values();
-        let own: Vec<_> = gnbs
-            .filter_map(|gnb| Some((gnb.limits.as_ref()?, gnb.limits(&usual))))
-            .collect();
+        let gnbs = self.gnbs.iter().filter_map(|(name, gnb)| {
+            let (written, mut limits) = (gnb.limits.as_ref()?, gnb.limits(&usual));
+            // What the gNB does not say itself, a UPF can say.
+            if written.links.n3.queue.is_some()
+                && let Some(link) = self.n3_with_rate(name, gnb, &usual)
+            {
+                limits.links.insert(FaultInterface::N3, link);
+            }
+            Some((written, limits))
+        });
+        let own: Vec<_> = gnbs.collect();
         for (written, limits) in &own {
             written.cell.check(&limits.cell, problems);
             links.extend(
@@ -692,6 +699,16 @@ impl File {
 }
 
 impl File {
+    /// What a gNB has on N3 to a UPF, if there is one to which it has a rate.
+    fn n3_with_rate(&self, name: &Name, gnb: &GnbFile, usual: &Limited) -> Option<LinkLimits> {
+        let upfs = self.upfs().into_iter().flatten();
+        let mut links = upfs
+            .filter(|(upf, _)| self.is_connected(upf, name))
+            .map(|(_, upf)| Self::usual_link(usual, FaultInterface::N3, Some(&upf.value)))
+            .map(|of_upf| gnb.n3_limits(of_upf));
+        links.find(|link| link.rate.is_some())
+    }
+
     /// What the links of a UPF can carry, if that is not what holds for every UPF.
     pub(super) fn limits_of_upf(&self, upf: &UpfFile) -> Option<UpfLimits> {
         let usual = self.usual_limits().all;
