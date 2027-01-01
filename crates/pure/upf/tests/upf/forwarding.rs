@@ -396,7 +396,7 @@ fn a_packet_that_does_not_fit_in_a_tunnel_is_dropped() {
     upf.drops_downlink(packet, Some(id), DropReason::TooLong);
 }
 
-/// The UPF drops packets for the phone until the SMF knows the gNB, and again later.
+/// The SMF can have packets for the phone dropped, then forwarded, and dropped again.
 #[test]
 fn the_action_of_a_rule_decides() {
     let mut upf = Running::with(|request| request.fars[1] = far(DOWNLINK.into()));

@@ -845,12 +845,11 @@ fn the_rules_carry_traffic() {
     let sent = std::mem::take(&mut network.user_traffic);
     assert_eq!(sent, [(INTERNET, on_n6(request))]);
 
-    let answer = on_n6(answer);
-    network.arrive_at_upf(INTERNET, answer.clone());
+    // The answer waits until the UPF knows the tunnel of the gNB.
+    network.arrive_at_upf(INTERNET, on_n6(answer));
     assert_eq!(network.user_traffic, []);
     modify(&mut network, session, 77).unwrap();
     network.settle();
-    network.arrive_at_upf(INTERNET, answer);
     let [(GNB, upf::Message::N3(datagram))] = &network.user_traffic[..] else {
         panic!("{:?}", network.user_traffic);
     };

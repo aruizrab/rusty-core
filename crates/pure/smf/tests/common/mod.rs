@@ -391,7 +391,7 @@ pub(crate) fn new_session() -> NewSession {
             },
             CreateFar {
                 id: FarId(2),
-                action: ApplyAction::DROP,
+                action: ApplyAction::BUFF,
                 forwarding: None,
                 bar: None,
             },
