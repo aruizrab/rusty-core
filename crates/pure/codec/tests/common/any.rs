@@ -17,8 +17,9 @@ use rusty_core_codec::{
     ngap, rrc,
     sbi::Challenge,
     session::{
-        Ambr, Arp, ArpPriority, BitRate, CheckedRate, CheckedRates, FiveQi, FlowRates, Protected,
-        Protection, SecurityPolicy, SessionType, SscMode, TrafficProtection,
+        Ambr, Arp, ArpPriority, BitRate, CheckedRate, CheckedRates, FiveQi, FlowRates,
+        PriorityLevel, Protected, Protection, SecurityPolicy, SessionType, SscMode,
+        TrafficProtection,
     },
     xnap,
 };
@@ -339,14 +340,24 @@ pub(crate) fn setup_request_transfer() -> impl Strategy<Value = ngap::SetupReque
         may_preempt,
         preemptable,
     });
-    let flow = (flow(0), five_qi(), of(flow_rates(ngap_rate())), arp).prop_map(
-        |(id, five_qi, rates, arp)| ngap::QosFlow {
+    let priority = of((1..=127_u8).prop_map(|level| PriorityLevel::new(level).unwrap()));
+    let flow = (
+        flow(0),
+        five_qi(),
+        priority,
+        of((flow_rates(ngap_rate()), any::<bool>())),
+        arp,
+    )
+        .prop_map(|(id, five_qi, priority, rates, arp)| ngap::QosFlow {
+            priority,
             id,
             five_qi,
-            rates: rates.filter(|_| !five_qi.has_no_guaranteed_rate()),
+            rates: rates
+                .map(|it| it.0)
+                .filter(|_| !five_qi.has_no_guaranteed_rate()),
+            notifies: rates.is_some_and(|it| it.1) && !five_qi.has_no_guaranteed_rate(),
             arp,
-        },
-    );
+        });
     (
         of(ngap_ambr()),
         tunnel(),
@@ -398,6 +409,12 @@ pub(crate) fn modify_response_transfer() -> impl Strategy<Value = ngap::ModifyRe
         flows,
         failed_flows,
     })
+}
+
+pub(crate) fn notify_transfer() -> impl Strategy<Value = ngap::NotifyTransfer> {
+    let kept = vec((flow(0), any::<bool>()), 0..=64);
+    let released = vec((flow(0), cause()), 0..=64);
+    (kept, released).prop_map(|(kept, released)| ngap::NotifyTransfer { kept, released })
 }
 
 pub(crate) fn modify_indication_transfer() -> impl Strategy<Value = ngap::ModifyIndicationTransfer>
@@ -995,17 +1012,22 @@ fn session_message() -> impl Strategy<Value = ngap::Message> {
                 .into()
             }
         ),
-        (ue_ids(), of(session_items()), of(location())).prop_map(
-            |((amf_ue_id, ran_ue_id), released, location)| {
+        (
+            ue_ids(),
+            of(session_items()),
+            of(session_items()),
+            of(location())
+        )
+            .prop_map(|((amf_ue_id, ran_ue_id), notified, released, location)| {
                 ngap::PduSessionResourceNotify {
                     amf_ue_id,
                     ran_ue_id,
+                    notified,
                     released,
                     location,
                 }
                 .into()
-            }
-        ),
+            }),
     ]
 }
 
@@ -2127,9 +2149,10 @@ fn xnap_modification() -> impl Strategy<Value = xnap::Message> {
         of(tunnel()),
         setup_request_transfer(),
         any::<bool>(),
+        vec(flow(1), 0..=64),
     )
         .prop_map(
-            |(session, uplink, transfer, has_flows)| xnap::SessionToChange {
+            |(session, uplink, transfer, has_flows, released)| xnap::SessionToChange {
                 session,
                 ambr: transfer.ambr,
                 uplink,
@@ -2138,6 +2161,7 @@ fn xnap_modification() -> impl Strategy<Value = xnap::Message> {
                 } else {
                     Vec::new()
                 },
+                released,
             },
         );
     let change = (

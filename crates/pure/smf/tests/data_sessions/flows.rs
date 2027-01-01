@@ -7,7 +7,10 @@ use rusty_core_codec::{
         Direction, FlowChange, FlowDescription, Matches, ModificationCommandReject, PacketFilter,
         QosRule, RuleChange,
     },
-    ngap::{CauseNas, ModifyRequestTransfer, QosFlow, SetupRequestTransfer},
+    ngap::{
+        CauseNas, ModifyRequestTransfer, ModifyResponseTransfer, NotifyTransfer, QosFlow,
+        SetupRequestTransfer, SetupResponseTransfer,
+    },
     pfcp::{CreatePdr, SourceInterface, UrrId},
     sbi::npcf::{self, Counting, CreateSmPolicy, FlowRule, Monitoring, SmPolicy, UpdateNotify},
     session::{BitRate, FlowRates, PacketsOf},
@@ -37,6 +40,7 @@ fn game(port: u16) -> FlowRule {
         packets: vec![packets(port)],
         qos: qos(7),
         rates: None,
+        notifies: false,
     }
 }
 
@@ -51,6 +55,7 @@ fn call(port: u16, kbps: u64) -> FlowRule {
             maximum_downlink: rate(kbps * 2),
             maximum_uplink: rate(kbps * 2),
         }),
+        notifies: true,
         ..game(port)
     }
 }
@@ -257,9 +262,11 @@ fn told(sent: Message) -> Told {
 
 fn gnb_flow(number: u8, rule: &FlowRule) -> QosFlow {
     QosFlow {
+        priority: None,
         id: flow(number),
         five_qi: rule.qos.five_qi,
         rates: rule.rates,
+        notifies: rule.notifies,
         arp: rule.qos.arp,
     }
 }
@@ -658,5 +665,201 @@ fn nothing_passes_in_any_flow_once_the_pcf_stops_it() {
         assert_eq!(open(&core), (0, 3));
         change(&mut core, context, false, &[]);
         assert_eq!(open(&core), (3, 3));
+    }
+}
+
+/// Why a gNB does not serve these flows.
+fn no_room(flows: &[u8]) -> Vec<(Qfi, Cause)> {
+    let cause = Cause::RadioNetwork(CauseRadioNetwork::RadioResourcesNotAvailable);
+    let flows = flows.iter().map(|flow| Qfi::new(*flow).unwrap());
+    flows.map(|flow| (flow, cause)).collect()
+}
+
+fn gnb_let_go(flows: &[u8]) -> FromGnb {
+    let notice = NotifyTransfer {
+        kept: vec![(Qfi::new(1).unwrap(), false)],
+        released: no_room(flows),
+    };
+    FromGnb::Notified(notice.encode().unwrap())
+}
+
+/// TS 23.502 §4.3.3.2, step 1e. The packets go in the ordinary flow then.
+#[test]
+fn a_flow_that_the_gnb_lets_go_ends_everywhere() {
+    let flows = vec![call(500, 64), game(600)];
+    let (mut core, context, _) = Core::opened_with(flows.clone());
+    let sent = core.gnb_answers(context, gnb_let_go(&[2]));
+    let [sent] = <[_; 1]>::try_from(sent).unwrap();
+    let told = told(sent);
+    assert_eq!(told.phone.0, [2]);
+    assert_eq!(told.gnb, (vec![2], vec![gnb_flow(3, &game(600))]));
+    // Nothing more goes to the phone in it, but what is on its way from there still counts.
+    assert_eq!(core.directions(), (vec![2, 3, 1], vec![3, 1]));
+    assert_eq!(core.both_change(context), []);
+    core.network.run(Duration::ZERO);
+    assert_eq!(core.directions(), (vec![3, 1], vec![3, 1]));
+    let reported = core.reported();
+    let [Event::DataSessionChanged { flows: left, .. }] = &reported[..] else {
+        panic!("{reported:?}");
+    };
+    assert_eq!(left.len(), 1);
+    // The gNB says it again, or something about a flow that is not there.
+    assert_eq!(core.gnb_answers(context, gnb_let_go(&[2, 9])), []);
+
+    // When the PCF decides anew, the SMF tries again.
+    let told = core.want_flows(context, 50, flows).unwrap();
+    assert_eq!(told.gnb.1.len(), 2);
+}
+
+/// The rest of a change goes on, and a phone that comes back gets another chance.
+#[test]
+fn a_flow_without_room_does_not_hold_up_the_rest() {
+    let (mut core, context, _) = Core::opened_with(vec![]);
+    let flows = vec![call(500, 64), game(600)];
+    core.want_flows(context, 100, flows).unwrap();
+    let half = ModifyResponseTransfer {
+        flows: vec![Qfi::new(1).unwrap(), Qfi::new(3).unwrap()],
+        failed_flows: no_room(&[2]),
+    };
+    let half = FromGnb::Modified(half.encode().unwrap());
+    let sent = core.gnb_answers(context, half);
+    let [sent] = <[_; 1]>::try_from(sent).unwrap();
+    let left = told(sent);
+    assert_eq!(left.phone.0, [2]);
+    assert_eq!(left.gnb, (vec![2], vec![gnb_flow(3, &game(600))]));
+    assert!(matches!(
+        core.reported()[..],
+        [Event::DataSessionNotChanged {
+            reason: rusty_core_smf::ChangeFailure::Gnb(Some(_)),
+            ..
+        }]
+    ));
+    // The phone answers the first command too, which says nothing about the second one.
+    assert_eq!(core.phone_changed(context), []);
+    assert_eq!(core.reported(), []);
+    assert_eq!(core.both_change(context), []);
+    core.network.run(Duration::ZERO);
+    assert_eq!(core.directions(), (vec![3, 1], vec![3, 1]));
+
+    core.suspend(context);
+    core.sent();
+    core.activate(context);
+    let Some(ToGnb::SetUp(for_gnb)) = core.updated().0.unwrap().gnb else {
+        panic!("no tunnel");
+    };
+    let for_gnb = SetupRequestTransfer::decode(&for_gnb.0).unwrap();
+    assert_eq!(for_gnb.flows[1..], [gnb_flow(3, &game(600))]);
+    core.sent();
+    let sent = core.gnb_answers(context, gnb_is_ready());
+    let [again] = <[_; 1]>::try_from(sent).unwrap();
+    let again = told(again);
+    assert_eq!(again.gnb.1.len(), 2);
+}
+
+/// The phone has not confirmed yet that the flow ended, but the gNB has ended it.
+#[test]
+fn a_flow_that_the_gnb_has_ended_already_can_be_refused() {
+    let one = || vec![call(500, 64)];
+    let (mut core, context, _) = Core::opened_with(one());
+    let other = core.want_flows(context, 50, vec![call(600, 64)]).unwrap();
+    assert_eq!(other.gnb.0, [2]);
+    assert_eq!(core.gnb_answers(context, super::policy::gnb_changed()), []);
+    // The PCF wants the first one again, and the gNB lets the other one go.
+    assert_eq!(core.want_flows(context, 50, one()), None);
+    let sent = core.gnb_answers(context, gnb_let_go(&[3]));
+    let [sent] = <[_; 1]>::try_from(sent).unwrap();
+    assert_eq!(told(sent).gnb, (vec![3], vec![gnb_flow(2, &call(500, 64))]));
+    let refusal = ModifyResponseTransfer {
+        flows: vec![Qfi::new(1).unwrap()],
+        failed_flows: no_room(&[2]),
+    };
+    let sent = core.gnb_answers(context, FromGnb::Modified(refusal.encode().unwrap()));
+    let [sent] = <[_; 1]>::try_from(sent).unwrap();
+    assert_eq!(told(sent).gnb, (vec![2, 3], vec![]));
+    // The phone answers all three commands.
+    core.phone_changed(context);
+    core.phone_changed(context);
+    assert_eq!(core.both_change(context), []);
+    core.network.run(Duration::ZERO);
+    assert_eq!(core.directions(), (vec![1], vec![1]));
+}
+
+/// Also if the gNB says so when it sets the session up (TS 38.413 §8.2.1.2).
+#[test]
+fn a_new_session_does_without_a_flow_that_finds_no_room() {
+    let (mut core, context, _) = Core::opened_with(vec![call(500, 64)]);
+    core.suspend(context);
+    core.activate(context);
+    core.sent();
+    let FromGnb::SetUp(ready) = gnb_is_ready() else {
+        panic!("not ready");
+    };
+    let mut ready = SetupResponseTransfer::decode(&ready.0).unwrap();
+    ready.failed_flows = no_room(&[2]);
+    let ready = FromGnb::SetUp(ready.encode().unwrap());
+    let sent = core.gnb_answers(context, ready);
+    let [sent] = <[_; 1]>::try_from(sent).unwrap();
+    let told = told(sent);
+    assert_eq!((told.phone.0, told.gnb), (vec![2], (vec![2], vec![])));
+    assert_eq!(core.both_change(context), []);
+    core.network.run(Duration::ZERO);
+    assert_eq!(core.directions(), (vec![1], vec![1]));
+}
+
+/// TS 23.501 §5.7.2.4.1a. The flow stays as it is.
+#[test]
+fn an_operator_learns_which_rates_a_gnb_keeps() {
+    let (mut core, context, _) = Core::opened_with(vec![call(500, 64), game(600)]);
+    core.reported();
+    for is_kept in [false, true] {
+        let notice = NotifyTransfer {
+            // The others have no guaranteed rate, or do not exist.
+            kept: [2, 3, 9]
+                .map(|it| (Qfi::new(it).unwrap(), is_kept))
+                .to_vec(),
+            released: vec![],
+        };
+        let notice = FromGnb::Notified(notice.encode().unwrap());
+        assert_eq!(core.gnb_answers(context, notice), []);
+        let reported = core.reported();
+        let [
+            Event::GuaranteeChanged {
+                name,
+                flow,
+                is_kept: reported,
+                ..
+            },
+        ] = &reported[..]
+        else {
+            panic!("{reported:?}");
+        };
+        assert_eq!((&**name, flow.get(), *reported), ("500", 2, is_kept));
+    }
+}
+
+/// A gNB that takes a flow keeps its rate, whatever was before.
+#[test]
+fn a_rate_is_kept_again_once_a_gnb_takes_the_flow_anew() {
+    let news = |core: &mut Core| {
+        let reported = core.reported().into_iter();
+        let news = reported.filter_map(|event| match event {
+            Event::GuaranteeChanged { flow, is_kept, .. } => Some((flow.get(), is_kept)),
+            _ => None,
+        });
+        news.collect::<Vec<_>>()
+    };
+    let (mut core, context, _) = Core::opened_with(vec![call(500, 64), call(600, 64)]);
+    let notice = NotifyTransfer {
+        kept: vec![(Qfi::new(2).unwrap(), false)],
+        released: vec![],
+    };
+    core.gnb_answers(context, FromGnb::Notified(notice.encode().unwrap()));
+    assert_eq!(news(&mut core), [(2, false)]);
+    for expected in [vec![(2, true)], vec![]] {
+        core.suspend(context);
+        core.activate(context);
+        core.sent();
+        core.gnb_answers(context, gnb_is_ready());
+        assert_eq!(news(&mut core), expected);
     }
 }

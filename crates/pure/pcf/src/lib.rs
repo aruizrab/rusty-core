@@ -71,7 +71,7 @@ use rusty_core_codec::{
         nsmf::SmContextRef,
         nudm::DefaultQos,
     },
-    session::{Ambr, BitRate, FiveQi},
+    session::{Ambr, BitRate, FiveQi, PriorityLevel},
 };
 use rusty_core_node::{Ctx, HideKeys, Input, Node, NodeId};
 use rusty_core_types::{PduSessionId, SmallMap, Snssai, Supi, collections::BTreeMap};
@@ -93,6 +93,9 @@ pub struct Change {
     pub downlink: Option<BitRate>,
     /// How its first flow is treated.
     pub five_qi: Option<FiveQi>,
+    /// Whether its first flow goes before others in a full cell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<PriorityLevel>,
 }
 
 impl Change {
@@ -105,6 +108,7 @@ impl Change {
             },
             default_qos: DefaultQos {
                 five_qi: self.five_qi.unwrap_or(default_qos.five_qi),
+                priority: self.priority.or(default_qos.priority),
                 ..default_qos
             },
         }
@@ -192,6 +196,7 @@ impl HideKeys for Command {
                         uplink: _,
                         downlink: _,
                         five_qi: _,
+                        priority: _,
                     },
             }
             | Self::Revert { slice: _ }

@@ -87,7 +87,7 @@ pub use messages::{
 };
 pub use modification::{
     ModifyConfirmTransfer, ModifyIndicationTransfer, ModifyRequestTransfer, ModifyResponseTransfer,
-    SessionToModify,
+    NotifyTransfer, SessionToModify,
 };
 pub use path_switch::{PathNotSwitchedTransfer, PathSwitchTransfer, PathSwitchedTransfer};
 pub use reset::{ConnectionIds, ResetType};

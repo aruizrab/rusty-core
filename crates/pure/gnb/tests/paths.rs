@@ -2072,9 +2072,9 @@ mod second {
         assert_eq!(done, ["other gets 1 in 50", "other gets 2 in 50"]);
     }
 
-    /// The first gNB wants only some flows, so the other packets are lost.
+    /// The first gNB wants only some flows, so the other packets go back in one of these.
     #[test]
-    fn packets_of_flows_that_nobody_wants_do_not_go_back() {
+    fn packets_go_back_in_a_flow_that_the_first_gnb_wants() {
         let mut bench = serving();
         bench.phone(PHONE, Uplink::Release);
         assert_eq!(upf(&mut bench, packet(1, 1)), [""; 0]);
@@ -2087,7 +2087,7 @@ mod second {
             diagnostics: None,
         };
         let done = says(&mut bench, OTHER_GNB, confirm);
-        assert_eq!(done, ["lost, BetweenGnbs"]);
+        assert_eq!(done, ["other gets 1 in 50"]);
     }
 
     /// So many packets wait for the first gNB to say where it wants them, and not more.
@@ -2165,6 +2165,7 @@ mod second {
             ambr: None,
             uplink: None,
             flows: vec![flow(1, 8)],
+            released: vec![],
         }];
         let done = xn(&mut bench, OTHER_GNB, request);
         let is_refused = |did: &Did| {
