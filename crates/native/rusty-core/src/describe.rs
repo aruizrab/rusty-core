@@ -1290,6 +1290,13 @@ fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
             session, reason, ..
         } => {
             let reason = match reason {
+                ChangeFailure::Gnb(Some(ngap::Cause::RadioNetwork(
+                    ngap::CauseRadioNetwork::ReleaseDueToPreEmption,
+                ))) => {
+                    return format!(
+                        "changes session {session} of a phone once more, because the gNB ended a flow for a more important one"
+                    );
+                }
                 ChangeFailure::Gnb(Some(cause)) => format!("the gNB refused: {cause}"),
                 ChangeFailure::Gnb(None) => "the gNB did only a part of it".to_owned(),
                 ChangeFailure::Phone(cause) => format!("the phone refused: {cause:?}"),

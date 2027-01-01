@@ -15,7 +15,7 @@ use serde_saphyr::Location;
 use super::drawn::{self, EachTimeSchema, drawn, problem_of};
 use super::functions::{FunctionChangeFile, FunctionFile, Room};
 use super::values::{Rate, Size};
-use super::{File, GnbFile, NO_XN, Problems, Time, place, present, without_default};
+use super::{File, GnbFile, NO_XN, Problems, SchemaMap, Time, place, present, without_default};
 use crate::{
     CellChange, CellLimits, FaultInterface, Limited, LinkChange, LinkLimits, Name, NetworkLimits,
     NewLimit,
@@ -45,7 +45,7 @@ pub(super) struct LimitsFile {
     /// How much time the core functions need, by their names: `amf`, `ausf`, `udm`, `smf`, `nssf`, `pcf`, `eir`, `nsacf`, and
     /// the UPFs.
     #[serde(default)]
-    #[schemars(with = "BTreeMap<Name, FunctionFile>")]
+    #[schemars(with = "SchemaMap<Name, FunctionFile>")]
     pub(super) functions: BTreeMap<Name, Spanned<FunctionFile>>,
     /// A limit counts as full when it drops something, or when something waits there for longer than this.
     #[serde(default, deserialize_with = "present")]

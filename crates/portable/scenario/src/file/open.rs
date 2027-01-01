@@ -281,7 +281,7 @@ fn lines(yaml: &str) -> u64 {
 
 /// Adds `new` to `all`, and reports the names that are there already. `what` says what an old and a new
 /// one with the same name are.
-fn extend<T, N: Ord + Display>(
+fn extend<T, N: Ord + Clone + Display>(
     what: impl Fn(&T, &T) -> &'static str,
     all: &mut BTreeMap<N, T>,
     new: Section<T, N>,

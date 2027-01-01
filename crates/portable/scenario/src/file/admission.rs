@@ -2,7 +2,6 @@
 
 use std::num::NonZeroU32;
 
-use rusty_core_types::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -16,7 +15,7 @@ use crate::{Nsacf, SliceLimits, spanned::Spanned};
 #[schemars(rename = "Nsacf")]
 pub(super) struct NsacfFile {
     /// The slices that can be full.
-    #[schemars(with = "BTreeMap<SliceText, SliceLimitsFile>", extend("minProperties" = 1))]
+    #[schemars(with = "crate::file::SchemaMap<SliceText, SliceLimitsFile>", extend("minProperties" = 1))]
     slices: Spanned<BySlice<SliceLimitsFile>>,
 }
 
