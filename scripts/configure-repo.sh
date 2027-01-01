@@ -50,13 +50,15 @@ echo "Workflows: read-only default token, may open the release pull request"
 gh api --silent -X PUT "$repo/actions/permissions/workflow" \
   -f default_workflow_permissions=read -F can_approve_pull_request_reviews=true
 
-echo "Protection of main"
-id=$(gh api "$repo/rulesets" --jq '.[] | select(.name == "Protect main") | .id')
-if [[ -n $id ]]; then
-  gh api --silent -X PUT "$repo/rulesets/$id" --input .github/ruleset-main.json
-else
-  gh api --silent -X POST "$repo/rulesets" --input .github/ruleset-main.json
-fi
+echo "Protection of main and of the release branches"
+for file in .github/ruleset-main.json .github/ruleset-release.json; do
+  id=$(gh api "$repo/rulesets" | jq --arg name "$(jq -r .name "$file")" '.[] | select(.name == $name) | .id')
+  if [[ -n $id ]]; then
+    gh api --silent -X PUT "$repo/rulesets/$id" --input "$file"
+  else
+    gh api --silent -X POST "$repo/rulesets" --input "$file"
+  fi
+done
 
 echo "Event of the release guard"
 id=$(gh api "$repo/actions/policies" --jq '.policies[] | select(.name == "Allow the release guard") | .id')

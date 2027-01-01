@@ -8,6 +8,91 @@ says how a new section is made.
 
 ## [Unreleased]
 
+## [0.9.0] - 2027-01-01
+
+A full cell sends [what is more important first](docs/scenarios.md#who-goes-first-in-a-full-cell), such as calls before downloads, and
+guarantees [no more than it carries](docs/scenarios.md#who-gets-in-when-a-cell-is-full). Steps can
+[change what phones send and get](docs/scenarios.md#other-traffic-during-a-run) during a run. A single UPF can have
+[limits of its own](docs/scenarios.md#limits-of-the-network), for example a short delay for one near the gNBs. New
+[measurements](docs/datasets.md#measurements) say how long packets were under way between the UPF and the phones.
+
+**If you used 0.8.0:**
+
+- **Scenario files** stay in `format: 2`, but the same file can give another result than before, without a message. What was fixed can change a run:
+  answers right after a data session opens, a handover at about the time when the policy or the flows of the phone change, and a handover soon
+  after a flow ended. Nothing in the file has to change for that. Look at these parts of your files:
+  - **Flows with a guaranteed rate** in a cell with a limit for `downlink` or `uplink`. They go first, up to that rate, and nothing switches
+    that off. If a cell has no room for the guaranteed rates of all flows, it refuses some of these flows, also if they send little.
+    Their streams then share the ordinary flow. Before, it let in all of them, but did not prefer them. Look for `FlowRefused` of
+    the gNB in the events, and for `RateNotKept` if a step makes the cell smaller.
+  - **Another `five_qi`** in a flow or a step `change_policy`, if packets have to wait in a cell. It says now what goes first. Before, it changed nothing
+    there. To keep the old order for a flow without a guaranteed rate, or for such a step, write `serving_priority: 90` next to it, which is what the usual 5QI 9 has.
+  - **Steps that [wait](docs/scenarios.md#waiting-for-something-to-happen) without a `name`.** They also count the new rows below, so they can begin too early.
+    Say with `name` which row you mean. Above all, this is about `kind: limit` in a cell with a limit of `phones`, which has the new rows `Refused`. With `limit: phones` and one cell as
+    `node`, there were only `Full`, when the cell turned a first phone away, and `Free`, and they take turns. The event tables of a run with 0.8.0 show
+    which of them was the last before the step starts to wait:
+    - **None or `Free`,** such as from the start of the run: no `nth` becomes `name: Full`, `nth: 2` becomes `name: Free`, and `nth: 3`
+      becomes `name: Full, nth: 2`.
+    - **`Full`,** which can only be with `at`, `after` or `with`: no `nth` becomes `name: Free`, `nth: 2` becomes `name: Full`, and `nth: 3` becomes
+      `name: Free, nth: 2`.
+  - **Steps that wait for `Dropped` or `Buffered` of a UPF,** with `kind: reported`. The UPF now keeps what comes before it knows
+    the tunnel of the gNB, and reports `Buffered` for it. Before, it dropped that. So a step that waits for `Dropped` can begin later or never, and one that waits
+    for `Buffered`, such as for a packet to a phone that sleeps, can begin too early. Let the last one wait only from a moment when the data sessions are
+    open, with `at` or `after`.
+- **`validate` refuses** a step now that waits for the limit of a link between a UPF and a gNB or server that it does not reach. It never began.
+- **Events:** the columns stay the same. But there are other rows, also with the same seed:
+  - New are rows of the kind `measured` if phones send or get user packets, `Refused` if a cell turns phones away, and `Carry` if a step changes
+    `downlink` or `uplink` of a cell.
+  - The first answers in a new data session can arrive now where they got lost before, so the rows after that change too. In the examples of 0.8.0,
+    `busy-core`, `faults` and `first-dataset` have such answers.
+  - Some messages have other content, in `octets` or `data`, for example those with which the SMF opens a data session at the UPF, and those about
+    [flows of their own](docs/scenarios.md#flows-of-their-own), also without a guaranteed rate.
+- **Snapshots** that 0.8.0 saved cannot be restored.
+
+Everything that is new or different:
+- Steps can change what phones send and get during a run: `change_traffic` gives them other streams or none, for a while with
+  `for`, and `resume_habits` lets them go on with their own, as if nothing had happened. Single phones in `phones` can
+  have traffic this way too. See [Other traffic during a run](docs/scenarios.md#other-traffic-during-a-run) and the
+  example `scenarios/show.yaml`.
+- A full cell sends what is more important first. `serving_priority` and `five_qi` in a contract, a flow or a step
+  `change_policy` say [what goes first](docs/scenarios.md#who-goes-first-in-a-full-cell), and flows with a guaranteed
+  rate go before everything else up to that rate. Phones that have used up their
+  [included data](docs/scenarios.md#included-data) can go last with `slow_down: {serving_priority: 100}`.
+- A cell guarantees no more than it carries. Without room for the guaranteed rate of a flow, the gNB
+  [refuses the flow](docs/scenarios.md#who-gets-in-when-a-cell-is-full), or ends less important ones for it. A contract
+  or a flow says with `admission_priority` who gets in first. Try `scenarios/emergency-crews.yaml`.
+- When a step `change_limits` makes a cell smaller, its gNB keeps to the more important guaranteed rates, and tells the
+  core which ones it cannot keep, and when it can again. The events are `RateNotKept` and `RateKeptAgain` of the gNB and
+  `GuaranteeChanged` of the SMF.
+- A gNB can tell the core that it released single flows of a data session (TS 38.413 §8.2.4.2). Until now, the AMF
+  refused the whole message as an error, also what it said about other data sessions.
+- A UPF can have [`limits`](docs/scenarios.md#limits-of-the-network) of its own for its links on N3, N4 and N6, such as a short `delay` for one
+  near the gNBs.
+- New [measurements](docs/datasets.md#measurements) of how long user packets take from each UPF to phones and back, by slice.
+- A `limit` row named `Refused` each time that a phone finds [no room in a cell](docs/datasets.md#limits), with the steps that changed the limit. A step can wait for it, with
+  `when: {kind: limit, limit: phones, name: Refused}`.
+- A handover soon after a flow ended no longer loses packets if N3 is slow: the old gNB passes them on in another flow
+  of the data session. The same holds between the two gNBs of a phone that uses two at once.
+- A phone gets to its new gNB and gets its new policy also if both happen at the same moment in a handover through the AMF.
+  With delays of about 50 ms, the handover and the change could start each other over for ever: the phone never moved,
+  the policy never changed, and the run still counted as good.
+- A phone whose new cell is full asks for it less and less often, also after the rate, 5QI or flows of its
+  data session changed. Before, such a change had the gNB ask again at once.
+- The UPF keeps what comes for a phone until it knows the tunnel of the gNB. Before, answers to the first packets of a new
+  data session got lost if messages of the core took time.
+
+### Features
+
+- **scenario:** let steps change the traffic of phones ([#1117](https://github.com/aruizrab/rusty-core/pull/1117))
+- **dataset:** measure delays between UPF and phones, and name refused ones ([#1230](https://github.com/aruizrab/rusty-core/pull/1230))
+- **scenario:** let a UPF have limits of its own ([#1214](https://github.com/aruizrab/rusty-core/pull/1214))
+- **scenario:** let important flows go first in a full cell ([#1168](https://github.com/aruizrab/rusty-core/pull/1168))
+
+### Fixes
+
+- **core:** keep answers that arrive right after a data session opens ([#1245](https://github.com/aruizrab/rusty-core/pull/1245))
+- let a phone move and get its new policy at the same moment ([#1233](https://github.com/aruizrab/rusty-core/pull/1233))
+
 ## [0.8.0] - 2027-01-01
 
 Some streams of a phone can have [flows of their own](docs/scenarios.md#flows-of-their-own) in its data session, also with a guaranteed
@@ -41,7 +126,7 @@ Everything that is new or different:
 - A step that waits for `Full` or `Free` of the number of phones in a cell needs `kind: limit` now, because that is what the
   event tables call these rows. `validate` refuses `kind: reported` for them, and says so. Add `limit: phones`, or the
   step also counts the traffic of the cell.
-- So does a step that waits for `Dropped` because packets were above a rate or the data of a contract was used up. Add
+- A step that waits for `Dropped` because packets were above a rate or the data of a contract was used up needs `kind: limit` too. Add
   `limit: session_rate`, `phone_rate` or `included_data`, or the step also counts packets that found no room in a queue. `validate`
   says so if the step names a gNB or phones as `node`. At a UPF, or without a `node`, it cannot, because a UPF drops packets for other
   reasons too: such a step with `kind: reported` does not begin any more for these. Neither does one without a `name`, for any row of a limit.
@@ -921,6 +1006,7 @@ The [quick start](docs/quick-start.md) goes from here to a recorded run, and
 - halve the memory of a run with many phones ([#268](https://github.com/aruizrab/rusty-core/pull/268))
 
 [Unreleased]: https://github.com/aruizrab/rusty-core/commits/main
+[0.9.0]: https://github.com/aruizrab/rusty-core/releases/tag/v0.9.0
 [0.8.0]: https://github.com/aruizrab/rusty-core/releases/tag/v0.8.0
 [0.7.0]: https://github.com/aruizrab/rusty-core/releases/tag/v0.7.0
 [0.6.0]: https://github.com/aruizrab/rusty-core/releases/tag/v0.6.0
