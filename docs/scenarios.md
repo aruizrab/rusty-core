@@ -2041,7 +2041,7 @@ keys are the same as above, and a number that the step does not name stays as it
 For a function, a share in `time` also counts for `times`, and anything else holds for every message. There is no
 `times` in a step.
 
-What waits already is not lost, but goes on at the new rate. If `phones` falls, nobody has to leave. Nothing overtakes
+What waits already is not lost, but goes on at the new rate. A function ends the message that it has begun as before. If `phones` falls, nobody has to leave. Nothing overtakes
 what was sent before it, so after a longer `delay` is over, messages still arrive late until those sent with that delay
 have arrived. After `delay: 5s`, that takes up to 5 s, and no row says that they waited. If
 several steps change the same number at the same time, the one that began last counts, and when it is over, what the

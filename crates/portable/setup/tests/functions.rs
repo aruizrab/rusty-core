@@ -347,9 +347,10 @@ fn a_step_that_ends_counts_for_phones_that_are_not_there() {
 /// A small run has all gNBs of a place. So an AMF does not need longer for these.
 #[test]
 fn gnbs_take_no_longer_if_few_phones_are_there() {
-    let gnbs: String = (1..=40)
+    let gnbs: Vec<String> = (1..=40)
         .map(|id| format!("  g{id}: {{id: {id:06x}/24, tracking_area: \"000001\"}}\n"))
         .collect();
+    let gnbs = gnbs.concat();
     for (scale, count) in [("100%", 100), ("1%", 1)] {
         let yaml = CROWD
             .replacen("{functions", &format!("{{scale: {scale}, functions"), 1)
