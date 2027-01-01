@@ -18,7 +18,7 @@ impl Simulation {
     /// connected to the core, a phone or data session that is not registered or open and
     /// should be, or the other way around, a phone that got more or fewer answers to its
     /// pings than it should, or one that did not get all the traffic that it asked for, except
-    /// what was lost while it went to another gNB or slept, or was at one that its UPF does not reach. If
+    /// what was lost while it went to another gNB, slept or had just opened its data session, or was at one that its UPF does not reach. If
     /// the list is empty, the run was a success.
     #[must_use]
     pub fn outcome(&self) -> (Totals, Vec<String>) {
@@ -237,7 +237,7 @@ struct Explained {
     /// The phones that missed packets because they had just left for another gNB. These can be pings, but only with
     /// delays: without, none is on its way while a phone moves.
     between_gnbs: BTreeSet<NodeId>,
-    /// For phones that slept, by their address.
+    /// For phones that slept or had just opened their session, by their address.
     no_room: BTreeMap<Ipv4Addr, Amount>,
     /// The phones that were at a gNB that the UPF of their session does not reach.
     out_of_reach: BTreeSet<NodeId>,

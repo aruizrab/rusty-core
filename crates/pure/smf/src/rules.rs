@@ -126,7 +126,7 @@ pub(crate) fn to_phone(id: PdrId, address: Ipv4Addr, dnn: &Dnn) -> CreatePdr {
     }
 }
 
-/// The rules for the UPF (TS 23.501 §5.8.2.11). It drops packets for the phone until
+/// The rules for the UPF (TS 23.501 §5.8.2.11). It keeps packets for the phone until
 /// [`PlaneChange::Towards`] says where the gNB is. If there is a `monitoring`, it counts the
 /// packets of the phone, and unless `is_open`, none pass.
 pub(crate) fn user_plane(

@@ -37,7 +37,7 @@ A run fails if, at the end:
   session that is open before that moment and that no step ends at that moment, or a phone got any other answer. Links or
   cells with a delay can lose a ping while the gNB [lets the phone go](#quiet-phones), but then this does not fail the run;
 - a phone in a group did not get all the [traffic](#traffic) that it asked for, apart from packets that
-  were lost while it went to another gNB, dropped because too many waited while it [slept](#quiet-phones), or waited in
+  were lost while it went to another gNB, dropped because too many waited while it [slept](#quiet-phones) or had just opened its data session, or waited in
   vain because it was at a gNB that its [UPF](#upfs-and-servers) does not reach. The last line says how many these were;
 - a step that is not `optional` never began, because what it [waited for](#waiting-for-something-to-happen) did not happen, or
   the run ended before everybody had done it.
@@ -1656,8 +1656,8 @@ changes it. The table [`phones`](datasets.md#phones) of the dataset has what eac
 
 Sending every packet of many phones takes long. So `real_packets` can limit that to a share of
 the phones. For the others, one message stands for each burst, and everybody who counts
-traffic, such as the UPF, counts it as the whole burst. The counts are the same, except for large bursts that a host begins while the
-phone sleeps, because the UPF keeps 32 messages for it, however much each stands for. A capture
+traffic, such as the UPF, counts it as the whole burst. The counts are the same, except for large bursts that arrive while the phone
+sleeps or has just opened its data session, because the UPF keeps 32 messages for it then, however much each stands for. A capture
 has [fewer packets](datasets.md#capture). The seed decides which phones send every packet, and
 with a larger share, those phones still do. The share is the chance of each phone, so a small
 group can differ from it: with 20 phones and `"10%"`, about one seed in eight picks none.
