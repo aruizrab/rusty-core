@@ -525,6 +525,7 @@ mod tests {
         Message::N6(IpPacket {
             octets: vec![0; 100],
             stands_for: Some(amount.into()),
+            departure: None,
         })
     }
 

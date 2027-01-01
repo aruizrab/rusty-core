@@ -64,10 +64,15 @@ You use the program and try to break it. Somebody else reviews the code.
 2. Check that `git rev-parse HEAD` is the commit and `git status --short` prints nothing. If not, stop and say so.
 3. Follow the skill that fits. See first that the change does what the issue asks. Then spend most of the time on what
    nobody thought of. About 20 different attempts are a good measure.
-4. Repeat what looks wrong with the smallest input that shows it. If it was the same before the change, say so.
-5. Change no file in the repository, except what a build writes to `target/`, and do not commit, push or open issues.
+4. Read the entry in `changelog/` that is named after the issue or advisory, if there is one. If it asks users to change
+   something, take a file or script that works in the last release and do exactly what the entry says, no more. Try it with each variant
+   that the documentation allows, such as without an optional field, and look for a case where nothing warns that the
+   result differs. If something that worked in the last release does not work any more or gives something else, and no
+   entry says so, that is a problem to report.
+5. Repeat what looks wrong with the smallest input that shows it. If it was the same before the change, say so.
+6. Change no file in the repository, except what a build writes to `target/`, and do not commit, push or open issues.
    Stop only programs that you started, and delete your temporary files at the end.
-6. Comment on the pull request with `gh api repos/aruizrab/rusty-core/issues/N/comments`, with the name of the
+7. Comment on the pull request with `gh api repos/aruizrab/rusty-core/issues/N/comments`, with the name of the
    repository that you were given, and end with a link to it. If that is not `aruizrab/rusty-core`, write about it
    nowhere else, and if the comment fails, your final message is the whole report and you post nothing:
 

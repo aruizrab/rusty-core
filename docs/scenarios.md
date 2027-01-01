@@ -37,7 +37,7 @@ A run fails if, at the end:
   session that is open before that moment and that no step ends at that moment, or a phone got any other answer. Links or
   cells with a delay can lose a ping while the gNB [lets the phone go](#quiet-phones), but then this does not fail the run;
 - a phone in a group did not get all the [traffic](#traffic) that it asked for, apart from packets that
-  were lost while it went to another gNB, dropped because too many waited while it [slept](#quiet-phones), or waited in
+  were lost while it went to another gNB, dropped because too many waited while it [slept](#quiet-phones) or had just opened its data session, or waited in
   vain because it was at a gNB that its [UPF](#upfs-and-servers) does not reach. The last line says how many these were;
 - a step that is not `optional` never began, because what it [waited for](#waiting-for-something-to-happen) did not happen, or
   the run ended before everybody had done it.
@@ -667,7 +667,7 @@ timeline:
   [rate](#rates-that-are-kept), `flow_rate` for that of a [flow of its own](#flows-of-their-own), and `included_data` for a phone that is stopped because its [data](#included-data) is used
   up. `{kind: limit, node: town, limit: downlink, name: Full}`
   waits until the cell of `town` is full. [Datasets](datasets.md#limits) lists the names. The rows `Full` and `Free` of a
-  cell or function have no `peer`. A message that only waits has no row, so no step can wait for it.
+  cell or function and `Refused` of a cell have no `peer`. A message that only waits has no row, so no step can wait for it.
   `validate` also refuses a limit that nothing in the file sets. Each direction of a link counts for itself: `node`
   is who sends, `peer` who gets it.
 - **Only the simulation counts**, never a real clock. The same file and seed always give the same run.
@@ -1670,8 +1670,8 @@ changes it. The table [`phones`](datasets.md#phones) of the dataset has what eac
 
 Sending every packet of many phones takes long. So `real_packets` can limit that to a share of
 the phones. For the others, one message stands for each burst, and everybody who counts
-traffic, such as the UPF, counts it as the whole burst. The counts are the same, except for large bursts that a host begins while the
-phone sleeps, because the UPF keeps 32 messages for it, however much each stands for. A capture
+traffic, such as the UPF, counts it as the whole burst. The counts are the same, except for large bursts that arrive while the phone
+sleeps or has just opened its data session, because the UPF keeps 32 messages for it then, however much each stands for. A capture
 has [fewer packets](datasets.md#capture). The seed decides which phones send every packet, and
 with a larger share, those phones still do. The share is the chance of each phone, so a small
 group can differ from it: with 20 phones and `"10%"`, about one seed in eight picks none.
@@ -1689,7 +1689,8 @@ pings instead, sends them once it hears one, and drops what is more. That begins
 For a stream that the host begins, the phone sends one packet when the stream starts, which tells the host what to
 send and when. That stands for signing in to a server that sends messages. The host goes on if the phone leaves without
 a word, as a real one would, and the UPF drops these packets. If the phone [sleeps](#quiet-phones), they
-wake it up. The UPF keeps only 32 messages for a phone that sleeps and drops the others. That is not a failure of the run either, and the
+wake it up. The UPF keeps only 32 messages for a phone that sleeps and drops the others. The same is true for the short time in which a
+data session is open for the phone, but the UPF does not know yet where its gNB is. That is not a failure of the run either, and the
 last line says how many packets these were.
 
 Each packet has a number, with which phones notice the ones that come twice, for example because of a

@@ -7,9 +7,10 @@
 
 use std::time::Duration;
 
-use rusty_core_node::{NodeId, Time};
+use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{Message, Simulation};
+use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
+use rusty_core_smf as smf;
 use rusty_core_ue::Command;
 
 const MOVING: &str = include_str!("../../../../scenarios/moving-phones.yaml");
@@ -55,6 +56,56 @@ fn what_works_without_delays_works_with_short_ones() {
         for delay in SHORT {
             assert_eq!(wrong(&with_delay(yaml, delay)), [""; 0], "{delay}");
         }
+    }
+}
+
+/// Counts what the UPF reports to the SMF.
+#[derive(Default)]
+struct Reports(usize);
+
+impl Observer<AnyNode> for Reports {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        let is_report = matches!(
+            event.kind,
+            EventKind::Reported(Event::Smf(smf::Event::SessionReport { .. }))
+        );
+        self.0 += usize::from(is_report);
+    }
+}
+
+/// The phone sends before the UPF knows the tunnel of the gNB. What comes back waits for that.
+#[test]
+fn answers_to_the_first_packets_of_a_session_arrive() {
+    for link in ["n2", "n4", "sbi"] {
+        let yaml = format!(
+            "format: 2
+seed: 1
+network: {{plmn: 999-70, slices: [\"1\"]}}
+limits: {{links: {{{link}: {{delay: 5ms}}}}}}
+gnbs: {{town: {{id: 000001/24, tracking_area: \"000001\"}}}}
+phones: {{}}
+groups:
+  g:
+    count: 10
+    first_supi: imsi-999700000000001
+    gnbs: [town]
+    open_session_after: 1s
+    traffic: {{s: {{every: 1h, first: 1us, uplink: {{size: 1kB}}, downlink: {{size: 20kB}}}}}}
+timeline: {{go: {{at: 1s, who: g, do: register}}}}
+capture: {{interfaces: []}}
+stop: {{at: 10s}}
+"
+        );
+        let (mut simulation, end) = simulation(&yaml);
+        let mut reports = Reports::default();
+        simulation.sim.run_until(end, &mut reports);
+        let nodes = simulation.names.keys();
+        let phones = nodes.filter_map(|node| match simulation.sim.node(*node) {
+            Some(AnyNode::Phone(phone)) => Some(phone.traffic().received.octets),
+            _ => None,
+        });
+        assert_eq!(phones.collect::<Vec<_>>(), [20_000; 10], "{link}");
+        assert_eq!(reports.0, 0, "{link}");
     }
 }
 
