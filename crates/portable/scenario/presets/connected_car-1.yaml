@@ -21,7 +21,7 @@ sources:
   open_session_after: {kind: assumption}
   mobility: {kind: assumption, note: "it always moves, also while it is parked, because movement does not follow habits"}
   behaviors.parked: {kind: assumption}
-  behaviors.parked.traffic.state.every: {kind: measured, from: "https://arxiv.org/abs/2212.13248 §3.2", note: "chosen so that a car comes about as often by night as cars did there, 2.4 times an hour"}
+  behaviors.parked.traffic.state.every: {kind: measured, from: "https://arxiv.org/abs/2212.13248 §3.2", note: "as often as cars came there by night, 2.4 times an hour. The few drives by night come on top, so it is 3 to 4 times here"}
   behaviors.drive.lasts: {kind: maker, from: "Cisco, 2018, https://blogs.cisco.com/gcs/ciscoblogs/1/5ca718932290f.pdf, figure 4", note: "about 26 minutes for one way to work"}
   behaviors.drive.traffic.telemetry: {kind: assumption}
   behaviors.drive.traffic.telemetry.uplink: {kind: maker, from: "Cisco, 2018, https://blogs.cisco.com/gcs/ciscoblogs/1/5ca718932290f.pdf, figure 4", note: "12 MB in 54 minutes"}

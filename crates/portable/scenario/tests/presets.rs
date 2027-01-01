@@ -495,6 +495,54 @@ fn the_documentation_has_each_preset() {
     assert_eq!(presets, expected.collect::<String>());
 }
 
+/// By night, a watch does nothing, and by day it rests most of the time.
+#[test]
+fn a_run_can_be_too_short_for_habits() {
+    let hint = |profile: &str, starts_at: &str, end: &str| {
+        let yaml = with(&format!("p: {profile}"), "profile: p");
+        let yaml = yaml.replace("at: 1min}", &format!("at: {end}}}"));
+        let yaml = yaml.replace("\"00:00\"", &format!("\"{starts_at}\""));
+        let (_, mut hints) = Scenario::parse_with_hints(&yaml).unwrap();
+        assert!(hints.len() <= 1, "{hints:?}");
+        let message = hints.pop()?.message;
+        let (_, share) = message.split_once("only about ").unwrap();
+        let (share, help) = share.split_once(" of them send or get anything").unwrap();
+        let other = help.contains("another time of day in `starts_at`");
+        assert_eq!(other, profile.contains("preset"), "{message}");
+        Some(share.to_owned())
+    };
+    let watch = "{preset: smart_watch/1}";
+    let none = Some("1% or less".to_owned());
+    assert_eq!(hint(watch, "02:00", "1h"), none);
+    // The first ones begin their day an hour early.
+    assert_eq!(hint(watch, "02:00", "4h"), none);
+    assert_eq!(hint(watch, "02:00", "5h"), None);
+    assert_eq!(hint(watch, "12:00", "30s"), Some("3%".to_owned()));
+    assert_eq!(hint(watch, "12:00", "30min"), None);
+    // The last ones are an hour late, at the end of the day too.
+    assert_eq!(hint(watch, "23:30", "30min"), None);
+    assert_eq!(
+        hint("{preset: connected_car/1}", "03:00", "2min"),
+        Some("8%".to_owned())
+    );
+    for name in ["everyday_phone", "gaming_phone", "streaming_phone"] {
+        assert_eq!(
+            hint(&format!("{{preset: {name}/1}}"), "12:00", "2min"),
+            None
+        );
+    }
+    let own = |misbehave: &str| {
+        format!(
+            "{{open_session_after: 1s, behaviors: {{rest: {{lasts: 1h{misbehave}}}, \
+             work: {{lasts: 1h, traffic: {{s: {{every: 1s, uplink: {{size: 1kB}}}}}}}}}}, \
+             habits: {{all: {{spend: {{rest: \"96%\", work: \"4%\"}}}}}}}}"
+        )
+    };
+    assert_eq!(hint(&own(""), "12:00", "1min"), Some("4%".to_owned()));
+    let attacks = own(", misbehave: {do: flood, every: 1s}");
+    assert_eq!(hint(&attacks, "12:00", "1min"), None);
+}
+
 /// A meter that reports once a day sends nothing in most runs.
 #[test]
 fn a_run_can_be_too_short_for_a_device_that_hardly_ever_sends() {

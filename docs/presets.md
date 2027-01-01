@@ -103,7 +103,7 @@ connections.
   source that says which.
 - **For `smart_watch`, there is nothing to compare.** A study gives the size of its transfers and its 3 hours of use on a day, and the
   preset has these already. It does not say how often a watch sends.
-- **`streaming_phone` and `gaming_phone` are not average people.** They stream 100 GB a month, or play 1.7 hours a day. There is
+- **`streaming_phone` and `gaming_phone` are not average people.** They stream 100 GB a month, or play for about 2 hours a day. There is
   no measurement of such a group to compare them with.
 
 ## To add or improve one
