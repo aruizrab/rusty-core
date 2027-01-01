@@ -113,6 +113,8 @@ pub enum Command {
         gnb: NodeId,
         /// The sessions that go there. If empty, all, or those that the present second gNB has.
         sessions: Vec<PduSessionId>,
+        /// Whether the phone can hear that gNB at all, as for a handover.
+        hears: bool,
     },
     /// Some sessions of a phone go to the other one of its two gNBs. The second gNB can only give
     /// sessions back.
@@ -177,6 +179,17 @@ pub enum Uplink {
     /// The phone hears another gNB clearly better than this one. It stands for a measurement
     /// report (TS 38.331 §5.5.5) about event A3, and comes again as long as that is so.
     HearsBetter(NodeId),
+    /// The phone could use a second gNB, or another one than its present one, or none any more. It
+    /// stands for measurement reports about the events A4, A3 and A2, and comes again as long as that is
+    /// so (TS 38.331 §5.5.4, TS 37.340 §7.2).
+    HearsSecond {
+        /// The gNBs that it hears well enough, the best one first. If it has a second gNB, they are
+        /// clearly better than that.
+        others: Vec<NodeId>,
+        /// Whether it hears its second gNB too badly.
+        #[serde(default, skip_serializing_if = "Not::not")]
+        is_weak: bool,
+    },
     /// The phone comes from another gNB. It stands for the `RRCReconfigurationComplete` that ends a
     /// reconfiguration with sync (TS 38.331 §5.3.5.3).
     Arrive {
@@ -248,6 +261,7 @@ impl HideKeys for Uplink {
             }
             | Self::Nas(NasPdu(_))
             | Self::HearsBetter(_)
+            | Self::HearsSecond { .. }
             | Self::Arrive { .. }
             | Self::UsesSecond { .. }
             | Self::LostSecond { .. }
@@ -391,6 +405,11 @@ pub enum Downlink {
     Release,
     /// There is no connection for what the phone sent. It is no news if a release came before.
     NoConnection,
+    /// Not sent by a gNB. Whoever runs it says to a phone that it went off, so the phone hears nothing of
+    /// it from now on.
+    Silence,
+    /// Not sent by a gNB. It is on again, and the phone hears it.
+    Signal,
 }
 
 /// NAS messages and packets carry no keys, so this changes nothing.
@@ -408,6 +427,8 @@ impl HideKeys for Downlink {
             | Self::UseSecond { .. }
             | Self::SecondServes(_)
             | Self::LeaveSecond
+            | Self::Silence
+            | Self::Signal
             | Self::Page(_)
             | Self::Rest { .. }
             | Self::CallResting(_)
@@ -948,13 +969,16 @@ pub enum HandoverCause {
     Xn(xnap::Cause),
 }
 
-/// What limits all data sessions of a phone together: the lower one of these two (TS 23.501 §5.7.2.6).
+/// What limits the traffic of a phone: the lower one of the first two for all flows without a
+/// guaranteed rate together (TS 23.501 §5.7.2.6), and the last one for each of the others.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Rate {
     /// What the AMF said for the phone (UE-AMBR).
     Phone,
     /// The sum of what the SMF said for each session (Session-AMBR).
     Sessions,
+    /// The most that a flow with a guaranteed rate may use (MFBR, TS 23.501 §5.7.2.5).
+    Flow(Qfi),
 }
 
 /// Why a packet was dropped.

@@ -9,7 +9,7 @@ run has little room: on a slow or busy machine it can miss 60 s, as in one of se
 | Target | Nothing recorded | Everything recorded |
 |---|---|---|
 | At most 60 s for 100,000 phones | 19 to 31 s | 42 to 48 s in five of seven runs, 56 and 63 s in the others |
-| At most 1 GiB of memory | 0.88 GiB | 0.91 GiB |
+| At most 1 GiB of memory | 0.84 GiB | 0.86 GiB |
 
 The other two targets are measured without recording:
 
@@ -18,7 +18,7 @@ The other two targets are measured without recording:
 | At least 50,000 messages per second | 150,000 to 250,000, or 80,000 to 130,000 without the calls between core functions |
 | At least 2 million scheduler events per second (inputs that reach a node) | 4.7 to 5.0 million, for the scheduler alone |
 
-Measured on 25 December 2026, the memory a day later, on a shared cloud machine with an Intel Xeon at 2.3 GHz. What else
+Measured on 25 December 2026, the memory on 31 December, on a shared cloud machine with an Intel Xeon at 2.3 GHz. What else
 runs there can make a run half as long again, so the short times are those that say what the
 program needs, and a slower or busy machine can miss 60 s. A run uses one thread, and a second one if it is [recorded](#a-thread-for-the-recording). It ends as
 soon as it can and does not wait for the 60 seconds of virtual time.
@@ -70,13 +70,13 @@ core and the radio.
 
 | | Time | Memory | 100,000 phones |
 |---|---|---|---|
-| Nothing recorded | 190 to 305 µs | 9.3 KiB | 19 to 31 s, 0.88 GiB |
-| Everything recorded | 425 to 635 µs | 9.5 KiB | 42 to 63 s, 0.91 GiB, and 3.6 GB of files |
+| Nothing recorded | 190 to 305 µs | 8.8 KiB | 19 to 31 s, 0.84 GiB |
+| Everything recorded | 425 to 635 µs | 9.0 KiB | 42 to 63 s, 0.86 GiB, and 3.6 GB of files |
 
 Everything means the events in both formats, N1, N2, N3, N4 and the keys. The tables take most of the time that
 recording adds, and nearly all of the space: 2.9 GB as JSONL and 0.2 GB as Parquet. A run
 only writes JSONL if its scenario [asks for it](datasets.md#events), so by default all files together take 0.7 GB. Of the memory,
-3.6 KiB is there before the run starts.
+2.9 KiB is there before the run starts.
 
 The table is older than [#927](https://github.com/aruizrab/rusty-core/issues/927), which took 5 to 10% from the
 time of recorded runs: with 100,000 phones on one machine, 518 to 528 µs for each instead of 576 to 581, and on
@@ -307,9 +307,11 @@ timer. In a real run, the nodes need most of the time, so it delivers about 150,
 
 ## What would have to change
 
-**Memory:** 9% is left when recording. Features that store more for each phone will
-need it. The parts that are there before the run starts, 3.6 KiB per phone, are the next
-candidates.
+**Memory:** 14% is left when recording, which features that store more for each phone will need. Until 31 December 2026
+it was nothing: a phone took 10.46 KiB when recorded, and 9.00 since
+[#1171](https://github.com/aruizrab/rusty-core/issues/1171). The largest maps of the AMF, the SMF, the UPF and the run
+hold pointers now, because half of each map stays empty when phones come one after the other. The parts that are there
+before the run starts, 2.9 KiB per phone, are the next candidates.
 
 **Time:** nothing for the default on the machines that we saw. When a run is recorded, most of the
 rest goes to checksums, to the operating system, and to the Parquet file.
@@ -329,12 +331,40 @@ One day later, less copying took another tenth off a recorded run, again for the
 captured packets is used again, hexadecimal digits are written many at a time, and a message
 on N2 is read once for the capture and the tables.
 
-A `BTreeMap` reserves room for eleven entries as soon as it has one. For the few things that
-each phone has, use `SmallMap` from the crate `types` instead. That took a run from 1.78 GiB
-to 0.92 GiB.
+The `BTreeMap` of the standard library reserves room for eleven entries as soon as it has one. A map with
+room for what it holds, for the few things that each phone has, took a run from 1.78 GiB to 0.92 GiB.
 
 An enum is as large as its largest variant. The one for all kinds of nodes was as large as the AMF,
 for each phone too. Now the large ones have memory of their own, which saves 0.9 KiB per phone.
+
+## A map of our own
+
+The compiler writes the code of a `BTreeMap` again for each pair of types, and the core has about 150. This was 27% of
+the code that everybody downloads who opens the core in a browser. So all code uses the `BTreeMap` and `BTreeSet` in
+[`collections`](../crates/pure/types/src/collections/mod.rs) of the crate `types`. They do the same with a third of the code:
+a vector of parts with up to 64 entries, and an index of where each part begins. On 31 December 2026 we compared them with
+those of the standard library, in the same code:
+
+| | Standard library | Ours |
+|---|---|---|
+| Download of the core for browsers, compressed | 1,640,012 octets | 1,502,236 octets |
+| Memory for each of 100,000 phones | 8.80 KiB | 8.16 KiB |
+| Time for each of 100,000 phones, median of 4 runs | 206 µs | 194 µs |
+| Instructions for each recorded phone, which CI limits | 5.046 million | 5.059 million |
+| Scheduler with 100,000 nodes | 5.5 million inputs per second | 5.3 million |
+| Scheduler with a million nodes | 5.2 million inputs per second | 4.7 to 5.0 million |
+| Scheduler with three million nodes | 4.9 million inputs per second | 3.2 million |
+| 1,500 recorded phones in Node.js, median of 5 runs | 7.72 s | 7.78 s |
+
+Three things helped the speed. The first part is in the map itself, so a small map needs one allocation. And the index has copies of
+the keys next to each other. Without them each step of a search read another place of the memory, and a run with 100,000
+phones took 12% longer. When a part becomes empty at the front, as in a queue, its place in the index stays until half of
+the index is like that. Otherwise each part that goes moves the whole index.
+
+With more entries it falls behind, because an entry in the middle of the index moves half of it.
+
+A map that shrinks gives its memory back: two parts next to each other are joined once both are less than a quarter full, and
+a vector with much more room than entries gets a smaller one.
 
 ## Packets of phones in real networks
 

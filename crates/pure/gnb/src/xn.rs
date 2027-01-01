@@ -9,7 +9,7 @@
 //! TS 38.423 has no time limit for the answer. This gNB asks again, because either message may be
 //! lost, and does not give up, not even if it is refused. Until then, phones move with the help of the AMF.
 
-use alloc::{collections::BTreeMap, vec, vec::Vec};
+use alloc::{vec, vec::Vec};
 use core::time::Duration;
 
 use rusty_core_codec::{
@@ -20,7 +20,7 @@ use rusty_core_codec::{
     },
 };
 use rusty_core_node::{NodeId, TimerId};
-use rusty_core_types::Guami;
+use rusty_core_types::{Guami, collections::BTreeMap};
 use serde::{Deserialize, Serialize};
 
 use crate::{Config, Ctx, Event, Gnb, HandoverCause, Message, Neighbor, Timer, n2::duration};
@@ -150,6 +150,14 @@ impl Gnb {
         self.links.is_up(gnb)
     }
 
+    /// Phones can go from this gNB to the other one from now on. That belongs to what a gNB still knows after a
+    /// failure, so it can learn it while it is off. [`Command::AddNeighbor`] then sets up Xn if it is on.
+    ///
+    /// [`Command::AddNeighbor`]: crate::Command::AddNeighbor
+    pub fn learn_neighbor(&mut self, gnb: NodeId, neighbor: Neighbor) {
+        self.config.neighbors.entry(gnb).or_insert(neighbor);
+    }
+
     /// Whether phones can go from this gNB to the other one.
     #[must_use]
     pub fn has_neighbor(&self, gnb: NodeId) -> bool {
@@ -182,7 +190,7 @@ impl Gnb {
     }
 
     pub(crate) fn add_neighbor(&mut self, gnb: NodeId, neighbor: Neighbor, ctx: &mut Ctx<'_>) {
-        self.config.neighbors.entry(gnb).or_insert(neighbor);
+        self.learn_neighbor(gnb, neighbor);
         // Otherwise it asks once the AMF has accepted it.
         if self.is_ready() {
             self.set_up_xn(ctx);

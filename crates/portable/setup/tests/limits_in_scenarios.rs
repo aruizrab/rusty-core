@@ -5,10 +5,7 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    time::Duration,
-};
+use std::time::Duration;
 
 use rusty_core_gnb::{self as gnb, Downlink};
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observer, RunEvent, Time};
@@ -18,7 +15,10 @@ use rusty_core_setup::{
     Timer,
 };
 use rusty_core_sim::Sim;
-use rusty_core_types::Random;
+use rusty_core_types::{
+    Random,
+    collections::{BTreeMap, BTreeSet},
+};
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/crowded-cell.yaml");
 /// Its end.
@@ -115,7 +115,7 @@ impl Observer<AnyNode> for Log {
                 self.counts.push((event.time, self.here.len()));
             }
             EventKind::Fault {
-                effect: FaultEffect::Restarted,
+                effect: FaultEffect::Restarted | FaultEffect::Failed,
                 ..
             } if is_village => self.here.clear(),
             _ => {}
@@ -298,6 +298,19 @@ fn nothing_overtakes_where_only_one_gnb_has_delays_that_vary() {
 }
 
 #[test]
+fn nothing_overtakes_where_only_a_step_makes_a_delay_vary() {
+    let yaml = with_delays("0s");
+    let step = "  jitter: {at: 0s, for: 20s, who: {interface: n3}, do: change_limits, delay: ";
+    let capture = yaml.find("capture:").unwrap();
+    let (start, end) = yaml.split_at(capture);
+    let log = run(&with_many_packets(&format!(
+        "{start}{step}{LONG_TAIL}}}\n{end}"
+    )));
+    log.assert_order("n3", ["", "upf"]);
+    log.assert_order("n3", ["upf", ""]);
+}
+
+#[test]
 fn the_seed_decides_the_delays() {
     let words = |yaml: &str| {
         let (mut simulation, mut log) = simulation(yaml);
@@ -445,6 +458,14 @@ fn a_gnb_takes_as_many_phones_as_the_step_says() {
     ]));
     assert_eq!(log.most(seconds(10), seconds(15)), 7);
     assert!((8..=18).contains(&log.most(seconds(15), END)));
+
+    // One that is off hears of a change when it starts.
+    let log = run(&with(&[
+        "at: 8s, for: 4s, who: village, do: fail",
+        "at: 9s, who: village, do: change_limits, phones: 7",
+    ]));
+    assert_eq!(log.told, [(12, 7)]);
+    assert_eq!(log.most(seconds(12), END), 7);
 }
 
 /// Like for slices: of several steps, the one that began last counts, and without it the others.

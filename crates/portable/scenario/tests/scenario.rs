@@ -1,6 +1,5 @@
 //! Tests of the scenario format against `scenarios/one-phone.yaml`.
 
-use std::collections::BTreeSet;
 use std::time::Duration;
 
 use regex_lite::Regex;
@@ -8,7 +7,7 @@ use rusty_core_scenario::{
     Action, Anchor, Interface, MisbehaviorKind, Name, Protection, Scenario, SessionType,
     Subscription, TableFormat, What, json_schema,
 };
-use rusty_core_types::{Dnn, PduSessionId};
+use rusty_core_types::{Dnn, PduSessionId, collections::BTreeSet};
 use serde_json::Value;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/one-phone.yaml");
@@ -543,7 +542,14 @@ fn places_of_words(schema: &Value, at: &str) -> BTreeSet<String> {
 }
 
 /// Where the schema expects a word, how to get a word there in the example, and one of them.
-const WORDS: [(&str, &str, &str, &str); 23] = [
+const WORDS: [(&str, &str, &str, &str); 25] = [
+    (
+        "/$defs/FirstRenewal/anyOf/1",
+        "gnbs:\n",
+        "  pcf: {}\ncontracts:\n  c: {data: {included: 1GB, renews_every: 1h, \
+             first_renewal: WORD, then: stop}}\ngnbs:\n",
+        "random",
+    ),
     (
         "/$defs/StepFile/properties/session_type",
         "do: deregister",
@@ -596,6 +602,13 @@ const WORDS: [(&str, &str, &str, &str); 23] = [
         "/$defs/GnbFile/properties/cannot_protect/items",
         "gnb-1:\n",
         "gnb-1:\n    cannot_protect: [WORD]\n",
+        "integrity",
+    ),
+    (
+        "/$defs/GnbGroup/properties/cannot_protect/items",
+        "timeline:",
+        "gnb_groups:\n  masts: {count: 2, first_id: 000101/24, tracking_area: \"000001\", \
+             cannot_protect: [WORD]}\ntimeline:",
         "integrity",
     ),
     (
@@ -703,6 +716,7 @@ fn rejects_a_map_in_place_of_a_word() {
         tested.insert(format!("/$defs/Changed{kind}/anyOf/2"));
     }
     tested.insert("/$defs/ChangedRoom/anyOf/2".to_owned());
+    tested.insert("/$defs/Then/anyOf/0".to_owned());
     assert_eq!(places_of_words(&schema, ""), tested);
 
     for (_, from, to, word) in WORDS {
@@ -714,6 +728,18 @@ fn rejects_a_map_in_place_of_a_word() {
             assert_eq!(problems[0].message, "expected string scalar");
         }
     }
+    // The word that stands among maps.
+    let then = |then: &str| {
+        let data = format!(
+            "  pcf: {{}}\ncontracts:\n  c: {{data: {{included: 1GB, then: {then}}}}}\ngnbs:\n"
+        );
+        edited("gnbs:\n", &data)
+    };
+    assert!(Scenario::parse(&then("stop")).is_ok());
+    rejects(
+        &then("{stop: }"),
+        &[("c:", "unknown field `stop`, expected `slow_down`")],
+    );
     // The word of limits, which stands among numbers.
     let cell = |new: &str| format!("limits: {{cell: {{{new}}}}}\ngnbs:");
     let step =

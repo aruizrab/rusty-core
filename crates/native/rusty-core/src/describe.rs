@@ -5,7 +5,6 @@
 // Whoever adds an event has to find words for it. The debug text would show what is inside.
 #![warn(clippy::wildcard_enum_match_arm)]
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::net::Ipv6Addr;
 
@@ -41,7 +40,10 @@ use rusty_core_setup::{
     Change, Event, Limit, LimitEvent, Message, StepEvent, StepName, Timer, cut_short,
 };
 use rusty_core_smf::{self as smf, ChangeFailure};
-use rusty_core_types::{Dnn, PduSessionId, Snssai, Tac, Teid};
+use rusty_core_types::{
+    Dnn, PduSessionId, Snssai, Tac, Teid,
+    collections::{BTreeMap, BTreeSet},
+};
 use rusty_core_udm as udm;
 use rusty_core_ue as ue;
 use rusty_core_upf as upf;
@@ -201,6 +203,8 @@ fn fault_effect(effect: &FaultEffect<'_, Message>, names: &BTreeMap<NodeId, Stri
             format!("also sends a copy, {after:?} later, which later faults do not touch")
         }
         FaultEffect::Restarted => "loses its state and starts again".to_owned(),
+        FaultEffect::Failed => "fails without a word".to_owned(),
+        FaultEffect::Started => "starts again without its state".to_owned(),
         FaultEffect::Disconnected { from } => {
             format!("loses its association with {}", name(names, *from))
         }
@@ -269,23 +273,43 @@ fn message_name(message: &Message) -> String {
         Message::SmfCommand(smf::Command::ReleaseSession { session, cause, .. }) => {
             format!("command to end session {session} of a phone ({cause:?})")
         }
-        Message::PcfCommand(pcf::Command::Change { slice, change }) => {
-            format!(
-                "command to change the policy for slice {slice}: {}",
-                policy(change)
-            )
-        }
-        Message::PcfCommand(pcf::Command::Revert { slice }) => {
-            format!("command to end the change for slice {slice}")
-        }
-        Message::PcfCommand(pcf::Command::LimitPhones(limit)) => {
-            format!("command to limit each phone: {}", limit_of_phones(limit))
-        }
-        Message::PcfCommand(pcf::Command::EndLimit) => {
-            "command to end the limit for phones".to_owned()
-        }
+        Message::PcfCommand(command) => pcf_command_name(command),
         Message::GnbCommand(command) => gnb_command_name(command),
         Message::NssfCommand(command) => nssf_command_name(command),
+    }
+}
+
+fn pcf_command_name(command: &pcf::Command) -> String {
+    match command {
+        pcf::Command::Change { slice, change } => format!(
+            "command to change the policy for slice {slice}: {}",
+            policy(change)
+        ),
+        pcf::Command::Revert { slice } => format!("command to end the change for slice {slice}"),
+        pcf::Command::LimitPhones(limit) => {
+            format!("command to limit each phone: {}", limit_of_phones(limit))
+        }
+        pcf::Command::EndLimit => "command to end the limit for phones".to_owned(),
+        pcf::Command::AddAllowance { allowance, .. } => format!(
+            "command to count the data of a new phone, which includes {} octets",
+            allowance.included
+        ),
+        pcf::Command::AddData { amount, .. } => {
+            format!("command to add {amount} octets of data to a phone")
+        }
+        pcf::Command::UseUpData { amount: None, .. } => {
+            "command to take the data that is left from a phone".to_owned()
+        }
+        pcf::Command::UseUpData {
+            amount: Some(amount),
+            ..
+        } => format!("command to take {amount} octets of data from a phone"),
+        pcf::Command::RenewData { .. } => {
+            "command to begin a new period of data for a phone".to_owned()
+        }
+        pcf::Command::SetFlows(_) => {
+            "command to change which streams have flows of their own".to_owned()
+        }
     }
 }
 
@@ -497,6 +521,7 @@ fn uplink_name(uplink: &gnb::Uplink) -> String {
         gnb::Uplink::Nas(_) => "NAS message",
         gnb::Uplink::Data { packet, .. } => return packet_name(packet),
         gnb::Uplink::HearsBetter(_) => "report of a better gNB",
+        gnb::Uplink::HearsSecond { .. } => "report about a second gNB",
         gnb::Uplink::Arrive { .. } => "arrival from another gNB",
         gnb::Uplink::LostSecond { .. } => "loss of the second gNB",
         gnb::Uplink::UsesSecond { .. } => "answer that it uses a second gNB",
@@ -527,6 +552,8 @@ fn downlink_name(downlink: &gnb::Downlink) -> String {
         gnb::Downlink::HandOver { .. } => "command to go to another gNB",
         gnb::Downlink::NewKey(_) => "command to use its new keys",
         gnb::Downlink::Arrived => "welcome from the new gNB",
+        gnb::Downlink::Silence => "the end of its signal",
+        gnb::Downlink::Signal => "its signal again",
         gnb::Downlink::LeaveSecond => "command to leave the second gNB",
         gnb::Downlink::SecondServes(_) => "sessions of the second gNB",
         gnb::Downlink::UseSecond { .. } => "command to use a second gNB",
@@ -993,11 +1020,32 @@ fn pcf_event(event: &pcf::Event, names: &BTreeMap<NodeId, String>) -> String {
             "limited each phone to {}, which changes it for {phones} registered phones",
             limit_of_phones(limit)
         ),
+        pcf::Event::FlowsChanged { sessions } => format!(
+            "gave some phones other flows of their own, which concerns {}",
+            open_sessions(*sessions)
+        ),
         pcf::Event::LimitEnded { phones } => {
             format!("ended the limit for phones, which changes it for {phones} registered phones")
         }
         pcf::Event::LimitRefused { error, .. } => {
             format!("could not change the limit of a phone: {error:?}")
+        }
+        pcf::Event::ChangeUnanswered { session, .. } => format!(
+            "got no answer about session {session} of a phone, which may still go by what counted before"
+        ),
+        pcf::Event::LimitUnanswered { .. } => {
+            "got no answer about the limit of a phone, which may still have the one before"
+                .to_owned()
+        }
+        pcf::Event::DataUsedUp { .. } => "noticed that a phone has used up its data".to_owned(),
+        pcf::Event::DataAdded { amount, left, .. } => {
+            format!("added {amount} octets of data to a phone, which now has {left}")
+        }
+        pcf::Event::DataTaken { amount, left, .. } => {
+            format!("took {amount} octets of data from a phone, which now has {left}")
+        }
+        pcf::Event::PeriodBegan { included, .. } => {
+            format!("began a new period for a phone, which now has {included} octets of data")
         }
         pcf::Event::AmfRefused(error) => format!("refused a request: {error:?}"),
         pcf::Event::Refused(error) => format!("refused a request: {error:?}"),
@@ -1049,14 +1097,37 @@ fn udm_event(event: &udm::Event, names: &BTreeMap<NodeId, String>) -> String {
     }
 }
 
+/// What to add to the text about a data session with flows of their own.
+fn own_flows(flows: &[smf::OwnFlow]) -> String {
+    // Others say only the number.
+    let names = flows
+        .iter()
+        .map(|flow| format!("{} (flow {})", flow.name, flow.flow));
+    let names: Vec<_> = names.collect();
+    match &names[..] {
+        [] => String::new(),
+        [name] => format!(", and a flow of its own for {name}"),
+        [others @ .., last] => {
+            let others = others.join(", ");
+            format!(", and flows of their own for {others} and {last}")
+        }
+    }
+}
+
 /// Leaves out which subscriber it is about.
 #[expect(clippy::too_many_lines, reason = "a table with one entry per event")]
 fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
     match event {
         smf::Event::PeerRestarted(peer) => peer_restarted(names, *peer),
         smf::Event::DataSessionOpened {
-            session, address, ..
-        } => format!("opened session {session} of a phone with address {address}"),
+            session,
+            address,
+            flows,
+            ..
+        } => {
+            let flows = own_flows(flows);
+            format!("opened session {session} of a phone with address {address}{flows}")
+        }
         smf::Event::DataSessionWaits { session, .. } => {
             format!("lets session {session} of a phone wait for a UPF that restarted")
         }
@@ -1097,11 +1168,15 @@ fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
             session,
             ambr,
             five_qi,
+            flows,
             ..
         } => {
             let (up, down) = (rate(ambr.uplink), rate(ambr.downlink));
             let five_qi = five_qi.get();
-            format!("changed session {session} of a phone to {up} up, {down} down, 5QI {five_qi}")
+            let flows = own_flows(flows);
+            format!(
+                "changed session {session} of a phone to {up} up, {down} down, 5QI {five_qi}{flows}"
+            )
         }
         smf::Event::DataSessionQuiet { session, .. } => {
             format!("gives the radio of session {session} of a phone back, because nothing comes")
@@ -1239,18 +1314,31 @@ fn upf_event(event: &upf::Event, names: &BTreeMap<NodeId, String>) -> String {
         }
         upf::Event::AboveRate {
             session,
+            flow,
             way,
             amount,
             ..
         } => format!(
-            "dropped {} {} the phone of session {:#x}, which may not {} more",
+            "dropped {} {} the phone of session {:#x}, which may not {} more{}",
             size(*amount),
             from_or_for(*way),
             session.0,
             match way {
                 rate::Way::Uplink => "send",
                 rate::Way::Downlink => "receive",
-            }
+            },
+            flow.map_or_else(String::new, |flow| format!(" in flow {}", flow.get())),
+        ),
+        upf::Event::Stopped {
+            session,
+            way,
+            amount,
+            ..
+        } => format!(
+            "dropped {} {} the phone of session {:#x}, for which nothing may pass now",
+            size(*amount),
+            from_or_for(*way),
+            session.0,
         ),
         upf::Event::UnreadableTunnelPacket(error) => {
             format!("got a tunnel packet it cannot read: {error}")
@@ -1666,7 +1754,10 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             )
         }
         gnb::Event::CommandIgnored { phone } => {
-            format!("cannot do what the operator wants with {}", name(phone))
+            format!(
+                "changed nothing for {}, because it has no second gNB or one that already ends",
+                name(phone)
+            )
         }
         gnb::Event::GuestExpected { gnb } => format!("expects a phone of {}", name(gnb)),
         gnb::Event::GuestNotTaken { gnb, cause } => {
@@ -1721,8 +1812,9 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             from_or_for(*way),
             name(phone),
             match rate {
-                gnb::Rate::Phone => "the phone may not use more",
-                gnb::Rate::Sessions => "all its data sessions together may not use more",
+                gnb::Rate::Phone => "the phone may not use more".to_owned(),
+                gnb::Rate::Sessions => "all its data sessions together may not use more".to_owned(),
+                gnb::Rate::Flow(flow) => format!("flow {flow} may not use more"),
             }
         ),
         gnb::Event::UnreadableTunnelPacket(error) => {
@@ -1949,6 +2041,14 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
         ue::Event::NotMoved => "cannot move, because it has no place".to_owned(),
         ue::Event::NotArrived { at } => format!("got no answer from {}", name(names, *at)),
         ue::Event::Vanished => "vanished without a word".to_owned(),
+        ue::Event::RadioLinkFailed { at } => {
+            format!(
+                "lost its connection, because it hears nothing of {}",
+                name(names, *at)
+            )
+        }
+        ue::Event::NoCell => "hears no gNB that it may use".to_owned(),
+        ue::Event::CellFound { at } => format!("hears {} again", name(names, *at)),
         ue::Event::CameBack => "is back after it vanished".to_owned(),
         ue::Event::NotHeard => "did not hear that, because it vanished".to_owned(),
         ue::Event::Misbehaves(how) => format!("starts to {}", misbehavior(*how)),
@@ -2342,6 +2442,15 @@ timeline:
         }
     }
 
+    fn own_flow((name, flow): (&str, u8)) -> smf::OwnFlow {
+        smf::OwnFlow {
+            name: name.into(),
+            flow: Qfi::new(flow).unwrap(),
+            five_qi: FiveQi::new(80).unwrap(),
+            rates: None,
+        }
+    }
+
     /// The output of a run is not the place for the identities of subscribers.
     #[test]
     fn data_sessions_in_the_core_do_not_name_the_subscriber() {
@@ -2355,8 +2464,18 @@ timeline:
                     supi,
                     session,
                     address,
+                    flows: vec![],
                 },
                 "opened session 1 of a phone with address 10.45.0.2",
+            ),
+            (
+                smf::Event::DataSessionOpened {
+                    supi,
+                    session,
+                    address,
+                    flows: [("call", 2), ("game", 3)].map(own_flow).to_vec(),
+                },
+                "opened session 1 of a phone with address 10.45.0.2, and flows of their own for call (flow 2) and game (flow 3)",
             ),
             (
                 smf::Event::DataSessionRefused {

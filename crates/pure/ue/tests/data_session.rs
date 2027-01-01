@@ -7,7 +7,7 @@
 
 mod common;
 
-use std::{collections::BTreeSet, time::Duration};
+use std::time::Duration;
 
 use common::{
     Bench, Did, GNB, KEY_SET, UPDATED, USER, accept as registration_accept, accept_update, guti,
@@ -23,8 +23,8 @@ use rusty_core_codec::{
             self, Body, Direction, EstablishmentAccept, EstablishmentReject, EstablishmentRequest,
             Fault, FlowChange, FlowDescription, FlowParameters, Matches, ModificationCommand,
             ModificationCommandReject, ModificationComplete, PacketFilter, PduAddress, QosRule,
-            ReleaseCommand, ReleaseComplete, ReleaseReject, ReleaseRequest, SmCause, Status,
-            Transaction,
+            ReleaseCommand, ReleaseComplete, ReleaseReject, ReleaseRequest, RuleChange, SmCause,
+            Status, Transaction,
         },
     },
     ngap::RrcEstablishmentCause,
@@ -32,7 +32,7 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_sim::Sim;
-use rusty_core_types::{Dnn, PduSessionId, Qfi};
+use rusty_core_types::{Dnn, PduSessionId, Qfi, collections::BTreeSet};
 use rusty_core_ue::{
     Command, DataSession, Departure, Downlink, Event, Failure, Message, Phone, SessionEnd,
     SessionFailure,
@@ -1306,6 +1306,7 @@ fn change() -> ModificationCommand {
             downlink: rate(4_000_000),
             uplink: rate(3_000_000),
         }),
+        rules: vec![],
         flows: vec![FlowChange::Modify(described(1, 7))],
     }
 }
@@ -1381,6 +1382,41 @@ fn follows_a_change_of_a_session() {
         };
         assert_eq!(bench.smf(1, 0, nothing), [done()]);
     }
+
+    // A flow comes and goes with its rule.
+    let usual = bench.session().qos_rules.clone();
+    let rule = QosRule {
+        id: 2,
+        default: false,
+        filters: vec![PacketFilter {
+            id: 0,
+            direction: Direction::Both,
+            matches: Matches::Components(vec![0x30, 17]),
+        }],
+        precedence: 10,
+        flow: described(2, 7).flow,
+    };
+    let with_flow = |rule, flow| ModificationCommand {
+        ambr: None,
+        rules: vec![rule],
+        flows: vec![flow],
+        ..change()
+    };
+    let comes = with_flow(
+        RuleChange::Create(rule.clone()),
+        FlowChange::Create(described(2, 7)),
+    );
+    let did = bench.smf(1, 0, comes);
+    let both = [described(1, 8), described(2, 7)];
+    assert_eq!(did, [changed(first, &both), done()]);
+    assert_eq!(bench.session().qos_rules, [&usual[..], &[rule]].concat());
+    let goes = with_flow(
+        RuleChange::Delete(2),
+        FlowChange::Delete(described(2, 7).flow),
+    );
+    let did = bench.smf(1, 0, goes);
+    assert_eq!(did, [changed(first, &[described(1, 8)]), done()]);
+    assert_eq!(bench.session().qos_rules, usual);
     assert_eq!(bench.wait(FOREVER), NOTHING);
 }
 
@@ -1396,10 +1432,10 @@ fn refuses_a_change_that_makes_no_sense() {
     let did = bench.smf(1, 0, unknown_flow);
     assert_eq!(did, not_changed(SmCause::SemanticQosError));
 
-    // A command that cannot be read: a rule for packets (IEI 0x7A), which this phone cannot
-    // change, and an operation for a description (IEI 0x79) that does not exist.
+    // A command that cannot be read: a new order for a rule for packets (IEI 0x7A), which this phone
+    // cannot change, and an operation for a description (IEI 0x79) that does not exist.
     let with = |rest: &[u8]| [&[0x2E, 1, 0, 203], rest].concat();
-    let did = bench.session_octets(1, with(&[0x7A, 0, 4, 1, 0b0100_0000, 0, 1]));
+    let did = bench.session_octets(1, with(&[0x7A, 0, 6, 1, 0, 3, 0b1100_0000, 9, 1]));
     let refused = not_changed(SmCause::InsufficientResources);
     assert_eq!(after_fault(&did, Fault::RuleChange), refused);
     let did = bench.session_octets(1, with(&[0x79, 0, 3, 1, 0, 0]));

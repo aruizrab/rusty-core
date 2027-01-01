@@ -7,11 +7,10 @@
 
 mod common;
 
-use std::collections::{BTreeMap, BTreeSet};
-
 use common::{octets, pfcp_oracle, rows, user_traffic};
 use proptest::{collection::vec, prelude::*, sample::Index};
 use rusty_core_codec::pfcp::*;
+use rusty_core_types::collections::{BTreeMap, BTreeSet};
 
 /// A list of numbers, sorted, with the groups around them.
 fn ignored(received: &Received) -> String {

@@ -15,9 +15,9 @@ the rules. Add to this page what cost you time and will cost the next one time t
 | A way for a data session to end | It goes through `forget` in the SMF. Add it to `crates/portable/setup/tests/data_sessions.rs`, which looks for sessions and addresses that are left over |
 | A way for a registration to end | It goes through `clean_up` in the AMF. `crates/portable/setup/tests/deregistration.rs` lets phones leave after every step of a run |
 | A message between nodes | A run moves each one many times. `Message` in `crates/portable/setup/src/nodes.rs` may have 80 octets at most, so box what is larger |
-| State for each phone | Run `cargo run --release --example measure phones 100000`. CI allows [10.48 KiB for a phone](../scripts/measure-scale.sh), and little of that is free. A `BTreeMap` takes room for eleven entries and a `Vec` that grew by `push` for at least four, so use `SmallMap`, or shrink what stays. If a phone then takes more than `PHONE` in `crates/portable/setup/src/memory.rs`, raise that too, or the limit of the memory of a run is wrong |
+| State for each phone | Run `cargo run --release --example measure phones 100000`. CI allows [10.48 KiB for a phone](../scripts/measure-scale.sh), and little of that is free. A `Vec` that grew by `push` takes room for at least four entries, so shrink what stays. A map moves up to 64 entries to add one between them, so let it hold a `Box` of anything larger than about 100 octets. If a phone then takes more than `PHONE` in `crates/portable/setup/src/memory.rs`, raise that too, or the limit of the memory of a run is wrong |
 | A check of a scenario | Its time must not grow with the square of the number of steps or phones, because `serve` answers nobody while it checks a file. Try it with a file of several thousand steps |
-| A `BTreeMap` or `BTreeSet` made from an iterator, in code that browsers get too | Use `gather()` of `rusty-core-types` instead of `collect()`, which brings its own copy of a sort for each type and place. With `collect()` everywhere the download was 3% larger |
+| A `BTreeMap` or `BTreeSet` | Import it from `rusty_core_types::collections`. Clippy refuses those of the standard library, which made the download for browsers [9% larger](performance.md#a-map-of-our-own) |
 
 A higher limit in one of these checks is a weaker check, so it [waits for the maintainer](../GOVERNANCE.md#merging).
 
@@ -31,6 +31,8 @@ Most bugs that tests missed and reviewers or testers found were of these kinds. 
 - **A second path without the rule of the first**: an update beside a registration, N2 beside Xn, a phone that sleeps, a
   restart of each function.
 - **A former life.** After a restart, late messages from before must match nothing.
+- **One timer for several phones.** The [label](datasets.md#labels) of a fault or of a misbehaving phone follows the causes, also
+  through timers. With a shared timer, others would get the label. Give each request a timer of its own, although that is slower.
 - **A size that a caller chooses**, such as a list in a call, without a limit.
 
 These find them:

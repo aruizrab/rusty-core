@@ -1,15 +1,15 @@
 //! Service request (TS 24.501 §5.6.1): how a registered phone without a connection gets one
 //! when it has something to say about a data session, or to send in one.
 
-use alloc::{boxed::Box, collections::BTreeSet, vec::Vec};
+use alloc::{boxed::Box, vec::Vec};
 use core::{ops::ControlFlow, time::Duration};
 
 use rusty_core_codec::{
     nas::{self, GmmCause, KeySet, ServiceAccept, ServiceReject, ServiceType},
     ngap::RrcEstablishmentCause,
 };
-use rusty_core_node::TimerId;
-use rusty_core_types::{PduSessionId, STmsi};
+use rusty_core_node::{NodeId, Time, TimerId};
+use rusty_core_types::{PduSessionId, STmsi, collections::BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -52,6 +52,9 @@ struct Asking {
     answer_due: Option<TimerId>,
     /// The sessions whose user plane it asked for.
     uplink_data: BTreeSet<PduSessionId>,
+    /// The gNB where it asked, unless it was handed over since. Then that one may have refused only
+    /// because the phone was leaving.
+    gnb: Option<NodeId>,
 }
 
 /// Whether the phone may ask for something of its own.
@@ -137,6 +140,16 @@ impl Registered {
         }
     }
 
+    /// The phone goes to another gNB with its connection. That one may be able to do what the last one
+    /// could not, and so may the last one if the phone comes back.
+    pub(crate) fn handed_over(&mut self) {
+        self.sessions.forget_waits();
+        let service = self.service.as_deref_mut();
+        if let Some(asking) = service.and_then(|service| service.asking.as_mut()) {
+            asking.gnb = None;
+        }
+    }
+
     /// Whether there is a radio connection, for whatever purpose.
     pub(crate) fn has_radio(&self) -> bool {
         self.connected || self.is_asking() || self.is_updating()
@@ -202,10 +215,11 @@ impl Registered {
         }
     }
 
-    /// Asks for the user plane of an open session, if the phone may ask. [`Phone::stay`] does
-    /// so.
-    pub(crate) fn needs_user_plane(&mut self, session: PduSessionId) {
-        if !self.waits_for_user_plane(session) {
+    /// Asks this gNB for the user plane of an open session, if the phone may ask. [`Phone::stay`]
+    /// does so.
+    fn needs_user_plane(&mut self, session: PduSessionId, gnb: NodeId, now: Time) {
+        let is_too_early = self.sessions.asked_in_vain(session, gnb, now);
+        if !is_too_early && !self.waits_for_user_plane(session) {
             let service = self.service.get_or_insert_default();
             if matches!(service.limit, Limit::None) {
                 service.uplink_data.insert(session);
@@ -359,6 +373,22 @@ impl Phone {
         self.stay(registered, ctx)
     }
 
+    /// Has the phone ask for the user plane of an open session, if it may and if it is not too early. A
+    /// phone without a connection first looks whether it is at another gNB by now, because its last
+    /// measurement can be long ago.
+    pub(crate) fn wants_to_send(
+        &mut self,
+        registered: &mut Registered,
+        session: PduSessionId,
+        ctx: &mut Ctx<'_>,
+    ) {
+        let now = ctx.now();
+        if !registered.has_radio() && registered.sessions.asked_in_vain(session, self.gnb, now) {
+            self.choose_gnb(ctx);
+        }
+        registered.needs_user_plane(session, self.gnb, now);
+    }
+
     /// Asks for a connection or a user plane if the phone needs one and may ask (§5.6.1.1,
     /// cases a and c to e, and §5.6.1.2.1). Otherwise it updates its registration if it has to. It
     /// does one after the other. In another area than before, the update comes first, because the
@@ -390,10 +420,12 @@ impl Phone {
             (ServiceType::Data, RrcEstablishmentCause::MoData)
         };
         let uplink_data = (!wanted.is_empty()).then(|| wanted.clone());
+        let gnb = Some(self.gnb);
         let asking = |ctx: &mut Ctx<'_>| {
             Some(Asking {
                 answer_due: Some(ctx.set_timer(ANSWER_TIMEOUT, Timer::Service)),
                 uplink_data: wanted,
+                gnb,
             })
         };
         if registered.connected {
@@ -495,6 +527,14 @@ impl Phone {
         let Some(mut service) = registered.service.take() else {
             return;
         };
+        if let Some(asking) = service
+            .asking
+            .as_ref()
+            .filter(|it| it.gnb == Some(self.gnb))
+        {
+            let asked = &asking.uplink_data;
+            registered.sessions.were_asked(asked, self.gnb, ctx.now());
+        }
         service.stop_asking(ctx);
         let limit = core::mem::take(&mut service.limit);
         if let Limit::Pausing(timer) = limit {
@@ -536,7 +576,7 @@ impl Phone {
         // It wanted to send something else in the meantime.
         for session in service.uplink_data {
             if registered.sessions.lacks_user_plane(session) {
-                registered.needs_user_plane(session);
+                self.wants_to_send(registered, session, ctx);
             }
         }
     }

@@ -1,19 +1,21 @@
 //! Groups of phones, and the phones that they stand for.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use rusty_core_node::Time;
 use rusty_core_radio::{Mobility, Position, Route};
-use rusty_core_types::{Gather as _, Supi};
+use rusty_core_types::{
+    Gather as _, Supi,
+    collections::{BTreeMap, BTreeSet},
+};
 use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
 
 use crate::{
-    ContractMix, Contracts, Movement, Name, Phone, Portion, Profile, ProfileName, Scenario,
-    Subscription, What, chance,
+    ContractMix, Contracts, FirstRenewal, Movement, Name, Phone, Portion, Profile, ProfileName,
+    Scenario, Subscription, What, chance,
 };
 
 /// Phones that belong together.
@@ -34,6 +36,8 @@ pub struct Group {
     /// Whether this is one phone that the file lists. It is like a group if it has a place or does
     /// something by itself, but its name is that of the phone, without a number.
     pub is_listed: bool,
+    /// Of 100 phones, how many can use two gNBs at once. It is the chance of each.
+    pub two_gnbs_percent: u8,
     /// Its phones by what they are and do, at least one portion. Each has a name if there are
     /// several, and they are in the order of these names.
     pub portions: Vec<Portion>,
@@ -78,6 +82,8 @@ impl Serialize for Group {
             contract: Option<&'a ContractMix>,
             #[serde(skip_serializing_if = "std::ops::Not::not")]
             is_listed: bool,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            two_gnbs_percent: Option<u8>,
             #[serde(flatten)]
             phones: Phones<'a>,
         }
@@ -95,6 +101,7 @@ impl Serialize for Group {
             gnbs: &self.gnbs,
             contract: self.contract.as_ref(),
             is_listed: self.is_listed,
+            two_gnbs_percent: (self.two_gnbs_percent > 0).then_some(self.two_gnbs_percent),
             phones: match self.portions.as_slice() {
                 [
                     Portion {
@@ -148,12 +155,17 @@ impl Group {
         if self.is_listed {
             name.clone()
         } else {
-            name.of_phone(index)
+            name.of_member(index)
         }
     }
 
     /// The identity of the phone with this position, from 0.
-    pub(crate) fn supi(&self, index: u32) -> Supi {
+    ///
+    /// # Panics
+    ///
+    /// If the identities end before it, which no phone of a valid group does.
+    #[must_use]
+    pub fn supi(&self, index: u32) -> Supi {
         let supi = self.first_supi.plus(index);
         supi.expect("a valid scenario has enough identities")
     }
@@ -179,7 +191,16 @@ impl Group {
             let Position { x, y } = route.position(Time::ZERO);
             values.insert("position".into(), json!({ "x": x, "y": y }));
         }
+        if (1..100).contains(&self.two_gnbs_percent) {
+            values.insert("two_gnbs".into(), self.can_use_two(seed, index).into());
+        }
         values
+    }
+
+    /// Whether the phone with this position can use two gNBs at once.
+    fn can_use_two(&self, seed: u64, index: u32) -> bool {
+        let bits = chance::bits("two gNBs", seed, &self.supi(index));
+        chance::is_in_share(self.two_gnbs_percent, bits)
     }
 
     /// How the phone with this position moves.
@@ -193,6 +214,7 @@ impl Group {
         Some(Box::new(Movement {
             route: self.route(profile, seed, index)?,
             gnbs: Arc::clone(gnbs),
+            can_use_two: self.can_use_two(seed, index),
         }))
     }
 }
@@ -283,7 +305,21 @@ impl Scenario {
         let groups = groups.into_iter();
         let in_groups =
             groups.flat_map(move |(name, group)| group.members(name, self.seed, &contracts));
-        listed.into_iter().chain(in_groups)
+        let all = listed.into_iter().chain(in_groups);
+        all.map(|phone| self.with_first_renewal(phone))
+    }
+
+    /// Adds when its data begins anew for the first time, if the seed decided that.
+    fn with_first_renewal<'a>(&self, mut phone: Member<'a>) -> Member<'a> {
+        if let Some(contract) = &phone.contract
+            && let Some(data) = self.contracts.get(contract).and_then(|it| it.data)
+            && data.first_renewal == Some(FirstRenewal::Random)
+            && let Some(time) = data.first_renewal_of(self.seed, phone.supi, contract)
+        {
+            let nanos = u64::try_from(time.as_nanos()).unwrap_or(u64::MAX);
+            phone.values.insert("first_renewal".into(), nanos.into());
+        }
+        phone
     }
 
     /// Those of [`Self::members`] that were not there yet in `before`, from which this scenario
@@ -392,8 +428,8 @@ impl Scenario {
 }
 
 impl Name {
-    /// What the phone with this position, from 0, in the group with this name is called.
-    pub(crate) fn of_phone(&self, index: u32) -> Self {
+    /// What the phone or gNB with this position, from 0, in the group with this name is called.
+    pub(crate) fn of_member(&self, index: u32) -> Self {
         Self(format!("{}-{}", self.0, index + 1))
     }
 

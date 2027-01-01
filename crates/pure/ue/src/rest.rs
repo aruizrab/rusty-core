@@ -128,7 +128,11 @@ impl Phone {
         if !self.rests_quietly() {
             return;
         }
-        self.choose_gnb(ctx.now());
+        self.choose_gnb(ctx);
+        let is_heard = !ctx.is_off(self.gnb);
+        if !is_heard {
+            self.lose_cell(ctx);
+        }
         let known = self.resting.as_ref().map(|it| (it.last, it.identity));
         let code = known.and_then(|(last, identity)| self.proof_of_rest(last, identity));
         if let Some(resting) = &mut self.resting {
@@ -140,7 +144,10 @@ impl Phone {
                 cause,
                 code,
             };
-            ctx.send(self.gnb, Message::Uplink(resume));
+            // Without a gNB, nobody answers.
+            if is_heard {
+                ctx.send(self.gnb, Message::Uplink(resume));
+            }
         }
     }
 
@@ -225,7 +232,7 @@ impl Phone {
             State::Registered(mut registered) => {
                 for session in waiting {
                     if registered.sessions.lacks_user_plane(session) {
-                        registered.needs_user_plane(session);
+                        phone.wants_to_send(&mut registered, session, ctx);
                     }
                 }
                 phone.stay(registered, ctx)
@@ -263,7 +270,7 @@ impl Phone {
                 let has_more = had_something_to_say || was_asking || !wants_to_send.is_empty();
                 let needed = if has_more { had_user_plane } else { Vec::new() };
                 for session in needed.into_iter().chain(wants_to_send) {
-                    registered.needs_user_plane(session);
+                    phone.wants_to_send(&mut registered, session, ctx);
                 }
                 if !registered.wants_service() {
                     // Case o.
@@ -307,10 +314,11 @@ impl Phone {
         }
     }
 
-    /// Has the gNB know that the phone rests there if another one let it rest. That one knows it anyway.
+    /// Has the gNB know that the phone rests there if another one let it rest. That one knows it anyway, and one
+    /// that is off hears nothing.
     pub(crate) fn listen_for_call(&mut self, ctx: &mut Ctx<'_>) {
         let resting = self.resting.as_ref().filter(|it| !it.is_resuming);
-        let elsewhere = resting.filter(|it| it.last != self.gnb);
+        let elsewhere = resting.filter(|it| it.last != self.gnb && !ctx.is_off(self.gnb));
         let wanted = elsewhere.map(|it| (self.gnb, it.identity));
         // Only a phone that moves can be somewhere else.
         let Some(moving) = self.moving.as_mut() else {
@@ -319,7 +327,9 @@ impl Phone {
         if wanted == moving.listening_for_call {
             return;
         }
-        if let Some((gnb, identity)) = moving.listening_for_call {
+        if let Some((gnb, identity)) = moving.listening_for_call
+            && !ctx.is_off(gnb)
+        {
             ctx.send(gnb, Message::Uplink(Uplink::StopListeningForCall(identity)));
         }
         if let Some((gnb, identity)) = wanted {

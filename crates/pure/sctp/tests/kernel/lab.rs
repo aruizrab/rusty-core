@@ -5,7 +5,7 @@
     reason = "each test uses its own part of this"
 )]
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::net::IpAddr;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
@@ -17,6 +17,7 @@ use rusty_core_sctp::packet::{Builder, Chunk, Packet, Parameter, ParameterKind};
 use rusty_core_sctp::{
     AssociationId, CloseReason, Config, Ctx, Datagram, Endpoint, Event, Message, SendError,
 };
+use rusty_core_types::collections::BTreeMap;
 
 use crate::common::{self, AMF_PORT, Host, ip, message, millis};
 use crate::vm::{IpPacket, Output, SCTP, Vm, link_of};

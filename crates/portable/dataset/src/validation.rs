@@ -3,12 +3,13 @@
 //! [`Seen`] watches the run while it is recorded. At the end, [`Seen::judge`] makes the report
 //! that `validation.json` holds. `docs/datasets.md` says what each check means.
 
-use std::collections::{BTreeMap, BTreeSet};
-
 use rusty_core_node::{EventKind, FaultEffect, NodeId, RunEvent, Time};
 use rusty_core_scenario::{LimitChange, NamedStep, Scenario};
 use rusty_core_setup::{Event, Message, Simulation, StepEvent, Timer, phone_supi};
-use rusty_core_types::Snssai;
+use rusty_core_types::{
+    Snssai,
+    collections::{BTreeMap, BTreeSet},
+};
 use rusty_core_ue as ue;
 use serde::Serialize;
 
@@ -87,6 +88,8 @@ struct Excuses {
     misbehaved: bool,
     /// How many of the slices that have gone away had done so.
     gone: usize,
+    /// With short delays, what it was told had met another order.
+    has_met: bool,
 }
 
 /// What has to be remembered of a run.
@@ -181,20 +184,24 @@ impl Seen {
                 }
                 _ => {}
             },
-            EventKind::Reported(Event::Phone(report)) => self.phone(event.node, event.time, report),
+            EventKind::Reported(Event::Phone(report)) => {
+                self.phone(event, report);
+            }
             _ => {}
         }
     }
 
-    fn phone(&mut self, phone: NodeId, time: Time, report: &ue::Event) {
+    fn phone(&mut self, event: &RunEvent<'_, Message, Timer, Event>, report: &ue::Event) {
         if let Some(undone) = Undone::of(report) {
+            let phone = event.node;
             let excuses = Excuses {
                 struck: self.limited || !self.struck.is_empty(),
                 misbehaved: self.misbehaved.contains(&phone),
                 gone: self.gone.len(),
+                has_met: event.is_excused,
             };
             let entry = self.undone.entry((phone, undone, excuses));
-            entry.or_insert((time, 0)).1 += 1;
+            entry.or_insert((event.time, 0)).1 += 1;
         }
     }
 
@@ -332,20 +339,24 @@ impl Seen {
             }
         }
         let expected = end.expected();
+        // Nobody can say what a phone can do once it has misbehaved, or its slice has gone. That it has nothing to
+        // replay is about the step itself. Nobody is told to send a burst, so it is no step that a phone does not
+        // send one.
+        let is_excused = |node, undone, excuses: Excuses| {
+            let gone = self.gone.get(..excuses.gone).unwrap_or_default();
+            let slice = expected.slice_that_goes_away(node);
+            undone == Undone::Burst
+                || excuses.struck
+                || excuses.has_met
+                || (excuses.misbehaved && undone != Undone::Replay)
+                || slice.is_some_and(|slice| gone.contains(&slice))
+        };
         for (&(node, undone, excuses), &(first, times)) in &self.undone {
             // The core is not to serve these, so they cannot do most of what they are told.
             if expected.is_refused(node) {
                 continue;
             }
-            // Nobody can say what a phone can do once it has misbehaved, or its slice has gone.
-            // That it has nothing to replay is about the step itself. Nobody is told to send a
-            // burst, so it is no step that a phone does not send one.
-            let gone = self.gone.get(..excuses.gone).unwrap_or_default();
-            let slice = expected.slice_that_goes_away(node);
-            let is_open = undone == Undone::Burst
-                || excuses.struck
-                || (excuses.misbehaved && undone != Undone::Replay)
-                || slice.is_some_and(|slice| gone.contains(&slice));
+            let is_open = is_excused(node, undone, excuses);
             let found = if is_open { &mut notes } else { &mut problems };
             found.add(|| {
                 let (node, text) = (node_name(names, node), undone.text());

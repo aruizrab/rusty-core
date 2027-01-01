@@ -17,6 +17,7 @@ rusty-core-control = { path = "../control" }
 rusty-core-dataset = { path = "../dataset" }
 rusty-core-node.workspace = true
 rusty-core-playback = { path = "../playback" }
+rusty-core-types = { path = "../../pure/types" }
 wasm-bindgen = "0.2.130"
 
 [lints]

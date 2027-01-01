@@ -1,10 +1,7 @@
 //! A phone moves to another gNB over N2 (TS 23.502 §4.9.1.3). What gNBs and SMFs say about a
 //! session is made up here, because the AMF does not read it.
 
-use std::{
-    collections::{BTreeSet, VecDeque},
-    time::Duration,
-};
+use std::{collections::VecDeque, time::Duration};
 
 use rusty_core_amf::{Event, Message as Sent};
 use rusty_core_codec::{
@@ -28,7 +25,7 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::key::{KGnb, NextHop};
 use rusty_core_node::NodeId;
-use rusty_core_types::{GnbId, PduSessionId};
+use rusty_core_types::{GnbId, PduSessionId, collections::BTreeSet};
 
 use crate::{
     data_sessions::{
@@ -96,10 +93,12 @@ fn told(sent: &[Sent]) -> Vec<(u64, HandoverState, Option<FromGnb>)> {
             gnb,
             user_plane,
             handover,
+            location,
             release,
             after: _,
         } = request.operation.clone();
         assert_eq!((nas, user_plane, release), (None, None, None));
+        assert_eq!(location, None);
         (context.0, handover.unwrap(), gnb)
     };
     updates(sent).iter().map(about).collect()
@@ -169,9 +168,27 @@ fn accepted(id: AmfUeNgapId, admitted: &[u8], failed: &[u8]) -> HandoverRequestA
 
 /// The phone was told to go to the new gNB, with all sessions. Returns its number there.
 pub(crate) fn commanded(network: &mut Network) -> AmfUeNgapId {
-    let id = prepare(network).amf_ue_id;
-    let asked = network.n2_from(OTHER_GNB, accepted(id, &[5, 6], &[]));
-    let answers = [5, 6].map(|octet| for_gnb(ToGnb::HandOver(Transfer(vec![octet]))));
+    commanded_with(network, &[5, 6])
+}
+
+/// The same with these sessions.
+pub(crate) fn commanded_with(network: &mut Network, sessions: &[u8]) -> AmfUeNgapId {
+    let asked = network.n2(HandoverRequired {
+        sessions: items(sessions).unwrap(),
+        ..required(network)
+    });
+    let answers = sessions
+        .iter()
+        .map(|octet| for_gnb(ToGnb::SetUp(Transfer(vec![*octet]))));
+    let log = answer_all(network, &asked, answers);
+    let [ngap::Message::HandoverRequest(request)] = &log.n2[..] else {
+        panic!("unexpected {:?}", log.n2);
+    };
+    let id = request.amf_ue_id;
+    let asked = network.n2_from(OTHER_GNB, accepted(id, sessions, &[]));
+    let answers = sessions
+        .iter()
+        .map(|octet| for_gnb(ToGnb::HandOver(Transfer(vec![*octet]))));
     let log = answer_all(network, &asked, answers);
     assert!(matches!(log.n2[..], [ngap::Message::HandoverCommand(_)]));
     id

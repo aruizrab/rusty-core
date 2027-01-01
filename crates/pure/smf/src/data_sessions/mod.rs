@@ -14,7 +14,7 @@ mod updates;
 mod usage;
 mod wake;
 
-use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
+use alloc::{boxed::Box, vec::Vec};
 use core::{net::Ipv4Addr, time::Duration};
 
 use rusty_core_codec::{
@@ -34,13 +34,15 @@ use rusty_core_codec::{
     },
 };
 use rusty_core_node::{Ctx, NodeId, Time, TimerId};
-use rusty_core_types::{Dnn, GnbId, PduSessionId, Plmn, SmallMap, Snssai, Supi};
+use rusty_core_types::{
+    Dnn, GnbId, PduSessionId, Plmn, SmallMap, Snssai, Supi, collections::BTreeMap,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     Event, Message, NotSent, Operation, Smf, Timer,
     policy::{Terms, Wish, refusal_by_upf},
-    pool::Pool,
+    pool::{Pool, first_place},
 };
 use handover::Handover;
 use modification::{Notice, Policy};
@@ -52,10 +54,12 @@ use usage::Counting;
 /// All data sessions of an SMF, and what they need.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct DataSessions {
-    contexts: BTreeMap<SmContextRef, DataSession>,
+    contexts: BTreeMap<SmContextRef, Box<DataSession>>,
     /// The latest context for each session of a phone. A phone without any has no entry.
     by_phone: BTreeMap<Supi, SmallMap<PduSessionId, SmContextRef>>,
     user_planes: BTreeMap<Seid, UserPlane>,
+    /// The place in each range of the first address that a phone gets.
+    first_place: u64,
     /// For each UPF, the addresses that its phones have.
     pools: BTreeMap<Snssai, BTreeMap<Dnn, BTreeMap<NodeId, Pool>>>,
     /// Requests to other functions on whose answers a session depends.
@@ -97,6 +101,10 @@ struct DataSession {
     question: Option<RequestId>,
     /// Whether packets for the phone wait in the UPF, as far as the SMF knows.
     data_waits: bool,
+    /// How often in a row a gNB could not set the session up again.
+    in_vain: u8,
+    /// Whether the UPF drops packets for the phone, for a while after that.
+    drops: bool,
     /// The last request to call the phone for them that has no answer yet.
     call: Option<RequestId>,
     user_plane: Option<Seid>,
@@ -128,8 +136,9 @@ enum Stage {
         create: Asker,
         /// What it may do without a PCF.
         terms: Terms,
-        /// What the PCF decided since it answered, if that arrived first.
-        newer: Option<Notice>,
+        /// What the PCF decided since it answered, if that arrived first. That is rare and large, and each
+        /// session needs room for its largest stage.
+        newer: Option<Box<Notice>>,
     },
     /// The UPF was asked to create the user plane.
     Creating {
@@ -333,10 +342,11 @@ enum End {
 }
 
 impl DataSessions {
-    /// Names from before a restart must not come again, or late messages would find the
-    /// wrong session.
-    pub(crate) fn start(&mut self, first_id: u64) {
+    /// Names and addresses from before a restart must not come again, or late messages and packets
+    /// would find the wrong session.
+    pub(crate) fn start(&mut self, first_id: u64, since: Duration) {
         self.next_id = first_id;
+        self.first_place = first_place(since);
     }
 
     /// What the next request of this SMF will have at least.
@@ -680,6 +690,10 @@ impl Smf {
         if let Some(session) = self.data_sessions.contexts.get_mut(&id) {
             // The UPF sends to the gNB what waited.
             session.data_waits &= stage != Stage::Active;
+            if stage == Stage::Active {
+                session.in_vain = 0;
+            }
+            session.drops &= matches!(stage, Stage::Suspending { .. } | Stage::Suspended);
             // A late answer to a call must not count for the next time that the phone sleeps.
             if stage != Stage::Suspended
                 && let Some(call) = session.call.take()
@@ -721,6 +735,7 @@ impl Smf {
                 self.offer(id, offer, ctx);
             }
             Stage::Releasing(_) => self.release_is_late(id, ctx),
+            Stage::Suspended if session.drops => self.stop_dropping(id, ctx),
             Stage::Suspended => self.wake_phone(id, ctx),
             // The gNB or the AMF did not answer, or an answer was lost.
             Stage::Activating => self.give_up_activating(id, None, ctx),
@@ -859,9 +874,9 @@ impl Smf {
         }
         let is_counted = self.stop_counting(id, ctx);
         if let Some(policy) = data.policy.as_ref().filter(|_| !is_counted) {
-            self.delete_policy(policy.reference, None, ctx);
+            self.delete_policy(policy.reference, Vec::new(), ctx);
         }
-        Some(data)
+        Some(*data)
     }
 
     /// Ends a session that the AMF knows, or waits for.

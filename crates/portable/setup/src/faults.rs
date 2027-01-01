@@ -223,6 +223,7 @@ const fn interface(message: &Message) -> Option<FaultInterface> {
             | Uplink::StopListeningForCall(_)
             | Uplink::Silence,
         )
+        | Message::Downlink(Downlink::Silence | Downlink::Signal)
         // No node sends these.
         | Message::UplinkNotSent(_)
         | Message::DownlinkNotSent(_) => return None,
@@ -265,6 +266,7 @@ const fn octets(message: &mut Message) -> Option<&mut Vec<u8>> {
         | Message::Downlink(Downlink::Nas(nas)) => Some(&mut nas.0),
         Message::Uplink(
             Uplink::HearsBetter(_)
+            | Uplink::HearsSecond { .. }
             | Uplink::Arrive { .. }
             | Uplink::UsesSecond { .. }
             | Uplink::LostSecond { .. }
@@ -287,6 +289,8 @@ const fn octets(message: &mut Message) -> Option<&mut Vec<u8>> {
             | Downlink::UseSecond { .. }
             | Downlink::SecondServes(_)
             | Downlink::LeaveSecond
+            | Downlink::Silence
+            | Downlink::Signal
             | Downlink::Page(_)
             | Downlink::Rest { .. }
             | Downlink::CallResting(_)

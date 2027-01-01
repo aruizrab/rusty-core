@@ -1,11 +1,13 @@
 //! Who does a step, as written.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use rusty_core_types::Gather as _;
+use rusty_core_types::{
+    Gather as _,
+    collections::{BTreeMap, BTreeSet},
+};
 use schemars::JsonSchema;
 use serde::de::value::{MapAccessDeserializer, StringDeserializer};
 use serde::de::{DeserializeSeed, IntoDeserializer as _, MapAccess, SeqAccess, Visitor};
@@ -38,7 +40,7 @@ pub(super) enum WhoFile {
 #[derive(Clone, JsonSchema)]
 #[schemars(untagged, rename = "{T}s")]
 pub(super) enum Names<T = Name> {
-    /// One phone, group of phones, gNB or core function.
+    /// One phone, gNB, group of either, or core function.
     One(T),
     /// All of these. With `gap`, they queue in this order.
     Several(
@@ -51,7 +53,7 @@ pub(super) enum Names<T = Name> {
 #[serde(deny_unknown_fields)]
 #[schemars(rename = "Choice")]
 pub(super) struct ChoiceFile {
-    /// Only these: phones, groups of phones, gNBs or core functions by their names.
+    /// Only these: phones, gNBs, groups of either, or core functions by their names.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Names", transform = without_default)]
     of: Option<Spanned<Names>>,
@@ -63,7 +65,7 @@ pub(super) struct ChoiceFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Names", transform = without_default)]
     contract: Option<Spanned<Names>>,
-    /// Only phones that use one of these gNBs when the step begins.
+    /// Only phones that use one of these gNBs, or one of a group of gNBs, when the step begins.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Names", transform = without_default)]
     at_gnb: Option<Spanned<Names>>,
@@ -272,9 +274,9 @@ impl Filter {
 }
 
 /// How many phones a name stands for with a certain filter.
-struct Fitting {
+pub(super) struct Fitting {
     /// At most.
-    count: u32,
+    pub(super) count: u32,
     /// Whether it depends on the seed if a phone is among them.
     varies: bool,
 }
@@ -449,7 +451,9 @@ impl StepFile {
 impl File {
     /// How many this name stands for.
     pub(super) fn count_of(&self, name: &Name) -> u32 {
-        self.groups.get(name).map_or(1, |group| group.count.value)
+        let of_phones = self.groups.get(name).map(|group| group.count.value);
+        let of_gnbs = || self.gnb_groups.get(name).map(|group| group.count.value);
+        of_phones.or_else(of_gnbs).unwrap_or(1)
     }
 
     /// Whether all who do this step have registered before: those at a gNB, or those who did a
@@ -486,7 +490,7 @@ impl File {
 
     /// How many phones with this name the filter can choose. `None` if nobody with this name could ever
     /// be chosen, whatever the seed.
-    fn fitting(&self, name: &Name, filter: &Filter) -> Option<Fitting> {
+    pub(super) fn fitting(&self, name: &Name, filter: &Filter) -> Option<Fitting> {
         let Filter {
             profiles,
             contracts,
@@ -709,7 +713,7 @@ impl File {
 
     /// Whether this phone or node is among these, or everybody in this group.
     fn is_among(&self, name: &Name, known: &Known) -> bool {
-        let group = self.group_of(name);
+        let group = self.group_of(name).or_else(|| self.gnb_group_of(name));
         known.sorted.contains(name) || group.is_some_and(|group| known.sorted.contains(&group))
     }
 
@@ -815,12 +819,14 @@ impl File {
             problems.add(at, "this list needs at least one name".to_owned());
         }
         let groups = places.iter().map(|(_, name)| *name);
-        let groups: BTreeSet<_> = groups.filter(|name| self.is_group(name)).gather();
+        let groups: BTreeSet<_> = groups
+            .filter(|name| self.is_group(name) || self.gnb_groups.contains_key(*name))
+            .gather();
         for &(at, name) in &places {
             if let Some(message) = self.why_not(name, is_for, problems.has_known()) {
                 problems.add(at, message);
             }
-            let group = self.group_of(name);
+            let group = self.group_of(name).or_else(|| self.gnb_group_of(name));
             if group.is_some_and(|group| groups.contains(&group)) {
                 let message = format!("{name} is in one of these groups already");
                 problems.add(at, message);
@@ -830,20 +836,23 @@ impl File {
     }
 
     /// Why nobody with this name can do a step of this kind.
-    fn why_not(&self, name: &Name, is_for: For, is_in_run: bool) -> Option<String> {
+    pub(super) fn why_not(&self, name: &Name, is_for: For, is_in_run: bool) -> Option<String> {
         let is_group = self.is_group(name);
+        let are_gnbs = self.gnb_groups.contains_key(name);
         Some(match (is_for, self.kind_of(name)) {
             (For::Phones, _) if is_group => return None,
+            (For::Gnbs | For::Nodes, _) if are_gnbs => return None,
             (For::Phones, Some(Kind::Phone))
             | (For::Gnbs | For::Limits | For::Nodes, Some(Kind::Gnb))
             | (For::Nodes | For::Limits, Some(Kind::Upf | Kind::Other(_))) => return None,
             (For::Function(function), Some(Kind::Other(other))) if other == function => {
                 return None;
             }
-            (For::Phones, None) => format!("there is no phone or group named {name}"),
-            (For::Phones, Some(_)) => format!("{name} is no phone or group of phones"),
+            (For::Phones, None) if !are_gnbs => format!("there is no phone or group named {name}"),
+            (For::Phones, _) => format!("{name} is no phone or group of phones"),
             (For::Nodes, _) => format!("{name} is no gNB or core function, so it cannot restart"),
             (For::Gnbs, _) => no_gnb(name),
+            (For::Limits, _) if are_gnbs => self.no_gnb(name),
             (For::Limits, None) if [NSSF, PCF, EIR].contains(&name.as_str()) => {
                 if is_in_run {
                     format!("the network of the run has no {name}, and that cannot change")
@@ -968,7 +977,9 @@ impl File {
     }
 
     fn exists(&self, name: &Name) -> bool {
-        self.groups.contains_key(name) || self.kind_of(name).is_some()
+        self.groups.contains_key(name)
+            || self.gnb_groups.contains_key(name)
+            || self.kind_of(name).is_some()
     }
 
     /// Why a step can not ask who has begun the step `other`.

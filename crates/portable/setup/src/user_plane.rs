@@ -1,7 +1,6 @@
 //! What a scenario and a configuration leave open about data sessions: the only data network, and how the SMF
 //! and the UPFs are configured for it.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
@@ -17,7 +16,10 @@ use rusty_core_codec::{
 use rusty_core_node::NodeId;
 use rusty_core_scenario::{self as scenario, Contract, Name, UserTraffic};
 use rusty_core_smf::{self as smf, AddressRange, Anchor, DataNetwork, Smf, UpfChoice};
-use rusty_core_types::{Dnn, Gather as _, GnbId, SmallMap, Snssai};
+use rusty_core_types::{
+    Dnn, Gather as _, GnbId, SmallMap, Snssai,
+    collections::{BTreeMap, BTreeSet},
+};
 use rusty_core_upf::{self as upf, Gnbs};
 
 use crate::core::{INTERNET as INTERNET_NODE, UDM, UPF, UPF_NAME};
@@ -184,6 +186,13 @@ pub(crate) const SESSION_LIMIT: Ambr = {
     Ambr { downlink, uplink }
 };
 
+/// Who gets in first when there is no room: all are alike.
+pub(crate) const USUAL_ARP: Arp = Arp {
+    priority: ArpPriority::new(8).expect("a valid priority"),
+    may_preempt: false,
+    preemptable: true,
+};
+
 /// Every slice has the same SMF.
 pub(crate) fn smf_choices(
     slices: &[Snssai],
@@ -271,11 +280,7 @@ pub(crate) fn smf(
             default_qos: DefaultQos {
                 // For traffic without special needs (TS 23.501 §5.7.4).
                 five_qi: FiveQi::new(9).expect("a valid number"),
-                arp: Arp {
-                    priority: ArpPriority::new(8).expect("a valid priority"),
-                    may_preempt: false,
-                    preemptable: true,
-                },
+                arp: USUAL_ARP,
             },
             ambr: SESSION_LIMIT,
             protection,

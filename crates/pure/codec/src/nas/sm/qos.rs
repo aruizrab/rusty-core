@@ -1,20 +1,26 @@
 //! Which flow a packet belongs to, and how that flow is treated
 //! (TS 24.501 §9.11.4.12 and §9.11.4.13).
 
-use alloc::{collections::BTreeSet, vec::Vec};
+use alloc::vec::Vec;
+use core::net::Ipv4Addr;
 
 use oxirush_nas::nas_5gs as wire;
-use rusty_core_types::Qfi;
+use rusty_core_types::{Qfi, collections::BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::{
     EncodeError, Fault, SmCause,
     elements::{rate_from_kbps, rate_to_kbps},
 };
-use crate::session::{BitRate, FiveQi, FlowRates, SessionType};
+use crate::{
+    session::{BitRate, FiveQi, FlowRates, PacketsOf, SessionType},
+    traffic::Ipv4Header,
+};
 
 /// The rule operation "create new `QoS` rule", the only one in a new session.
 const CREATE: u8 = 1;
+/// The rule operation "delete existing `QoS` rule".
+const DELETE: u8 = 2;
 /// The bit that marks the default rule.
 const DEFAULT: u8 = 0x10;
 /// Packet filters that one rule can have.
@@ -70,6 +76,82 @@ pub enum Matches {
     Components(Vec<u8>),
 }
 
+impl Matches {
+    /// Whether a phone sends such a packet by this filter. Each kind of component can be there only
+    /// once, and all of them have to fit (table 9.11.4.13.1). Those that are not listed here are for
+    /// IPv6, Ethernet and encrypted packets.
+    #[must_use]
+    pub fn fit_from_phone(&self, packet: &Ipv4Header) -> bool {
+        let mut components = match self {
+            Self::All => return true,
+            Self::Components(components) => &components[..],
+        };
+        let is_near = |address: Ipv4Addr, value: &[u8; 8]| {
+            let [a, b, c, d, mask @ ..] = *value;
+            let mask = Ipv4Addr::from(mask);
+            address & mask == Ipv4Addr::new(a, b, c, d) & mask
+        };
+        let port = |port: Option<u16>, low: &[u8; 2], high: &[u8; 2]| {
+            let range = u16::from_be_bytes(*low)..=u16::from_be_bytes(*high);
+            port.is_some_and(|port| range.contains(&port))
+        };
+        let (from, to) = (packet.ports).map_or((None, None), |(from, to)| (Some(from), Some(to)));
+        while let Some((kind, value)) = components.split_first() {
+            let (fits, length) = match (kind, value) {
+                (0x10, value) => match value.first_chunk() {
+                    Some(remote) => (is_near(packet.destination, remote), 8),
+                    None => return false,
+                },
+                (0x11, value) => match value.first_chunk() {
+                    Some(local) => (is_near(packet.source, local), 8),
+                    None => return false,
+                },
+                (0x30, [protocol, ..]) => (*protocol == packet.protocol, 1),
+                (0x40, [a, b, ..]) => (port(from, &[*a, *b], &[*a, *b]), 2),
+                (0x41, [a, b, c, d, ..]) => (port(from, &[*a, *b], &[*c, *d]), 4),
+                (0x50, [a, b, ..]) => (port(to, &[*a, *b], &[*a, *b]), 2),
+                (0x51, [a, b, c, d, ..]) => (port(to, &[*a, *b], &[*c, *d]), 4),
+                (0x70, [class, mask, ..]) => ((packet.traffic_class ^ class) & mask == 0, 2),
+                _ => return false,
+            };
+            if !fits {
+                return false;
+            }
+            components = value.get(length..).unwrap_or_default();
+        }
+        true
+    }
+}
+
+impl From<PacketsOf> for Matches {
+    fn from(packets: PacketsOf) -> Self {
+        let PacketsOf {
+            protocol,
+            remote,
+            remote_port,
+            phone_port,
+        } = packets;
+        let mut components = Vec::new();
+        if let Some(remote) = remote {
+            components.push(0x10);
+            components.extend(remote.octets());
+            components.extend([0xFF; 4]);
+        }
+        components.extend(protocol.into_iter().flat_map(|protocol| [0x30, protocol]));
+        for (kind, port) in [(0x40, phone_port), (0x50, remote_port)] {
+            if let Some(port) = port {
+                components.push(kind);
+                components.extend(port.to_be_bytes());
+            }
+        }
+        if components.is_empty() {
+            Self::All
+        } else {
+            Self::Components(components)
+        }
+    }
+}
+
 fn fault(cause: wire::GsmCauseValue) -> Fault {
     match SmCause::from_code_for_phone(cause.into()) {
         SmCause::SyntacticalPacketFilterError => Fault::PacketFilter,
@@ -104,20 +186,33 @@ fn check_rules(rules: &[QosRule], session_type: SessionType) -> Result<(), Fault
     Ok(())
 }
 
+/// Reads what happens to rules, one after the other.
+fn read_rules(rules: &wire::QosRules) -> impl Iterator<Item = Result<RuleChange, Fault>> {
+    // This looks into the components, and so knows which are valid.
+    let wrong = rules.parse_rules().into_iter().find_map(Result::err);
+    let wrong = wrong.map(|error| Err(fault(error.error.gsm_cause())));
+    let mut octets = &rules.value[..];
+    let read = core::iter::from_fn(move || {
+        (!octets.is_empty()).then(|| read_rule(&mut octets).ok_or(Fault::Qos)?)
+    });
+    wrong.into_iter().chain(read)
+}
+
 /// Reads the rules of a new session.
 pub(super) fn rules_from_wire(
     rules: &wire::QosRules,
     session_type: SessionType,
 ) -> Result<Vec<QosRule>, Fault> {
-    // This looks into the components, and so knows which are valid.
-    for rule in rules.parse_rules() {
-        rule.map_err(|error| fault(error.error.gsm_cause()))?;
-    }
-    let mut octets = &rules.value[..];
-    let mut rules: Vec<QosRule> = Vec::new();
-    while !octets.is_empty() {
-        rules.push(read_rule(&mut octets).ok_or(Fault::Qos)??);
-    }
+    let created = read_rules(rules).map(|change| match change? {
+        RuleChange::Create(rule) => Ok(rule),
+        // They change rules, of which a new session has none.
+        RuleChange::Delete(_) => Err(Fault::QosSemantics),
+    });
+    let mut rules = match created.collect::<Result<Vec<_>, _>>() {
+        // The same for the other changes, which are not implemented.
+        Err(Fault::RuleChange) => return Err(Fault::QosSemantics),
+        rules => rules?,
+    };
     check_rules(&rules, session_type)?;
     // Each phone keeps them. Most have one rule with one filter, and a vector makes room for four.
     for rule in &mut rules {
@@ -128,15 +223,23 @@ pub(super) fn rules_from_wire(
 }
 
 /// Takes one rule. `None` if it ends too early.
-fn read_rule(from: &mut &[u8]) -> Option<Result<QosRule, Fault>> {
+fn read_rule(from: &mut &[u8]) -> Option<Result<RuleChange, Fault>> {
     let ([id, length @ ..], rest) = from.split_first_chunk::<3>()?;
     let (rule, rest) = rest.split_at_checked(u16::from_be_bytes(*length).into())?;
     *from = rest;
 
     let (start, mut rest) = rule.split_first()?;
-    // 0 and 7 are reserved. The others change rules, of which a new session has none.
-    if (2..=6).contains(&(start >> 5)) {
-        return Some(Err(Fault::QosSemantics));
+    if start >> 5 == DELETE {
+        let is_whole = *id != 0 && start.trailing_zeros() >= 4 && rest.is_empty();
+        return Some(if is_whole {
+            Ok(RuleChange::Delete(*id))
+        } else {
+            Err(Fault::Qos)
+        });
+    }
+    // 0 and 7 are reserved.
+    if (3..=6).contains(&(start >> 5)) {
+        return Some(Err(Fault::RuleChange));
     }
     let mut filters = Vec::new();
     for _ in 0..start & 0x0F {
@@ -167,13 +270,13 @@ fn read_rule(from: &mut &[u8]) -> Option<Result<QosRule, Fault>> {
     if start >> 5 != CREATE || *id == 0 || flow.get() == 0 {
         return Some(Err(Fault::Qos));
     }
-    Some(Ok(QosRule {
+    Some(Ok(RuleChange::Create(QosRule {
         id: *id,
         default: start & DEFAULT != 0,
         filters,
         precedence,
         flow,
-    }))
+    })))
 }
 
 /// Writes the rules of a new session.
@@ -181,43 +284,143 @@ pub(super) fn rules_to_wire(
     rules: &[QosRule],
     session_type: SessionType,
 ) -> Result<wire::QosRules, EncodeError> {
-    let invalid = EncodeError::Invalid("qos_rules");
     let mut octets = Vec::new();
     for rule in rules {
-        if rule.id == 0 || rule.flow.get() == 0 || rule.filters.len() > MAX_FILTERS {
-            return Err(invalid);
-        }
-        let count = u8::try_from(rule.filters.len()).map_err(|_| invalid)?;
-        let default = if rule.default { DEFAULT } else { 0 };
-        let mut body = [CREATE << 5 | default | count].to_vec();
-        for filter in &rule.filters {
-            let components = match &filter.matches {
-                Matches::All => &MATCH_ALL[..],
-                Matches::Components(components) => components,
-            };
-            if filter.id > 15 {
-                return Err(invalid);
-            }
-            body.push((filter.direction as u8) << 4 | filter.id);
-            body.push(u8::try_from(components.len()).map_err(|_| invalid)?);
-            body.extend_from_slice(components);
-        }
-        body.extend([rule.precedence, rule.flow.get()]);
-        octets.push(rule.id);
-        octets.extend(
-            u16::try_from(body.len())
-                .map_err(|_| invalid)?
-                .to_be_bytes(),
-        );
-        octets.append(&mut body);
+        write_rule(rule, &mut octets)?;
     }
     let wire = wire::QosRules::new(octets);
     // The components came as octets, and may not be what they should be. This also
     // checks that the rules go together.
     if rules_from_wire(&wire, session_type).as_deref() != Ok(rules) {
-        return Err(invalid);
+        return Err(EncodeError::Invalid("qos_rules"));
     }
     Ok(wire)
+}
+
+/// Writes a rule as a new one.
+fn write_rule(rule: &QosRule, to: &mut Vec<u8>) -> Result<(), EncodeError> {
+    let invalid = EncodeError::Invalid("qos_rules");
+    if rule.id == 0 || rule.flow.get() == 0 || rule.filters.len() > MAX_FILTERS {
+        return Err(invalid);
+    }
+    let count = u8::try_from(rule.filters.len()).map_err(|_| invalid)?;
+    let default = if rule.default { DEFAULT } else { 0 };
+    let mut body = [CREATE << 5 | default | count].to_vec();
+    for filter in &rule.filters {
+        let components = match &filter.matches {
+            Matches::All => &MATCH_ALL[..],
+            Matches::Components(components) => components,
+        };
+        if filter.id > 15 {
+            return Err(invalid);
+        }
+        body.push((filter.direction as u8) << 4 | filter.id);
+        body.push(u8::try_from(components.len()).map_err(|_| invalid)?);
+        body.extend_from_slice(components);
+    }
+    body.extend([rule.precedence, rule.flow.get()]);
+    to.push(rule.id);
+    let length = u16::try_from(body.len()).map_err(|_| invalid)?;
+    to.extend(length.to_be_bytes());
+    to.append(&mut body);
+    Ok(())
+}
+
+/// What happens to a rule when a session changes (TS 24.501 §9.11.4.13).
+///
+/// To change the filters, the precedence or the flow of a rule that stays is not implemented.
+/// A rule can be created again instead.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RuleChange {
+    /// The session gets this rule. It replaces one with the same number (§6.3.2.4 a, case 7).
+    Create(QosRule),
+    /// The rule with this number is gone.
+    Delete(u8),
+}
+
+/// Reads what a command changes.
+pub(super) fn rule_changes_from_wire(rules: &wire::QosRules) -> Result<Vec<RuleChange>, Fault> {
+    read_rules(rules).collect()
+}
+
+/// Writes changes. Without any, the element is left out.
+pub(super) fn rule_changes_to_wire(
+    changes: &[RuleChange],
+) -> Result<Option<wire::QosRules>, EncodeError> {
+    if changes.is_empty() {
+        return Ok(None);
+    }
+    let mut octets = Vec::new();
+    for change in changes {
+        match change {
+            RuleChange::Create(rule) => write_rule(rule, &mut octets)?,
+            RuleChange::Delete(id) => octets.extend([*id, 0, 1, DELETE << 5]),
+        }
+    }
+    let wire = wire::QosRules::new(octets);
+    // This refuses rule 0, and components that are not what they should be.
+    if rule_changes_from_wire(&wire).as_deref() != Ok(changes) {
+        return Err(EncodeError::Invalid("rules"));
+    }
+    Ok(Some(wire))
+}
+
+/// Changes rules as a phone does (§6.3.2.4). The error is why it does not.
+///
+/// In some cases the phone should accept the change and ask to delete a rule. It cannot ask for a
+/// change yet (issue #158), so it refuses: in case 5 of a, two rules with the same precedence, and in
+/// case 10, a second rule for a session of unstructured data.
+pub(super) fn change_rules(
+    changes: &[RuleChange],
+    rules: &[QosRule],
+    session_type: SessionType,
+) -> Result<Vec<QosRule>, NotChanged> {
+    let semantic = SmCause::SemanticQosError;
+    let refused = NotChanged::Refused(semantic);
+    let mut rules = rules.to_vec();
+    for change in changes {
+        let id = match change {
+            RuleChange::Create(rule) => rule.id,
+            RuleChange::Delete(id) => *id,
+        };
+        let place = rules.iter().position(|rule| rule.id == id);
+        let is_default = rules.iter().any(|rule| rule.id == id && rule.default);
+        match change {
+            RuleChange::Create(new) => {
+                // Case 7, and case 3: there is always a default rule already.
+                if is_default || new.default {
+                    return Err(refused);
+                }
+                if new.filters.is_empty() {
+                    // Case 1 of b.
+                    return Err(NotChanged::Refused(SmCause::SyntacticalQosError));
+                }
+                // Case 18.
+                let takes_all = new.filters.iter().any(|it| it.matches == Matches::All);
+                if takes_all || session_type == SessionType::Unstructured {
+                    return Err(refused);
+                }
+                let mut others = rules.iter().filter(|rule| rule.id != id);
+                if let Some(same) = others.find(|rule| rule.precedence == new.precedence) {
+                    return Err(if same.default {
+                        NotChanged::Released(semantic)
+                    } else {
+                        refused
+                    });
+                }
+                match place.and_then(|place| rules.get_mut(place)) {
+                    Some(old) => old.clone_from(new),
+                    None => rules.push(new.clone()),
+                }
+            }
+            // Case 4.
+            RuleChange::Delete(_) if is_default => return Err(NotChanged::Released(semantic)),
+            // Case 11 says that it is no error if there is none.
+            RuleChange::Delete(_) => rules.retain(|rule| rule.id != id),
+        }
+    }
+    rules.shrink_to_fit();
+    Ok(rules)
 }
 
 /// Says how a flow is treated (TS 24.501 §9.11.4.12). A session needs none for a

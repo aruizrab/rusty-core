@@ -18,7 +18,7 @@ use rusty_core_codec::{
         RecoveryTime, Request,
         namf::Transferred,
         nsmf::{
-            Error, FromGnb, SmContextRef, ToGnb, UpdateError, UpdateSmContext, Updated,
+            self, Error, FromGnb, SmContextRef, ToGnb, UpdateError, UpdateSmContext, Updated,
             UserPlaneState,
         },
     },
@@ -27,15 +27,16 @@ use rusty_core_crypto::{
     NasAlgorithm,
     key::{KGnb, NextHop},
 };
+use rusty_core_types::GnbId;
 
 use crate::{
     data_sessions::{
-        FIRST, SECOND, answer_update, items, later, offer, open, session, transfer, transferred,
-        update,
+        self, FIRST, SECOND, answer_update, gnb_set_up, items, later, notify, offer, open, session,
+        transfer, transferred, update,
     },
     handover::{
-        NEW_RAN_ID, answer_all, for_gnb, not_delivered, prepare, repeated, required, target,
-        updates, with_sessions,
+        NEW_RAN_ID, answer_all, arrived, commanded_with, for_gnb, not_delivered, prepare, repeated,
+        required, target, updates, with_sessions,
     },
     network::*,
     recovery::{age, offer_new_keys, protected},
@@ -71,10 +72,12 @@ fn asked(log: &Log) -> Vec<(SmContextRef, Option<FromGnb>, Option<UserPlaneState
             gnb,
             user_plane,
             handover,
+            location,
             release,
             after: _,
         } = request.operation;
         assert_eq!((nas, handover, release), (None, None, None));
+        assert_eq!(location, None);
         (context, gnb, user_plane)
     };
     updates(&log.smf).into_iter().map(about).collect()
@@ -229,6 +232,73 @@ fn a_phone_moves_without_some_sessions() {
     };
     let expected = vec![released(7, UNSPECIFIED), refused];
     assert_eq!(acknowledged(&log).released, Some(expected));
+}
+
+/// Its SMF can try again there, and is told so once. It is the same for each way to get there.
+#[test]
+fn an_smf_hears_that_the_phone_left_the_gnb_that_failed() {
+    type Way = fn(&mut Network, &mut SecurityContext) -> Log;
+    let over_xn: Way = |network, _| {
+        let log = network.n2_from(OTHER_GNB, moved(network, &[5], &[]));
+        answer_update(network, &updates(&log.smf)[0], done(1))
+    };
+    let over_n2: Way = |network, _| {
+        let id = commanded_with(network, &[5]);
+        network.n2_from(OTHER_GNB, arrived(id))
+    };
+    let without_a_connection: Way = |network, phone| {
+        let request = service::wish(network, Some(&[5, 6]));
+        network.disconnect();
+        let nas = phone.protect_initial(request).unwrap();
+        network.n2_from(OTHER_GNB, first_message(1, nas))
+    };
+    let where_it_was: Way = |network, phone| {
+        let request = service::wish(network, Some(&[5, 6]));
+        network.disconnect();
+        network.connect_in(1, phone.protect_initial(request).unwrap())
+    };
+    let elsewhere = GnbId::new(2, 24).ok();
+    for (way, expected) in [
+        (over_xn, vec![(SECOND, elsewhere)]),
+        (over_n2, vec![(SECOND, elsewhere)]),
+        (without_a_connection, vec![(SECOND, elsewhere)]),
+        (where_it_was, vec![]),
+    ] {
+        // The gNB has the fifth, and has not answered about the sixth.
+        let (mut network, mut phone) = data_sessions::with_sessions();
+        gnb_set_up(&mut network, &[], &[6]);
+        let log = way(&mut network, &mut phone);
+        let told: Vec<_> = log.smf.iter().filter_map(place).collect();
+        assert_eq!(told, expected);
+    }
+}
+
+/// The failure belongs to the session that had it, and not to the next one with its number.
+#[test]
+fn an_smf_hears_nothing_of_a_failure_before_its_session() {
+    const THIRD: SmContextRef = SmContextRef(3);
+    for ends_first in [true, false] {
+        let (mut network, mut phone) = data_sessions::with_sessions();
+        gnb_set_up(&mut network, &[], &[6]);
+        if ends_first {
+            assert_eq!(notify(&mut network, SMF, 6, SECOND), Ok(()));
+        }
+        open(&mut network, &mut phone, 6, THIRD);
+        let log = network.n2_from(OTHER_GNB, moved(&network, &[5], &[]));
+        let log = answer_update(&mut network, &updates(&log.smf)[0], done(1));
+        assert_eq!(log.smf.iter().filter_map(place).count(), 0, "{ends_first}");
+    }
+}
+
+/// Which session the SMF is told a new place of, and which.
+fn place(sent: &Sent) -> Option<(SmContextRef, Option<GnbId>)> {
+    let Sent::Nsmf(nsmf::Message::UpdateSmContext(request)) = sent else {
+        return None;
+    };
+    let UpdateSmContext {
+        context, location, ..
+    } = request.operation;
+    location.map(|gnb| (context, Some(gnb)))
 }
 
 /// An SMF that does not answer does not hold the others up.

@@ -1,10 +1,7 @@
 //! Changes of the data sessions of connected phones (TS 38.413 §8.2.3), and of what the gNB knows
 //! about a phone (§8.3.4).
 
-use alloc::{
-    collections::{BTreeMap, BTreeSet},
-    vec::Vec,
-};
+use alloc::vec::Vec;
 
 use rusty_core_codec::ngap::{
     Cause, CauseRadioNetwork, CriticalityDiagnostics, InactiveReports, ModifyRequestTransfer,
@@ -13,7 +10,10 @@ use rusty_core_codec::ngap::{
     UeContextModificationFailure, UeContextModificationRequest, UeContextModificationResponse,
 };
 use rusty_core_node::NodeId;
-use rusty_core_types::{Gather as _, PduSessionId};
+use rusty_core_types::{
+    Gather as _, PduSessionId,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use crate::{
     Ctx, DataSession, Downlink, Event, Gnb, Message,
@@ -25,13 +25,16 @@ fn change(
     session: &mut DataSession,
     request: &ModifyRequestTransfer,
 ) -> Result<ModifyResponseTransfer, SetupFailureTransfer> {
-    let ids: BTreeSet<_> = request.flows.iter().map(|flow| flow.id).gather();
-    if ids.len() < request.flows.len() {
+    let released = request.released.iter().map(|(flow, _)| *flow);
+    let ids = (request.flows.iter().map(|flow| flow.id)).chain(released.clone());
+    let ids: BTreeSet<_> = ids.gather();
+    if ids.len() < request.flows.len() + request.released.len() {
         // Our choice, as for a new session.
         return Err(failure(CauseRadioNetwork::MultipleQosFlowIdInstances));
     }
     let (flows, failed_flows) = without_rates(&request.flows);
-    if flows.is_empty() && !failed_flows.is_empty() && request.ambr.is_none() {
+    let has_more = request.ambr.is_some() || !request.released.is_empty();
+    if flows.is_empty() && !failed_flows.is_empty() && !has_more {
         // Nothing of the request can be done, so the phone must not hear about it.
         return Err(failure(CauseRadioNetwork::InvalidQosCombination));
     }
@@ -40,7 +43,15 @@ fn change(
         // Our choice, as for a new session (§8.2.1.4). Nobody would know how much this flow may use.
         return Err(failure(CauseRadioNetwork::InvalidQosCombination));
     }
+    let released: BTreeSet<_> = released.gather();
+    if flows.is_empty() && session.flows.iter().all(|flow| released.contains(&flow.id)) {
+        // Our choice too. The SMF releases the session if it wants none of its flows.
+        return Err(failure(CauseRadioNetwork::InvalidQosCombination));
+    }
     session.ambr = ambr;
+    for flow in released {
+        session.end_flow(flow);
+    }
     for new in &flows {
         let earlier = session.flows.iter_mut().find(|flow| flow.id == new.id);
         match earlier {

@@ -7,17 +7,16 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    net::Ipv4Addr,
-    time::Duration,
-};
+use std::{net::Ipv4Addr, time::Duration};
 
 use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, Observer, RunEvent, Time};
-use rusty_core_scenario::Scenario;
+use rusty_core_scenario::{Authentication, Scenario, Subscription};
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
-use rusty_core_types::{PduSessionId, Supi};
+use rusty_core_types::{
+    PduSessionId, Supi,
+    collections::{BTreeMap, BTreeSet},
+};
 
 const FUNCTIONS: [&str; 7] = ["amf", "ausf", "udm", "nssf", "pcf", "smf", "upf"];
 
@@ -852,6 +851,125 @@ fn a_late_question_does_not_take_the_policy_away() {
     let mut run = sleepy(2, timeline);
     run.until(60_000);
     assert_eq!(run.all_agree("in the end").len(), 1);
+}
+
+/// The UPF has forgotten its answer when the first request arrives, and makes a second session with the
+/// address of the phone.
+#[test]
+fn a_very_late_request_to_the_upf_does_not_cut_a_phone_off() {
+    let mut phone = vec![(1000, "register"), (2000, "open_session")];
+    phone.extend((1..=10).map(|round| (round * 10_000 - 5000, "ping")));
+    let timeline = in_order(steps("p1", &phone));
+    for what in ["do: delay, by: 30s", "do: duplicate, by: 26s"] {
+        let who = "{interface: n4, from: smf}";
+        let fault = format!("  late: {{at: 2s, for: 1ms, who: {who}, count: 1, {what}}}\n");
+        let mut run = Run::new(&["p1"], &timeline, &fault, 120);
+        run.until(120_000);
+        assert_eq!(run.pings()["p1"], 10, "{what}");
+        assert_eq!(run.all_agree(what).len(), 1);
+    }
+}
+
+/// Whenever the AUSF restarts, also while the phone answers a challenge that it then does not know.
+#[test]
+fn a_phone_registers_although_the_ausf_restarts() {
+    let timeline = in_order(steps("p1", &[(1000, "register")]));
+    let slow = "  slow: {at: 0s, who: {interface: sbi}, do: delay, by: 10ms, fault: false}\n";
+    for at in (1000..1200).step_by(10) {
+        let crash = format!("{slow}  crash: {{at: {at}ms, who: ausf, do: restart}}\n");
+        for method in [Authentication::FiveGAka, Authentication::EapAkaPrime] {
+            for subscription in [Subscription::Valid, Subscription::WrongKey] {
+                let mut scenario = scenario(&["p1"], &timeline, &crash, 20);
+                for phone in scenario.phones.values_mut() {
+                    phone.authentication = method;
+                    phone.subscription = subscription;
+                }
+                let mut run = Run {
+                    simulation: Simulation::new(&scenario).unwrap(),
+                    phones: vec!["p1".to_owned()],
+                };
+                run.until(5000);
+                let is_genuine = subscription == Subscription::Valid;
+                let context = format!("{at} ms, {method:?}, {subscription:?}");
+                assert_eq!(run.phone("p1").is_registered(), is_genuine, "{context}");
+            }
+        }
+    }
+}
+
+/// The AMF repeats a challenge after 6 seconds, so a slow phone answers it twice. The second answer comes when
+/// there is another challenge already, because the AUSF or the UDM forgot what it knew.
+#[test]
+fn a_late_answer_to_an_old_challenge_does_not_keep_a_phone_away() {
+    let first = [(1000, "register")];
+    let again = [
+        (1000, "register"),
+        (3000, "deregister"),
+        (10_000, "register"),
+    ];
+    // The requests that pass first are the ones to register and, for a phone that the AMF does not know, for
+    // its identity.
+    for (phone, crash, slow_from, skip) in [
+        (
+            &first[..],
+            "  crash: {at: 5s, who: ausf, do: restart}\n",
+            1000,
+            1,
+        ),
+        (
+            &again[..],
+            "  udm: {at: 5s, who: udm, do: restart}\n  amf: {at: 5s, who: amf, do: restart}\n",
+            10_000,
+            2,
+        ),
+    ] {
+        for by in [6000, 6500, 8000] {
+            let who = "{interface: radio, from: p1}";
+            let slow = format!(
+                "  slow: {{at: {slow_from}ms, for: 10s, who: {who}, do: delay, by: {by}ms, skip: {skip}}}\n"
+            );
+            let mut run = Run::new(
+                &["p1"],
+                &in_order(steps("p1", phone)),
+                &format!("{crash}{slow}"),
+                60,
+            );
+            run.until(50_000);
+            assert!(run.phone("p1").is_registered(), "{crash}{by}");
+        }
+    }
+}
+
+/// The answer to a ping is on its way to a phone whose session ended with the SMF.
+#[test]
+fn a_phone_does_not_get_the_address_from_before_a_restart_of_the_smf() {
+    let mut phones = steps(
+        "p1",
+        &[(1000, "register"), (2000, "open_session"), (5000, "ping")],
+    );
+    phones.extend(steps("p2", &[(1000, "register"), (5100, "open_session")]));
+    let slow = "  slow: {at: 0s, who: {interface: n6, from: internet}, do: delay, by: 500ms}\n";
+    let crash = "  crash: {at: 5010ms, who: smf, do: restart}\n";
+    let mut run = Run::new(
+        &["p1", "p2"],
+        &in_order(phones),
+        &format!("{slow}{crash}"),
+        10,
+    );
+    run.until(5000);
+    let old: Vec<_> = run
+        .at_smf()
+        .into_iter()
+        .map(|(.., address)| address)
+        .collect();
+    assert_eq!(old.len(), 1);
+    run.until(10_000);
+    let new = run.at_smf();
+    let [(supi, _, address)] = new[..] else {
+        panic!("{new:?}");
+    };
+    assert_eq!(supi, run.supi("p2"));
+    assert_ne!(address, old[0]);
 }
 
 /// The registration at the UDM arrives when what it was for is over.

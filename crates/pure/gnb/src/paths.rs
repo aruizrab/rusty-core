@@ -19,10 +19,7 @@
 //! So each packet takes the way of those before it, and the phone gets them in order. A second gNB
 //! may forget the phone only when nothing goes there any more.
 
-use alloc::{
-    collections::{BTreeMap, BTreeSet, btree_map},
-    vec::Vec,
-};
+use alloc::vec::Vec;
 use core::time::Duration;
 
 use rusty_core_codec::{
@@ -33,7 +30,10 @@ use rusty_core_codec::{
     xnap::{SessionForwarding, UeContextRelease},
 };
 use rusty_core_node::{NodeId, TimerId};
-use rusty_core_types::{Gather as _, PduSessionId};
+use rusty_core_types::{
+    Gather as _, PduSessionId,
+    collections::{BTreeMap, BTreeSet, btree_map},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -433,12 +433,17 @@ impl Gnb {
         };
         paths.unsure.remove(&session);
         let downlink = data.downlink;
+        // If it left that gNB since, what goes there comes on through this tunnel.
+        let is_there = end.gnb.is_some() && paths.given.get(&session) == Some(&end);
         let is_own = end.gnb.is_none() && end.tunnel.teid == downlink;
         let before = if is_own {
             paths.elsewhere.remove(&session)
         } else {
             paths.elsewhere.insert(session, end)
         };
+        if let Some(gnb) = end.gnb {
+            self.seconds.refusals.end(id, gnb);
+        }
         // The UPF says so too, but that can get lost.
         if let Some(End { gnb: None, tunnel }) = before {
             self.end_soon(tunnel.teid, ctx);
@@ -446,7 +451,7 @@ impl Gnb {
         if end.gnb.is_none() {
             self.expect_end_of(end.tunnel.teid, ctx);
         }
-        if !is_own {
+        if is_there {
             self.end_soon(downlink, ctx);
         }
         let phone = self.connections.of_ran_id(id).and_then(|it| it.phone);

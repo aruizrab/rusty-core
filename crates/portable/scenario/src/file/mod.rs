@@ -2,11 +2,13 @@
 //! can complain about.
 
 use std::cell::OnceCell;
-use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use rusty_core_codec::nas;
-use rusty_core_types::{Gather as _, GnbId, PduSessionId, Plmn, Snssai, Tac};
+use rusty_core_types::{
+    Gather as _, GnbId, PduSessionId, Plmn, Snssai, Tac,
+    collections::{BTreeMap, BTreeSet},
+};
 use schemars::JsonSchema;
 use serde::de::value::Error as ValueError;
 use serde::de::{DeserializeOwned, Error as _, IgnoredAny, IntoDeserializer as _};
@@ -26,8 +28,11 @@ use crate::{
 
 mod changes;
 mod contracts;
+mod data;
 mod drawn;
+mod flows;
 mod functions;
+mod gnb_groups;
 mod groups;
 mod growth;
 mod limits;
@@ -47,13 +52,14 @@ mod values;
 mod who;
 
 use contracts::ContractFiles;
+use gnb_groups::GnbGroups;
 use groups::GroupFile;
 pub use growth::Growth;
 use limits::{GnbLimitsFile, LimitsFile};
 pub use open::{Added, OpenScenario};
 use phones::{PhoneFile, WrittenPhone};
 use profiles::{Profiles, ReadProfiles};
-use radio::{PositionFile, RadioFile};
+use radio::{FIRST_CHANNEL, LAST_CHANNEL, PositionFile, RadioFile};
 use timeline::StepFile;
 use user_plane::{MAX_SERVERS, MAX_UPFS, Reach, ServerFile, ServerFiles, UpfFile, UpfFiles};
 
@@ -77,6 +83,10 @@ pub(crate) const MIN_MEASURE_EVERY: Duration = Duration::from_millis(1);
 const MIN_INACTIVITY: Duration = Duration::from_secs(1);
 /// The same as in the AMF.
 const DEFAULT_PERIODIC_UPDATE: Duration = Duration::from_hours(1);
+
+/// Stands for a [`BTreeMap`] in the schema, because Schemars does not know ours.
+#[expect(clippy::disallowed_types, reason = "only its schema is used")]
+type SchemaMap<K, V> = std::collections::BTreeMap<K, V>;
 
 /// A Rusty Core scenario: one complete experiment.
 #[derive(Clone, Deserialize, JsonSchema)]
@@ -102,10 +112,15 @@ pub(crate) struct File {
     #[schemars(with = "LimitsFile", transform = without_default)]
     limits: Option<LimitsFile>,
     /// Simulated base stations by name.
+    #[schemars(with = "SchemaMap<Name, GnbFile>")]
     gnbs: BTreeMap<Name, GnbFile>,
+    /// Groups of simulated base stations by name.
+    #[serde(default)]
+    #[schemars(with = "SchemaMap<Name, gnb_groups::GnbGroupFile>")]
+    gnb_groups: GnbGroups,
     /// Simulated phones by name.
     #[serde(rename = "phones")]
-    #[schemars(with = "BTreeMap<Name, WrittenPhone>")]
+    #[schemars(with = "SchemaMap<Name, WrittenPhone>")]
     written_phones: BTreeMap<Name, WrittenPhone>,
     /// Those of them that do nothing by themselves and are nowhere. The others are in `groups`.
     #[serde(skip)]
@@ -113,11 +128,11 @@ pub(crate) struct File {
     /// What the network lets phones do, by the name of the contract. As soon as a file has this, phones, gNBs
     /// and UPFs drop what is more than a rate.
     #[serde(default)]
-    #[schemars(with = "BTreeMap<Name, contracts::ContractFile>")]
+    #[schemars(with = "SchemaMap<Name, contracts::ContractFile>")]
     contracts: ContractFiles,
     /// What phones are and do by themselves, by the name of the profile.
     #[serde(default, rename = "profiles")]
-    #[schemars(with = "BTreeMap<ProfileName, changes::WrittenProfile>", transform = without_default)]
+    #[schemars(with = "SchemaMap<ProfileName, changes::WrittenProfile>", transform = without_default)]
     #[expect(dead_code, reason = "they are read by themselves")]
     written_profiles: Option<IgnoredAny>,
     /// What these say, and the presets that groups name themselves.
@@ -125,10 +140,11 @@ pub(crate) struct File {
     profiles: Profiles,
     /// Groups of simulated phones by name.
     #[serde(default)]
-    #[schemars(with = "BTreeMap<Name, groups::WrittenGroup>")]
+    #[schemars(with = "SchemaMap<Name, groups::WrittenGroup>")]
     groups: BTreeMap<Name, GroupFile>,
     /// Everything that happens, by the name of the step. Steps at the same time happen in the
     /// order of their names.
+    #[schemars(with = "SchemaMap<Name, StepFile>")]
     timeline: BTreeMap<Name, StepFile>,
     /// What to record.
     capture: CaptureFile,
@@ -185,7 +201,7 @@ struct NetworkFile {
     /// network has one called `upf`, which reaches every gNB and server.
     #[serde(default, deserialize_with = "present")]
     #[schemars(
-        with = "BTreeMap<Name, UpfFile>",
+        with = "SchemaMap<Name, UpfFile>",
         extend("minProperties" = 1, "maxProperties" = MAX_UPFS),
         transform = without_default
     )]
@@ -198,7 +214,7 @@ struct NetworkFile {
     /// Servers in the data network by name, such as one near some gNBs. There is always one called
     /// `internet` in the center. They answer all that phones send them.
     #[serde(default)]
-    #[schemars(with = "BTreeMap<Name, ServerFile>", extend("maxProperties" = MAX_SERVERS))]
+    #[schemars(with = "SchemaMap<Name, ServerFile>", extend("maxProperties" = MAX_SERVERS))]
     servers: ServerFiles,
     /// How signaling and the packets of phones are protected.
     #[serde(default)]
@@ -282,6 +298,11 @@ struct GnbFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "GnbLimitsFile", transform = without_default)]
     limits: Option<GnbLimitsFile>,
+    /// Number of the channel of its cell, if that is not the one in `radio` (NR-ARFCN, TS 38.104 §5.4.2.1).
+    /// Needs the section `radio`.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "u32", range(min = FIRST_CHANNEL, max = LAST_CHANNEL), transform = without_default)]
+    channel: Option<Spanned<u32>>,
     /// What it cannot do for the packets of phones on the radio. It refuses data sessions that
     /// require it.
     #[serde(default)]
@@ -488,8 +509,15 @@ pub(crate) fn table_formats(tables: Option<TablesFile>) -> Vec<TableFormat> {
 }
 
 /// Reads a scenario, or says what has to change in one of an older format, also if only its
-/// `format` is new.
-fn read_scenario(yaml: &str) -> Result<File, Vec<Problem>> {
+/// `format` is new. Also returns what is wrong with groups of gNBs, for [`checked`] to say with the rest.
+fn read_scenario(yaml: &str) -> Result<(File, Problems), Vec<Problem>> {
+    let mut file = read_folded(yaml)?;
+    let problems = file.unfold_gnbs()?;
+    Ok((file, problems))
+}
+
+/// Does not list the gNBs of groups one by one, which can take a lot of memory.
+fn read_folded(yaml: &str) -> Result<File, Vec<Problem>> {
     let tree = read_tree(yaml).map_err(|problem| vec![problem])?;
     let mut file = read_file(&tree).map_err(|found| old::problems(&tree).unwrap_or(found))?;
     file.find_members();
@@ -514,18 +542,22 @@ fn read_file(tree: &Node) -> Result<File, Vec<Problem>> {
 }
 
 pub(crate) fn parse(yaml: &str) -> Result<Scenario, Vec<Problem>> {
-    checked(read_scenario(yaml)?)
+    let (file, problems) = read_scenario(yaml)?;
+    checked(&file, problems)?;
+    Ok(file.into_scenario())
 }
 
 /// Also says what is not wrong, but probably not what somebody wants, in the order of the file.
 pub(crate) fn parse_with_hints(yaml: &str) -> Result<(Scenario, Vec<Problem>), Vec<Problem>> {
-    let file = read_scenario(yaml)?;
+    let (file, problems) = read_scenario(yaml)?;
+    checked(&file, problems)?;
     let mut hints = Problems::default();
     file.profile_hints(&mut hints);
     file.reach_hints(&mut hints);
     file.contract_hints(&mut hints);
+    file.flow_hints(&mut hints);
     let chosen = file.chosen_kinds();
-    let scenario = checked(file)?;
+    let scenario = file.into_scenario();
     for step in scenario.for_nobody() {
         if let Some((at, what)) = chosen.get(step) {
             let message = format!("nobody who could do this step gets such a {what}");
@@ -536,12 +568,11 @@ pub(crate) fn parse_with_hints(yaml: &str) -> Result<(Scenario, Vec<Problem>), V
     Ok((scenario, hints))
 }
 
-fn checked(file: File) -> Result<Scenario, Vec<Problem>> {
-    let mut problems = Problems::default();
+/// Says everything that is wrong, together with these problems.
+fn checked(file: &File, mut problems: Problems) -> Result<(), Vec<Problem>> {
     file.check(&mut problems);
-    order::check(&file, &mut problems);
-    problems.into_result()?;
-    Ok(file.into_scenario())
+    order::check(file, &mut problems);
+    problems.into_result()
 }
 
 /// Reads a scenario with another seed. The text is the same file with this seed in it.
@@ -641,6 +672,10 @@ impl Problems {
     /// Returns them in the order of the file, if there are any.
     pub(crate) fn into_result(mut self) -> Result<(), Vec<Problem>> {
         (self.found).sort_by_key(|problem| (problem.line, problem.column));
+        // The gNBs of a group are at the same place, and often wrong for the same reasons.
+        let mut said = BTreeSet::new();
+        self.found
+            .retain(|problem| said.insert((problem.line, problem.column, problem.message.clone())));
         if self.found.is_empty() {
             Ok(())
         } else {
@@ -691,7 +726,7 @@ impl Problems {
 
     /// Reports each value that repeats an earlier one in the file. `message` gets the value and
     /// where the earlier one is, such as "on line 7".
-    pub(crate) fn repeats<T: Ord>(
+    pub(crate) fn repeats<T: Ord + Clone>(
         &mut self,
         mut values: Vec<(Location, T)>,
         message: impl Fn(&T, &str) -> String,
@@ -706,6 +741,15 @@ impl Problems {
                 seen.insert(value, at);
             }
         }
+    }
+
+    /// Reports what a gNB, or each of a group, cannot do and that is in its list more than once.
+    fn repeated_protection(&mut self, cannot_protect: &[Spanned<Word<RadioProtection>>]) {
+        let missing = cannot_protect.iter();
+        self.repeats(
+            missing.map(|it| (it.referenced, it.value.0)).collect(),
+            |_, place| format!("this protection is already {place}"),
+        );
     }
 }
 
@@ -821,23 +865,56 @@ fn check_repeated_slices(slices: &Spanned<Vec<Spanned<Snssai>>>, problems: &mut 
     );
 }
 
+/// Whether one of these has both.
+fn have_both(all: &BTreeSet<BTreeSet<&Name>>, one: &Name, other: &Name) -> bool {
+    (all.iter()).any(|gnbs| gnbs.contains(one) && gnbs.contains(other))
+}
+
 impl File {
     /// What each gNB says about its connections, where that is not the default, which can also be
     /// spelled out.
     fn chosen_xn(&self) -> BTreeMap<Name, BTreeSet<Name>> {
+        let moving = self.gnbs_of_moving_phones();
         let chosen = self.gnbs.iter().filter_map(|(name, gnb)| {
             let others = gnb.xn.as_ref()?.value.iter();
             let others: BTreeSet<_> = others.map(|other| other.value.clone()).gather();
             let mut all = self.gnbs.keys().filter(|other| *other != name);
             let is_default =
-                all.all(|other| others.contains(other) || !self.share_moving_phones(name, other));
+                all.all(|other| others.contains(other) || !have_both(&moving, name, other));
             (!is_default).then(|| (name.clone(), others))
         });
         chosen.gather()
     }
 
+    /// For groups of phones that can go from one gNB to another, those that they can use. Many can have the same.
+    fn gnbs_of_moving_phones(&self) -> BTreeSet<BTreeSet<&Name>> {
+        let moving = self.groups.values().filter(|group| group.place().is_some());
+        let gnbs = moving.map(|group| group.gnbs.value.iter().map(|gnb| &gnb.value).gather());
+        gnbs.gather()
+    }
+
+    /// Whether any two of these gNBs are connected. What only one of two wants is reported elsewhere.
+    fn are_some_connected(&self, gnbs: &BTreeSet<&Name>) -> bool {
+        let xn = |name| Some(self.gnbs.get(name)?.xn.as_ref());
+        // Without `xn`, a gNB is connected to each that does not refuse.
+        let open = gnbs.iter().filter(|name| matches!(xn(**name), Some(None)));
+        let mut named = gnbs.iter().filter_map(|name| xn(*name)?);
+        open.count() > 1 || named.any(|xn| xn.value.iter().any(|other| gnbs.contains(&other.value)))
+    }
+
     /// Reports gNBs that cannot be connected as they say.
     fn check_xn(&self, problems: &mut Problems) {
+        let moving = self.gnbs_of_moving_phones();
+        let wanted = self.gnbs.iter().filter_map(|(name, gnb)| {
+            let others = gnb.xn.as_ref()?.value.iter();
+            Some((name, others.map(|other| &other.value).gather()))
+        });
+        let wanted: BTreeMap<&Name, BTreeSet<&Name>> = wanted.gather();
+        // One name in the file can stand for a whole group of gNBs.
+        let mut reported = BTreeSet::new();
+        // Such a name is only wrong if none of them needs the connection.
+        let mut needed = BTreeSet::new();
+        let mut not_needed = Vec::new();
         for (name, gnb) in &self.gnbs {
             let Some(others) = &gnb.xn else { continue };
             if self.radio.is_none() {
@@ -852,27 +929,42 @@ impl File {
                 |other, place| format!("{other} is already {place}"),
             );
             for other in others {
+                let place = (other.referenced.line(), other.referenced.column());
                 let message = if other.value == *name {
                     "a gNB has no connection to itself".to_owned()
-                } else if let Some(peer) = self.gnbs.get(&other.value) {
-                    let wanted = peer.xn.as_ref().map(|xn| &xn.value);
-                    if wanted.is_some_and(|xn| xn.iter().all(|it| it.value != *name)) {
+                } else if self.gnbs.contains_key(&other.value) {
+                    let is_needed = self.radio.is_none() || have_both(&moving, name, &other.value);
+                    let wanted = wanted.get(&other.value);
+                    let message = if wanted.is_some_and(|wanted| !wanted.contains(name)) {
                         format!(
                             "both gNBs have to want the connection, but {} does not name {name}",
                             other.value
                         )
-                    } else if self.radio.is_none() || self.share_moving_phones(name, &other.value) {
+                    } else if is_needed {
+                        needed.insert(place);
                         continue;
                     } else {
                         format!(
                             "no group with `area` or `points` has both {name} and {}, so they need no connection",
                             other.value
                         )
+                    };
+                    if !is_needed {
+                        not_needed.push((place, other.referenced, message));
+                        continue;
                     }
+                    message
                 } else {
-                    no_gnb(&other.value)
+                    self.no_gnb(&other.value)
                 };
-                problems.add(other.referenced, message);
+                if reported.insert(place) {
+                    problems.add(other.referenced, message);
+                }
+            }
+        }
+        for (place, at, message) in not_needed {
+            if !needed.contains(&place) && reported.insert(place) {
+                problems.add(at, message);
             }
         }
     }
@@ -882,9 +974,13 @@ impl File {
         check_slices(&self.network.slices, problems);
         check_periodic_update(self.network.periodic_update.as_ref(), problems);
         check_session_inactivity(self.network.session_inactivity_timer.as_ref(), problems);
-        let gnbs = self.gnbs.values();
+        // Those of groups were compared when they came to the others.
+        let listed = self.gnbs.iter();
+        let listed = listed.filter(|(name, _)| self.gnb_group_of(name).is_none());
         problems.repeats(
-            gnbs.map(|gnb| (gnb.id.referenced, gnb.id.value)).collect(),
+            listed
+                .map(|(_, gnb)| (gnb.id.referenced, gnb.id.value))
+                .collect(),
             |id, place| format!("gNB ID {id} is already used {place}"),
         );
         for gnb in self.gnbs.values() {
@@ -902,11 +998,7 @@ impl File {
                 problems.add(timer.referenced, message);
             }
             gnb.check_rest(problems);
-            let missing = gnb.cannot_protect.iter();
-            problems.repeats(
-                missing.map(|it| (it.referenced, it.value.0)).collect(),
-                |_, place| format!("this protection is already {place}"),
-            );
+            problems.repeated_protection(&gnb.cannot_protect);
         }
         let mut gnbs = self.gnbs.values();
         if let Some(reports) = &self.network.report_rests
@@ -941,7 +1033,7 @@ impl File {
                 problems.add(phone.supi.referenced, foreign_supi(plmn));
             }
             if !self.gnbs.contains_key(&phone.gnb.value) {
-                problems.add(phone.gnb.referenced, no_gnb(&phone.gnb.value));
+                problems.add(phone.gnb.referenced, self.no_gnb(&phone.gnb.value));
             }
             if let Some(requested) = &phone.requested_slices {
                 check_requested_slices(requested, problems);
@@ -949,6 +1041,7 @@ impl File {
         }
         self.check_profiles(problems);
         self.check_contracts(problems);
+        self.check_flows(problems);
         self.check_groups(problems);
         self.check_radio(problems);
         self.check_limits(problems);
@@ -990,8 +1083,11 @@ impl File {
 
     /// Reports things that have the same name, because a step names only one of them.
     fn check_names(&self, problems: &mut Problems) {
+        const GNBS: &str = "group of gNBs";
         let gnbs = self.gnbs.iter();
         let gnbs = gnbs.map(|(name, gnb)| ("gNB", name, gnb.id.referenced));
+        let gnb_groups = self.gnb_groups.iter();
+        let gnb_groups = gnb_groups.map(|(name, it)| (GNBS, name, it.count.referenced));
         let phones = self.phones.iter();
         let phones = phones.map(|(name, phone)| ("phone", name, phone.supi.referenced));
         let groups = self.groups.iter();
@@ -1000,7 +1096,14 @@ impl File {
         let upfs = upfs.map(|(name, upf)| ("UPF", name, upf.referenced));
         let servers = self.network.servers.iter();
         let servers = servers.map(|(name, server)| ("server", name, server.referenced));
-        let kinds = gnbs.chain(phones).chain(groups).chain(upfs).chain(servers);
+        let kinds = gnbs
+            .chain(gnb_groups)
+            .chain(phones)
+            .chain(groups)
+            .chain(upfs)
+            .chain(servers);
+        // The gNBs of a group are all at one place.
+        let mut reported = BTreeSet::new();
         for (kind, name, at) in kinds {
             let taken = |name: &str| {
                 self.functions()
@@ -1014,6 +1117,7 @@ impl File {
                     "`{name}` is the name of a part of every run, so give this {kind} another one"
                 )
             } else if kind != "phone" && self.is_listed(name)
+                || !matches!(kind, "phone" | GNBS) && self.gnb_groups.contains_key(name)
                 || (kind == "group" || in_core) && self.gnbs.contains_key(name)
                 || in_core && self.is_group(name)
                 || kind == "server" && self.is_upf(name.as_str())
@@ -1024,7 +1128,9 @@ impl File {
             } else {
                 continue;
             };
-            problems.add(at, other);
+            if reported.insert((at.line(), at.column())) {
+                problems.add(at, other);
+            }
         }
     }
 
@@ -1071,6 +1177,8 @@ impl File {
             };
             (name, gnb)
         });
+        let gnb_groups = self.gnb_groups.into_iter();
+        let gnb_groups = gnb_groups.map(|(name, group)| (name, group.into_group()));
         let phones = self.phones.into_iter().map(|(name, phone)| {
             let phone = Phone {
                 supi: phone.supi.value,
@@ -1111,6 +1219,7 @@ impl File {
                 security: self.network.security,
             },
             gnbs: gnbs.gather(),
+            gnb_groups: gnb_groups.gather(),
             radio,
             limits,
             phones: phones.gather(),

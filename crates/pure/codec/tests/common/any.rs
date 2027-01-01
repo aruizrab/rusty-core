@@ -1,7 +1,6 @@
 //! Any message that these crates can express.
 
 use std::{
-    collections::BTreeSet,
     net::{Ipv4Addr, Ipv6Addr},
     num::{NonZeroU8, NonZeroU16},
 };
@@ -26,7 +25,7 @@ use rusty_core_codec::{
 use rusty_core_types::{
     AmfId, ConcealedMsin, Dnn, GnbId, Guami, Guti, Imei, Imeisv, Mcc, Mnc, Msin, PduSessionId,
     Plmn, ProtectionScheme, Qfi, RoutingIndicator, STmsi, SchemeOutput, Sd, Snssai, Suci, Tac, Tai,
-    Teid, Tmsi,
+    Teid, Tmsi, collections::BTreeSet,
 };
 
 fn plmn() -> impl Strategy<Value = Plmn> {
@@ -383,7 +382,14 @@ pub(crate) fn modify_request_transfer() -> impl Strategy<Value = ngap::ModifyReq
         1 => Just(Vec::new()),
         3 => setup_request_transfer().prop_map(|transfer| transfer.flows),
     ];
-    (of(ngap_ambr()), flows).prop_map(|(ambr, flows)| ngap::ModifyRequestTransfer { ambr, flows })
+    let released = vec((flow(0), cause()), 0..=64);
+    (of(ngap_ambr()), flows, released).prop_map(|(ambr, flows, released)| {
+        ngap::ModifyRequestTransfer {
+            ambr,
+            flows,
+            released,
+        }
+    })
 }
 
 pub(crate) fn modify_response_transfer() -> impl Strategy<Value = ngap::ModifyResponseTransfer> {
@@ -1744,6 +1750,22 @@ fn ssc_mode() -> impl Strategy<Value = SscMode> {
     select(&[SscMode::Mode1, SscMode::Mode2, SscMode::Mode3])
 }
 
+/// Some of the rules are deleted, and the others are new.
+fn rule_changes() -> impl Strategy<Value = Vec<sm::RuleChange>> {
+    let change = |(rule, is_new): (sm::QosRule, bool)| {
+        if is_new {
+            sm::RuleChange::Create(rule)
+        } else {
+            sm::RuleChange::Delete(rule.id)
+        }
+    };
+    (qos_rules(), any::<u16>()).prop_map(move |(rules, new)| {
+        let rules = rules.into_iter().enumerate();
+        let changes = rules.map(|(place, rule)| change((rule, new >> (place % 16) & 1 == 1)));
+        changes.collect()
+    })
+}
+
 fn flow_change() -> impl Strategy<Value = sm::FlowChange> {
     let rate = || of(nas_rate().prop_map(|rate| BitRate::new(rate).unwrap()));
     let parameters = (of(five_qi()), rate(), rate(), rate(), rate());
@@ -1799,8 +1821,17 @@ pub(crate) fn sm_message() -> impl Strategy<Value = sm::Message> {
             }
             .into()
         }),
-        2 => (of(cause()), of(nas_ambr()), vec(flow_change(), 0..=8))
-            .prop_map(|(cause, ambr, flows)| sm::ModificationCommand { cause, ambr, flows }.into()),
+        2 => (of(cause()), of(nas_ambr()), rule_changes(), vec(flow_change(), 0..=8)).prop_map(
+            |(cause, ambr, rules, flows)| {
+                sm::ModificationCommand {
+                    cause,
+                    ambr,
+                    rules,
+                    flows,
+                }
+                .into()
+            }
+        ),
         1 => Just(sm::ModificationComplete.into()),
         1 => cause().prop_map(|cause| sm::ModificationCommandReject { cause }.into()),
         1 => of(cause()).prop_map(|cause| sm::ReleaseRequest { cause }.into()),
@@ -2177,12 +2208,21 @@ fn xnap_forwarded() -> impl Strategy<Value = Vec<xnap::SessionForwarding>> {
     vec(one, 1..8)
 }
 
+fn xnap_changed() -> impl Strategy<Value = xnap::AfterChange> {
+    let one = (session(), of(xnap_forwarding()));
+    let one = one.prop_map(|(session, forwarding)| xnap::ChangedSession {
+        session,
+        forwarding,
+    });
+    vec(one, 1..8).prop_map(xnap::AfterChange)
+}
+
 /// What refuses or confirms something about a phone with two gNBs.
 fn xnap_answer_of_two() -> impl Strategy<Value = xnap::Message> {
     let parts = (xnap_id(), xnap_id(), of(xnap_cause()), of(diagnostics()));
     let forwarded = of(xnap_forwarded());
-    (parts, forwarded, 0..3_u8).prop_map(
-        |((first_id, second_id, cause, diagnostics), forwarded, kind)| {
+    (parts, forwarded, of(xnap_changed()), 0..3_u8).prop_map(
+        |((first_id, second_id, cause, diagnostics), forwarded, moved, kind)| {
             if cause.is_none() {
                 return match kind {
                     0 => xnap::SNodeModificationConfirm {
@@ -2202,7 +2242,7 @@ fn xnap_answer_of_two() -> impl Strategy<Value = xnap::Message> {
                     _ => xnap::SNodeChangeConfirm {
                         first_id,
                         second_id,
-                        moved: forwarded.map(xnap::AfterChange),
+                        moved,
                         diagnostics,
                     }
                     .into(),

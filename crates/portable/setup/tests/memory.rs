@@ -5,7 +5,6 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 use std::time::Duration;
 
@@ -16,6 +15,7 @@ use rusty_core_setup::{
     AnyNode, CellLimits, Message, NetworkLimits, Simulation, Timer, describe_size, memory,
     memory_besides, memory_of, named_phones,
 };
+use rusty_core_types::collections::BTreeMap;
 
 const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
 const TRAFFIC: &str = include_str!("../../../../scenarios/traffic.yaml");
@@ -88,10 +88,11 @@ fn what_is_there_from_the_start_counts() {
     const HANDOVER: &str = include_str!("../../../../scenarios/moving-phones.yaml");
     let size = Growth::start(TRAFFIC).unwrap().size();
     let (phones, gnbs) = (size.phones, size.gnbs);
-    assert_eq!(memory_besides(&size, 1000), 185 * 1000);
+    let listed = |size: &Size| 110 * size.listed_gnbs as u64;
+    assert_eq!(memory_besides(&size, 1000), listed(&size) + 185 * 1000);
     // Only those of the groups have traffic.
     assert!(size.streams > 0 && size.streams <= phones);
-    let needs = phones * PHONE + size.streams * STREAM + 185 * 1000;
+    let needs = phones * PHONE + size.streams * STREAM + listed(&size) + 185 * 1000;
     assert_eq!(memory_of(&size, 1000), needs);
     let words = format!("{phones} phones, {gnbs} gNB and 1000 octets of text");
     assert_eq!(describe_size(&size, 1000), words);
@@ -108,8 +109,9 @@ fn what_is_there_from_the_start_counts() {
     assert_eq!(describe_size(&Size::default(), 7), "7 octets of text");
     let moving = Growth::start(HANDOVER).unwrap().size();
     assert!(moving.neighbors > 0);
-    assert_eq!(memory_besides(&moving, 0), moving.neighbors * 80);
-    assert!(describe_size(&moving, 0).contains(" gNBs and"));
+    let needs = moving.neighbors * 80 + listed(&moving);
+    assert_eq!(memory_besides(&moving, 0), needs);
+    assert!(describe_size(&moving, HANDOVER.len()).contains(" gNBs and"));
 }
 
 /// The memory while a thousand pings wait on one interface.
@@ -177,4 +179,34 @@ fn what_waits_at_a_limit_counts() {
     let least = 54 * (PHONE + STREAM) + kept * 2048;
     let found = memory(&run.sim);
     assert!((least..=least + others * 1000).contains(&found), "{found}");
+}
+
+/// One name in a list can stand for a thousand gNBs.
+#[test]
+fn what_the_lists_of_groups_of_gnbs_need_counts() {
+    let with = |xn: &str| {
+        format!(
+            r#"format: 2
+seed: 1
+network: {{plmn: 999-70, slices: ["1"]}}
+radio: {{environment: urban_macro}}
+gnbs: {{}}
+gnb_groups:
+  masts: {{count: 1000, xn: [{xn}], first_id: 000101/24, tracking_area: "000001", grid: {{from: {{x: 0, y: 0}}, spacing: 9, columns: 40}}}}
+phones: {{}}
+timeline: {{}}
+capture: {{interfaces: []}}
+stop: {{at: 1s}}
+"#
+        )
+    };
+    let needs = |xn: &str| memory_of(&Growth::start(&with(xn)).unwrap().size(), 0);
+    assert_eq!(needs("q"), 110 * 1000);
+    assert_eq!(needs(&["q"; 500].join(", ")), 110 * 1000 * 500);
+    assert_eq!(needs("masts"), 110 * 1000 * 1000);
+    let size = Growth::start(&with("masts")).unwrap().size();
+    assert_eq!(
+        describe_size(&size, 700),
+        "0 phones, 1000 gNBs, 1000000 times a gNB in a list and 700 octets of text"
+    );
 }

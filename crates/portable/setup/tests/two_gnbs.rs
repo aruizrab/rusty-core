@@ -1,6 +1,5 @@
 //! Phones that move and use two gNBs, through the whole core.
 
-use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
@@ -14,7 +13,7 @@ use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer, UPF};
 use rusty_core_sim::RandomStream;
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{PduSessionId, collections::BTreeSet};
 use rusty_core_ue::{self as ue, Phone};
 
 /// The protocol of a ping in an IPv4 packet (RFC 792). Phones also send other packets.
@@ -123,6 +122,7 @@ fn act(simulation: &mut Simulation, random: &mut RandomStream, found: &mut Seen)
                     phone,
                     gnb,
                     sessions,
+                    hears: true,
                 },
             )
         }
@@ -243,6 +243,7 @@ fn a_phone_uses_its_second_gnb() {
         phone: bus,
         gnb: middle,
         sessions: vec![],
+        hears: true,
     };
     let message = gnb::Message::Command(command).into();
     simulation.sim.send(west, west, message, &mut ());
@@ -278,6 +279,7 @@ fn a_session_that_the_upf_lost_ends_at_both_gnbs() {
         phone: bus,
         gnb: middle,
         sessions: vec![],
+        hears: true,
     };
     let message = gnb::Message::Command(command).into();
     simulation.sim.send(west, west, message, &mut found);
@@ -299,14 +301,22 @@ fn a_session_that_the_upf_lost_ends_at_both_gnbs() {
     }
 }
 
+/// All phones of the example can use two gNBs, and only operators have them do it.
 fn simulation(yaml: &str) -> Simulation {
+    simulation_of(&with_two(yaml, "automatic: false"))
+}
+
+fn with_two(yaml: &str, keys: &str) -> String {
+    let radio = "environment: urban_macro\n";
+    let gnbs = "gnbs: [west, middle, east]\n";
+    assert!(yaml.contains(radio) && yaml.contains(gnbs));
+    let yaml = yaml.replace(radio, &format!("{radio}  second_gnb: {{{keys}}}\n"));
+    yaml.replace(gnbs, &format!("{gnbs}    two_gnbs: 100%\n"))
+}
+
+fn simulation_of(yaml: &str) -> Simulation {
     let scenario = Scenario::parse(yaml).expect("a valid scenario");
-    let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
-    // No scenario can say yet that its phones can use two gNBs.
-    let state = serde_json::to_string(&simulation.sim).expect("can be saved");
-    let state = state.replace(r#""can_use_two":false"#, r#""can_use_two":true"#);
-    simulation.sim = serde_json::from_str(&state).expect("can be read");
-    simulation
+    Simulation::new(&scenario).expect("a scenario that can run")
 }
 
 /// Runs a scenario while operators do what they want. Returns how many phones use two gNBs at the
@@ -388,6 +398,235 @@ fn all_phones_get_packets_in_a_slow_network() {
     }
 }
 
+/// The radio adds, changes and releases second gNBs as well, while the phones go from one first gNB to
+/// the next.
+#[test]
+fn all_agree_while_the_radio_decides() {
+    let faults = "timeline:
+  loss: {at: 5s, who: {interface: xn}, do: drop, for: 24s, chance: \"2%\"}
+  slow: {at: 5s, who: {interface: xn}, do: delay, for: 24s, chance: \"30%\", by: 15ms}
+";
+    let mut found = Seen::default();
+    let mut pairs = 0;
+    for yaml in [EXAMPLE, &EXAMPLE.replace("timeline:\n", faults)] {
+        let yaml = with_two(yaml, "add_above: -105, drop_below: -106");
+        for seed in 0..3 {
+            let mut simulation = simulation_of(&yaml);
+            pairs += meddle(&mut simulation, seed, &mut found);
+        }
+    }
+    assert!(pairs > 10, "{pairs}");
+    for name in ["SecondGnbAdded", "SecondGnbReleased", "PathSwitched"] {
+        assert!(found.0.contains(name), "{name}");
+    }
+}
+
+const TWO_GNBS: &str = include_str!("../../../../scenarios/two-gnbs.yaml");
+
+/// What the gNBs and the phones say about second gNBs, and which packets get lost.
+#[derive(Default)]
+struct Log {
+    added: Vec<(NodeId, NodeId)>,
+    released: Vec<(NodeId, NodeId)>,
+    switched: usize,
+    dropped: Vec<String>,
+}
+
+impl Observer<AnyNode> for Log {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        let EventKind::Reported(reported) = event.kind else {
+            return;
+        };
+        match reported {
+            Event::Gnb(gnb::Event::SecondGnbAdded { phone, gnb }) => {
+                self.added.push((*phone, *gnb));
+            }
+            Event::Gnb(gnb::Event::SecondGnbReleased { phone, gnb }) => {
+                self.released.push((*phone, *gnb));
+            }
+            Event::Gnb(gnb::Event::PathSwitched { .. }) => self.switched += 1,
+            Event::Gnb(gnb::Event::PacketDropped(_) | gnb::Event::SecondGnbNotAdded { .. }) => {
+                self.dropped.push(format!("{} {reported:?}", event.time));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The phones of the example that can use two gNBs do it, and lose nothing.
+#[test]
+fn the_example_uses_two_gnbs() {
+    let scenario = Scenario::parse(TWO_GNBS).expect("a valid scenario");
+    let mut simulation = simulation_of(TWO_GNBS);
+    let names = simulation.names.clone();
+    let node = |name: &str| *names.iter().find(|(_, it)| *it == name).expect("a node").0;
+    let [camera, west, east] = ["camera-1", "west", "east"].map(node);
+    let second = |simulation: &Simulation, phone: NodeId| {
+        let all = phones(simulation);
+        let (_, phone) = all
+            .into_iter()
+            .find(|(id, _)| *id == phone)
+            .expect("a phone");
+        phone.second_gnb().map(|(gnb, _)| gnb)
+    };
+    let mut log = Log::default();
+    for (seconds, expected) in [(9, None), (15, Some(east)), (25, None)] {
+        let end = Time::ZERO.after(Duration::from_secs(seconds));
+        simulation.sim.run_until(end, &mut log);
+        assert_eq!(second(&simulation, camera), expected, "{seconds} s");
+    }
+    simulation
+        .sim
+        .run_until(Time::ZERO.after(Duration::from_secs(59)), &mut log);
+    assert_eq!(second(&simulation, camera), None);
+    assert_eq!(log.dropped, Vec::<String>::new());
+
+    let every = scenario.every_phone();
+    let can = every.iter().filter(|(_, phone)| {
+        let movement = phone.movement.as_ref();
+        movement.expect("it moves").can_use_two
+    });
+    let can: BTreeSet<_> = can.map(|(name, _)| node(name.as_str())).collect();
+    let did: BTreeSet<_> = log.added.iter().map(|(phone, _)| *phone).collect();
+    assert_eq!(did, can);
+    // Some phones of the tram can and some cannot.
+    assert!((2..10).contains(&can.len()), "{}", can.len());
+    // On the way, the first gNB changes, and then the one before is the second one.
+    assert!(log.switched >= 10, "{}", log.switched);
+    assert!(log.added.iter().any(|(_, gnb)| *gnb == west));
+    assert_ne!(log.released, []);
+}
+
+/// The phone hears `east` better all the time, but that one is full. `north` is too far away for a
+/// second gNB, so the phone has to lose it soon after an operator added it.
+#[test]
+fn a_full_better_gnb_does_not_keep_a_weak_second_one() {
+    let mut simulation = simulation_of(
+        "format: 2
+seed: 1
+network: {plmn: 999-70, slices: [\"1\"]}
+radio: {environment: urban_macro}
+gnbs:
+  west: {id: 000001/24, tracking_area: \"000001\", position: {x: 0, y: 0}}
+  east: {id: 000002/24, tracking_area: \"000001\", position: {x: 600, y: 0}, limits: {cell: {phones: 1}}}
+  north: {id: 000003/24, tracking_area: \"000001\", position: {x: -300, y: 1500}, channel: 640000}
+phones:
+  blocker: {supi: imsi-999700000002001, gnb: east, open_session_after: 1s}
+  cam: {supi: imsi-999700000001001, gnbs: [west, east, north], two_gnbs: true, position: {x: 50, y: 20}, open_session_after: 1s}
+timeline:
+  first: {at: 500ms, who: blocker, do: register}
+  start: {at: 1s, who: cam, do: register}
+  go: {at: 5s, who: cam, do: move, to: {x: 400, y: 20}, speed: 30m/s}
+  add: {at: 30s, who: cam, do: add_second_gnb, to: north}
+capture: {interfaces: []}
+stop: {at: 40s}
+",
+    );
+    let [west, north, cam] = ["west", "north", "cam"].map(|name| node(&simulation, name));
+    let mut log = Log::default();
+    let end = Time::ZERO.after(Duration::from_secs(39));
+    simulation.sim.run_until(end, &mut log);
+    assert!(log.added.contains(&(cam, north)), "{:?}", log.added);
+    assert!(log.released.contains(&(cam, north)), "{:?}", log.released);
+    let all = phones(&simulation);
+    let (_, phone) = all.iter().find(|(id, _)| *id == cam).expect("a phone");
+    assert_eq!((phone.gnb(), phone.second_gnb()), (west, None));
+}
+
+/// The phone may not register where `east` is, but a step has it use that gNB. Then it goes away.
+#[test]
+fn a_weak_second_gnb_goes_also_where_the_phone_was_refused() {
+    let mut simulation = simulation_of(
+        "format: 2
+seed: 1
+network: {plmn: 999-70, slices: [\"1\"], nssf: {}}
+radio: {environment: urban_macro}
+gnbs:
+  west: {id: 000001/24, tracking_area: \"000001\", position: {x: 0, y: 0}}
+  east: {id: 000002/24, tracking_area: \"000002\", position: {x: 600, y: 0}, channel: 650000}
+phones:
+  cam: {supi: imsi-999700000001001, gnbs: [west, east], two_gnbs: true, position: {x: 590, y: 20}, open_session_after: 1s}
+timeline:
+  gone: {at: 0s, who: nssf, do: withdraw_slice, slice: \"1\", tracking_areas: [\"000002\"]}
+  start: {at: 1s, who: cam, do: register}
+  go: {at: 5s, who: cam, do: move, to: {x: 100, y: 20}, speed: 100m/s}
+  add: {at: 25s, who: cam, do: add_second_gnb, to: east}
+  far: {at: 30s, who: cam, do: move, to: {x: -3000, y: 20}, speed: 100m/s}
+capture: {interfaces: []}
+stop: {at: 50s}
+",
+    );
+    let pair = ["cam", "east"].map(|name| node(&simulation, name));
+    let mut log = Log::default();
+    let end = Time::ZERO.after(Duration::from_secs(29));
+    simulation.sim.run_until(end, &mut log);
+    assert_eq!((log.added, log.released), (vec![pair.into()], vec![]));
+    let mut log = Log::default();
+    let end = Time::ZERO.after(Duration::from_secs(49));
+    simulation.sim.run_until(end, &mut log);
+    assert_eq!((log.added, log.released), (vec![], vec![pair.into()]));
+}
+
+/// How many bursts of its host a phone got.
+#[derive(Default)]
+struct Arrived(u64);
+
+impl Observer<AnyNode> for Arrived {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if let EventKind::Reported(Event::Phone(ue::Event::TrafficReceived { amount, .. })) =
+            event.kind
+        {
+            self.0 += amount.packets;
+        }
+    }
+}
+
+/// A cell serves a phone by how well the phone hears that cell, whether it is that of its first or its
+/// second gNB (ADR 22).
+#[test]
+fn the_signal_of_each_gnb_counts_in_its_own_cell() {
+    let arrived = |gnbs: &str, steps: &str| {
+        let yaml = format!(
+            "format: 2
+seed: 1
+network: {{plmn: 999-70, slices: [\"1\"]}}
+radio: {{environment: urban_macro, second_gnb: {{automatic: false}}, handover: {{offset: 15, hysteresis: 15}}}}
+gnbs:
+  west: {{id: 000001/24, tracking_area: \"000001\", position: {{x: 0, y: 0}}}}
+  east: {{id: 000002/24, tracking_area: \"000001\", position: {{x: 3000, y: 0}}, channel: 650000, limits: {{cell: {{downlink: 20Mbps}}}}}}
+phones:
+  cam:
+    supi: imsi-999700000001001
+    {gnbs}
+    position: {{x: 100, y: 20}}
+    open_session_after: 1s
+    traffic: {{video: {{every: 10ms, downlink: {{packets: 10, octets: 1000}}}}}}
+timeline:
+  start: {{at: 1s, who: cam, do: register}}
+{steps}
+capture: {{interfaces: []}}
+stop: {{at: 20s}}
+"
+        );
+        let mut simulation = simulation_of(&yaml);
+        let run = |simulation: &mut Simulation, seconds| {
+            let mut arrived = Arrived::default();
+            let end = Time::ZERO.after(Duration::from_secs(seconds));
+            simulation.sim.run_until(end, &mut arrived);
+            arrived.0
+        };
+        run(&mut simulation, 8);
+        run(&mut simulation, 18)
+    };
+    let add = "  add: {at: 4s, who: cam, do: add_second_gnb, to: east}";
+    let both = "gnbs: [west, east]\n    two_gnbs: true";
+    let [first, second] = [("gnbs: [east]", ""), (both, add)].map(|(gnbs, add)| arrived(gnbs, add));
+    assert!((100..1000).contains(&first), "{first}");
+    assert!(first.abs_diff(second) < 20, "{first} and {second}");
+    // Only the cell in the east has a limit.
+    assert_eq!(arrived(both, ""), 10_000);
+}
+
 /// Messages between gNBs get lost, come twice and overtake each other, and a gNB starts anew. That has
 /// to be over before the end of the scenario at 30 s, or it never ends: a gNB asks a second one to
 /// stop three times only.
@@ -422,6 +661,22 @@ fn all_agree_after_a_restart_of_the_upf() {
     for name in ["SecondGnbAdded", "TunnelLost"] {
         assert!(found.0.contains(name), "{name}");
     }
+}
+
+/// Phones lose their first gNB, their second one, or both.
+#[test]
+fn all_agree_after_gnbs_failed() {
+    let failures = "timeline:
+  gone: {at: 8s, for: 4s, who: [west, middle, east], do: fail, gap: 2s, every: 12s, times: 2}
+  short: {at: 17s, for: 300ms, who: [east, west], do: fail, gap: 1s}
+  cut: {at: 14s, for: 6s, who: middle, do: disconnect}
+";
+    let yaml = EXAMPLE.replace("timeline:\n", failures);
+    assert_ne!(yaml, EXAMPLE);
+    let mut found = Seen::default();
+    let pairs: usize = (0..12).map(|seed| run(&yaml, seed, &mut found)).sum();
+    // Fewer than without, because phones that do not send anything connect to no gNB again.
+    assert!(pairs > 5, "{pairs}");
 }
 
 /// Neither gNB keeps anything of a phone that is gone, whether it is back or not. In the end nobody
@@ -498,6 +753,7 @@ fn nothing_gets_lost_while_a_phone_changes_its_second_gnb() {
                     phone,
                     gnb: second,
                     sessions,
+                    hears: true,
                 },
             };
             let message = gnb::Message::Command(command).into();
@@ -540,6 +796,7 @@ fn packets_follow_a_phone_that_goes_while_they_change_sides() {
         phone,
         gnb: east,
         sessions: vec![],
+        hears: true,
     };
     let release = Command::ReleaseSecond { phone };
     let go = Command::HandOver {
@@ -591,6 +848,17 @@ fn packets_follow_after_lost_answers() {
                 packets_follow_after(&loss, 6500, release_after);
             }
         }
+    }
+}
+
+/// The core answers about the second gNB when the phone has left it already, and does not hear of that.
+#[test]
+fn packets_follow_if_only_the_way_back_is_lost() {
+    let loss =
+        "  loss: {at: 6610ms, who: {interface: n2, from: west, to: amf}, do: drop, count: 1}\n";
+    let yaml = with_delays([7, 60, 5, 5]);
+    for second in [None, Some("middle")] {
+        packets_follow(&yaml, loss, [(6500, Some("east")), (6600, second)], 10);
     }
 }
 
@@ -679,6 +947,7 @@ fn packets_follow_until(
                 phone,
                 gnb: node(&simulation, second),
                 sessions: vec![],
+                hears: true,
             },
             None => Command::ReleaseSecond { phone },
         };
@@ -701,6 +970,7 @@ fn a_phone_goes_to_its_second_gnb() {
                 phone,
                 gnb: east,
                 sessions: vec![],
+                hears: true,
             };
             let go = Command::HandOver {
                 phone,
@@ -753,6 +1023,7 @@ fn a_phone_does_not_wait_for_a_gnb_that_the_upf_never_used() {
                     phone,
                     gnb,
                     sessions: vec![],
+                    hears: true,
                 };
                 let release = Command::ReleaseSecond { phone };
                 let mut steps = vec![(5000, add(east))];
@@ -789,6 +1060,7 @@ fn a_session_changes_its_gnb_while_the_core_is_busy_with_another() {
                 phone,
                 gnb,
                 sessions: vec![session],
+                hears: true,
             };
             let give = Command::MoveSessions {
                 phone,
@@ -857,6 +1129,7 @@ fn a_phone_does_not_wait_if_its_second_gnb_stops_while_it_gives_a_session_back()
                 phone,
                 gnb,
                 sessions,
+                hears: true,
             };
             let back = Command::MoveSessions {
                 phone,
@@ -983,6 +1256,7 @@ fn a_phone_can_be_handed_over_to_a_slow_second_gnb() {
             phone,
             gnb: middle,
             sessions: vec![],
+            hears: true,
         };
         let sim = &mut simulation.sim;
         sim.send(

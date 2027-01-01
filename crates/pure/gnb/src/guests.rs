@@ -8,10 +8,7 @@
 //! something in it, and the UPF too. The first gNB says where it wants the latter (see
 //! [`paths`](crate::paths)).
 
-use alloc::{
-    collections::{BTreeMap, BTreeSet},
-    vec::Vec,
-};
+use alloc::vec::Vec;
 use core::time::Duration;
 
 use rusty_core_codec::{
@@ -32,11 +29,14 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::key::KGnb;
 use rusty_core_node::{NodeId, TimerId};
-use rusty_core_types::{Gather as _, PduSessionId};
+use rusty_core_types::{
+    Gather as _, PduSessionId,
+    collections::{BTreeMap, BTreeSet},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Ctx, DataSession, Downlink, Event, Gnb, Message, Setup, Timer,
+    Ctx, DataSession, Downlink, Event, Gnb, Message, OverTwo, Setup, Timer,
     forwarding::Onward,
     user_plane::Link,
     xn::{WRONG_STATE, send_xn},
@@ -246,6 +246,20 @@ impl Gnb {
         let all = self.guests.all.values();
         let served = all.filter(|guest| guest.is_served());
         served.filter_map(|guest| Some((guest.phone?, guest.first)))
+    }
+
+    /// Each phone for which this gNB is the second one, is about to be, or was until just now, with the number under
+    /// which it has its [`Self::tunnels`].
+    pub fn as_second(&self) -> impl Iterator<Item = (RanUeNgapId, OverTwo)> {
+        self.guests.all.iter().map(|(id, guest)| {
+            let over_two = OverTwo {
+                other: guest.first,
+                first_id: guest.first_id,
+                second_id: Some(guest.second_id),
+                phone: guest.phone,
+            };
+            (*id, over_two)
+        })
     }
 
     /// How many phones the gNB keeps a number for because it is or was their second gNB.
@@ -733,8 +747,9 @@ impl Gnb {
         ctx: &mut Ctx<'_>,
     ) {
         let (first_id, second_id) = (answer.first_id, answer.second_id);
-        let moved = answer.moved.as_ref().map(|it| &it.0);
-        self.note_where(gnb, (first_id, second_id), of_sessions(moved), ctx);
+        let moved = answer.moved.iter().flat_map(|it| &it.0);
+        let moved = moved.filter_map(|it| Some((it.session, it.forwarding.as_ref()?)));
+        self.note_where(gnb, (first_id, second_id), moved, ctx);
         let named = self.guests.find(gnb, first_id, Some(second_id));
         if let Some((id, _)) = named.filter(|(_, guest)| guest.is_served()) {
             self.stop_serving(id, ctx);

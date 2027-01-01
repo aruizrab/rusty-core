@@ -6,7 +6,6 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use prost::Message;
@@ -17,16 +16,18 @@ use rusty_core_control::v1alpha1::{
     StreamEventsResponse, step_request::To,
 };
 use rusty_core_control::{Code, Control, DEFINITION, Error, Limits, Next};
+use rusty_core_types::collections::{BTreeMap, BTreeSet};
 use serde_json::{Value, json};
 
 const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
 /// Whatever a scenario can do is in one of them.
-const SCENARIOS: [&str; 8] = [
+const SCENARIOS: [&str; 9] = [
     include_str!("../../../../scenarios/dead-battery.yaml"),
     include_str!("../../../../scenarios/faults.yaml"),
     include_str!("../../../../scenarios/misbehaving-phones.yaml"),
     include_str!("../../../../scenarios/moving-phones.yaml"),
     include_str!("../../../../scenarios/policy-changes.yaml"),
+    include_str!("../../../../scenarios/power-cut.yaml"),
     include_str!("../../../../scenarios/several-upfs.yaml"),
     include_str!("../../../../scenarios/slice-outages.yaml"),
     include_str!("../../../../scenarios/stolen-handover.yaml"),
@@ -95,8 +96,19 @@ fn hidden(events: &[Event]) -> BTreeSet<u64> {
     for event in events {
         let is_from = |name: &str| event.node == name || event.peer.as_deref() == Some(name);
         let name = event.name.as_deref().unwrap_or_default();
-        // The timer of a UPF has this name too.
-        let is_silence = name == "Silence" && !event.node.starts_with("upf");
+        // What a gNB that fails or starts again tells the phones, which would notice that by themselves.
+        let sender = match &*event.kind {
+            "sent" => Some(&*event.node),
+            "received" | "lost" => event.peer.as_deref(),
+            _ => None,
+        };
+        let is_signal = ["Silence", "Signal"].contains(&name)
+            && sender.is_some_and(|sender| ["west", "middle", "east"].contains(&sender));
+        // The timer of a UPF has this name too, and so has T310 of a phone.
+        let has_other = ["upf", "visitors-", "meter-"];
+        let is_silence = name == "Silence"
+            && !is_signal
+            && !has_other.iter().any(|other| event.node.starts_with(other));
         let is_timer = event.kind == "timer_set" && (is_silence || name == "Misbehave");
         if is_timer {
             timers.insert(event.id);
@@ -121,6 +133,7 @@ fn hidden(events: &[Event]) -> BTreeSet<u64> {
             || is_from("timeline")
             || away.contains(&event.node)
             || is_silence
+            || is_signal
             || ["Misbehaves", "Misbehave", "NothingToReplay"].contains(&name)
             // It has no name of its own.
             || event.timer.is_some_and(|timer| timers.contains(&timer))

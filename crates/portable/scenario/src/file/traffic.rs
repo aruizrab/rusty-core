@@ -1,12 +1,10 @@
 //! What the phones of a group send and receive, as written.
 
-use std::collections::BTreeMap;
-
 use rusty_core_codec::{
     load::{Burst, InvalidBurst},
     stream::{MAX_STREAMS, Schedule},
 };
-use rusty_core_types::{Gather as _, PduSessionId};
+use rusty_core_types::{Gather as _, PduSessionId, collections::BTreeMap};
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, de::Error};
 use serde_json::Value as Json;

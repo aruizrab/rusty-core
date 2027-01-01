@@ -1,13 +1,13 @@
 //! Tests of limits against `scenarios/crowded-cell.yaml`.
 
-use std::{collections::BTreeMap, time::Duration};
+use std::time::Duration;
 
 use rusty_core_codec::session::BitRate;
 use rusty_core_scenario::{
     CellLimits, FaultInterface, LimitChange, LinkLimits, Name, NewLimit, Problem, Quantity,
     Scenario, Span, What,
 };
-use rusty_core_types::Random;
+use rusty_core_types::{Random, collections::BTreeMap};
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/crowded-cell.yaml");
 /// A scenario without limits.
@@ -195,7 +195,7 @@ fn a_delay_can_vary() {
     );
     let yaml = yaml.replacen("delay: 4ms", "delay: {each_time: {average: 3ms}}", 1);
     let step = "timeline:\n  s: {at: 1s, who: {interface: sbi}, do: change_limits, \
-         delay: {each_time: {median: 1ms, average: 2ms, at_most: 40ms}}}\n";
+         delay: {each_time: {median: 1ms, average: 2ms, at_most: 400ms}}}\n";
     let scenario = parse(&yaml.replacen("timeline:\n", step, 1));
     let range = Random::Uniform {
         from: 4_000_000,
@@ -216,7 +216,7 @@ fn a_delay_can_vary() {
     let expected = Random::LogNormal {
         median: 1_000_000,
         average: 2_000_000,
-        at_most: Some(40_000_000),
+        at_most: Some(400_000_000),
     };
     assert_eq!(change.delay, Some(NewLimit::Is(expected)));
     assert!(
@@ -463,11 +463,24 @@ fn only_what_can_make_a_difference_sets_a_limit() {
         ("town", "delay: 0s", false),
         ("town", "queue: 10kB", false),
         ("town", "phones: none", false),
-        ("town", "delay: 1ms", true),
+        ("town", "delay: 100ms", false),
+        ("town", "delay: 101ms", true),
+        ("town", "delay: \"100%\"", false),
+        ("town", "delay: \"101%\"", true),
+        ("town", "delay: {each_time: {from: 1ms, to: 90ms}}", false),
+        ("town", "delay: {each_time: {from: 1ms, to: 200ms}}", true),
+        ("town", "delay: {each_time: {average: 6ms}}", false),
+        ("town", "delay: {each_time: {average: 7ms}}", true),
+        (
+            "town",
+            "delay: {each_time: {average: 7ms, at_most: 100ms}}",
+            false,
+        ),
         ("town", "phones: 5", true),
         ("town", "uplink: 1Mbps", true),
         ("{interface: n6}", "delay: 0s", false),
-        ("{interface: n6}", "delay: 1ms", true),
+        ("{interface: n6}", "delay: 1ms", false),
+        ("{interface: n6}", "delay: 1s", true),
         ("{interface: n6}", "rate: 1Mbps", true),
         ("amf", "time: 0s", false),
         ("amf", "at_once: 2", false),
@@ -503,4 +516,44 @@ fn a_change_of_policy_needs_a_rate() {
         let problems = Scenario::parse(&yaml).unwrap_err();
         assert_eq!(problems.len(), 1, "{problems:?}");
     }
+}
+
+/// From 64 times the average and 16 times the longest, so 80 times a delay that is always the same.
+#[test]
+fn the_longest_delay_says_how_long_everything_takes() {
+    let within = |yaml: &str| parse(yaml).settles_within();
+    assert_eq!(within(TRAFFIC), Duration::ZERO);
+    let with_limits =
+        |limits: &str| TRAFFIC.replacen("\ngnbs:", &format!("\nlimits: {limits}\ngnbs:"), 1);
+    let millis = |millis: u64| Duration::from_millis(80 * millis);
+    assert_eq!(within(&with_limits("{cell: {delay: 3ms}}")), millis(3));
+    let links = with_limits("{cell: {delay: 3ms}, links: {n2: {delay: 4ms}, sbi: {delay: 2ms}}}");
+    assert_eq!(within(&links), millis(4));
+    let own = "    limits: {links: {n3: {delay: 5ms}}}\n";
+    let area = "    tracking_area: \"000001\"\n";
+    assert!(links.contains(area));
+    let own = links.replacen(area, &format!("{area}{own}"), 1);
+    assert_eq!(within(&own), millis(5));
+    let step = "  slow: {at: 1s, who: {interface: n4}, do: change_limits, delay: 6ms}\n";
+    let step = own.replacen("timeline:\n", &format!("timeline:\n{step}"), 1);
+    assert_eq!(within(&step), millis(6));
+    // Steps that limit the network later change nothing about the time before.
+    for later in ["delay: 101ms", "delay: \"110%\"", "rate: 1Mbps"] {
+        let slow =
+            format!("  slow: {{at: 1s, who: {{interface: n2}}, do: change_limits, {later}}}\n");
+        let later = own.replacen("timeline:\n", &format!("timeline:\n{slow}"), 1);
+        assert!(parse(&later).has_limits());
+        assert_eq!(within(&later), millis(5), "{slow}");
+    }
+    // Others that hold from the start do.
+    for limits in [
+        "{cell: {delay: 3ms, downlink: 9Mbps}}",
+        "{cell: {delay: 101ms}}",
+    ] {
+        assert_eq!(within(&with_limits(limits)), Duration::ZERO, "{limits}");
+    }
+    // At most 9 ms, and 5 ms on average.
+    let range = with_limits("{links: {n2: {delay: {each_time: {from: 1ms, to: 9ms}}}}}");
+    let range = within(&range).as_micros();
+    assert!((463_999..=464_000).contains(&range), "{range}");
 }

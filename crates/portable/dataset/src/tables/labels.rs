@@ -1,10 +1,9 @@
 //! Which fault or misbehavior each event goes back to.
 
-use std::collections::BTreeSet;
-
 use rusty_core_node::{EventId, EventKind, RunEvent};
 use rusty_core_scenario::NamedStep;
 use rusty_core_setup::{Event, Message, StepEvent, Timer};
+use rusty_core_types::collections::BTreeSet;
 use rusty_core_ue as ue;
 
 use super::open::Open;
@@ -116,14 +115,14 @@ impl Labels {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeMap, num::NonZeroU64, time::Duration};
+    use std::{num::NonZeroU64, time::Duration};
 
     use rusty_core_node::{FaultEffect, NodeId, Observer, Time};
     use rusty_core_scenario::Scenario;
     use rusty_core_setup::{
         AnyNode, CellLimits, LimitEvent, LinkKind, LinkLimits, NetworkLimits, Simulation,
     };
-    use rusty_core_types::Random;
+    use rusty_core_types::{Random, collections::BTreeMap};
 
     use super::super::apparent::{Apparent, Appearance};
     use super::*;
@@ -207,6 +206,12 @@ mod tests {
                         self.timers.retain(|_, node| *node != event.node);
                         self.timers.insert(id, event.node);
                     }
+                    FaultEffect::Failed => {
+                        self.timers.retain(|_, node| *node != event.node);
+                    }
+                    FaultEffect::Started => {
+                        self.timers.insert(id, event.node);
+                    }
                     FaultEffect::Disconnected { .. } => {}
                 },
                 EventKind::Reported(Event::Limit(LimitEvent::Dropped { rest, .. })) => {
@@ -237,7 +242,9 @@ mod tests {
   d-late: {at: 5s, do: delay, by: 5ms, who: {interface: n2}, chance: \"20%\"}
   crash: {at: 12s, do: restart, who: amf}
   crash-again: {at: 12s, do: restart, who: amf}
-  cut: {at: 14s, do: disconnect, who: gnb-1}";
+  cut: {at: 14s, do: disconnect, who: gnb-1}
+  cut-off: {at: 15s, for: 2s, do: disconnect, who: gnb-1}
+  gone: {at: 18s, for: 3s, do: fail, who: gnb-1}";
         let scenario = Scenario::parse(&yaml.replace("timeline:", faults)).unwrap();
         let simulation = Simulation::new(&scenario).unwrap();
         let mut in_small_cells = simulation.clone();

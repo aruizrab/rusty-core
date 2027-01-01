@@ -107,20 +107,22 @@ stop:
 - `phones`, `groups` and `timeline` are maps of names, not lists. `who` can be a phone, a whole group, or one phone of it, such as `meters-7`.
 - Files with `format: 1`, which 0.3.0 and older versions read, are refused. `validate` then says for each place what to write instead.
 - **`validate` checks the file, not whether the core can do it.** For example, `session_type: ipv6` is valid, but the core refuses such
-  sessions, and `ipv4v6` gives an IPv4 session with exit code 0. Guaranteed rates do not exist either.
-- **Phones, gNBs and the UPF keep to limits of rates only if the file has `contracts` or a step that sets `session_rate` or `phone_rate`**,
-  then in the whole run and for all phones. What is more is dropped.
+  sessions, and `ipv4v6` gives an IPv4 session with exit code 0.
+- **Phones, gNBs and the UPF keep to limits of rates only if the file has `contracts` or a step that sets `session_rate`, `phone_rate` or
+  `flows`**, then in the whole run and for all phones. What is more is dropped.
+- **A guaranteed rate, from `flows` with `guaranteed`, only keeps a flow out of the other rates.** A full cell does not prefer it.
 - Phones of a group do nothing until a step tells them to `register`. Then they open a data session after `open_session_after`. If they lose
   it, for example because the AMF restarts, they open it again by themselves some seconds after they learned that, usually when they
   next send something. If that fails, they wait longer each time, up to 10 minutes. A session that a step closed stays closed.
 - Leave time between steps that depend on each other, and before `stop`. Then late answers and retries still fit in.
 - Quote identifiers of digits only, such as `"000001"`.
-- **Cut a gNB off for a while:** `disconnect` alone lasts only about a second, then the gNB connects again. Add steps with `do: drop`, the
-  same `at`, `for: 10s`, `optional: true` and `who: {interface: n2, from: gnb-1}`, and three more: `to: gnb-1`, and both with `n3`. The gNB asks for its connection every
-  5 s, so it can be back up to that much later than the end of the cut. More on faults: `grep -n -A 60 '^## Faults' references/docs/scenarios.md`.
+- **Cut a gNB off for a while:** `{at: 20s, for: 10s, who: gnb-1, do: disconnect}`. All its phones lose their connections, and no traffic gets through. It asks
+  for its link to the core every 5 s, so it can be back up to that much later than the end of `for`. Without `for`, it connects again at once. `do: fail` switches it
+  off instead. Then its state is lost, and phones and core notice that only after a while: `grep -n -A 50 '^### gNBs that fail' references/docs/scenarios.md`.
+  For all faults: `grep -n -A 60 '^## Faults' references/docs/scenarios.md`.
 - To crash a function, use `do: restart` with `who: amf` or another one. `references/docs/scenarios.md` says who can restart, and what phones do then.
 - A fault can strike nothing, for example because no message came by. Then the recording is not valid, unless the step has `optional: true`. Use that only
-  where it is fine, as for the cut above, where little is sent after `disconnect`. Section 5 has a query for what each one struck.
+  where it is fine. Section 5 has a query for what each one struck.
 - Before you promise something, search `references/docs/scenarios.md` for it. If it is not there, this version cannot do it. Say so,
   and do not replace it with something similar without telling the user.
 
@@ -136,7 +138,7 @@ rusty-core batch --seeds 1-20 --record runs/many my.yaml
 - **Exit code 0 is not the whole answer.** 3 means that a phone or gNB did not get what it should, or that a step that is
   not `optional` never began or was cut short. The run is recorded, and would end like this again. 2 means that the command or the
   scenario is wrong, and 1 that something else was in the way, such as a full disk. But with a step that interferes with messages or nodes (`drop`, `delay`,
-  `change`, `duplicate`, `restart`, `disconnect`), a run exits with 0 even if phones or gNBs did not get what they should,
+  `change`, `duplicate`, `restart`, `fail`, `disconnect`), a run exits with 0 even if phones or gNBs did not get what they should,
   and its last lines say what would be wrong without such steps. Read these lines, and report them. The line can be long,
   because it names each phone.
 - `sim --seed 7` takes another seed than that of the file.

@@ -55,7 +55,8 @@ pub struct Traffic {
     pub dropped: Amount,
     /// The part of `dropped` that did not fit while the packets for the phone had to wait.
     pub no_room: Amount,
-    /// The part of `dropped` that waited until the SMF gave it up.
+    /// The part of `dropped` that waited until the SMF gave it up, or that a rule drops because the SMF
+    /// cannot reach the phone.
     #[serde(default)]
     pub not_wanted: Amount,
 }
@@ -134,6 +135,7 @@ impl Upf {
     pub(crate) fn session_of(&self, smf: NodeId, id: Seid) -> Option<&Session> {
         self.sessions
             .get(&id)
+            .map(|session| &**session)
             .filter(|session| session.smf == smf && self.is_associated(smf))
     }
 
@@ -408,7 +410,7 @@ impl Upf {
                 self.served.insert((gnb, id));
             }
         }
-        self.sessions.insert(id, session);
+        self.sessions.insert(id, Box::new(session));
     }
 
     /// Deletes a session, if there is one with this name.

@@ -19,7 +19,8 @@
 //! ```
 //!
 //! The network has to agree with the subscription and with the [`Config`]. Every session
-//! is IPv4 with SSC mode 1, has one flow, and keeps its address until its end.
+//! is IPv4 with SSC mode 1, and keeps its address until its end. It has one flow for all packets, and
+//! more if the PCF wants [some for certain packets](rusty_core_codec::sbi::npcf::FlowRule).
 //!
 //! The phone or the operator can end it at any time (TS 23.502 §4.3.4.2), the operator with
 //! [`Command::ReleaseSession`]. The UPF deletes its part first. Then the phone and the gNB
@@ -161,13 +162,13 @@ extern crate alloc;
 
 mod association;
 mod data_sessions;
+mod flows;
 mod interface;
 mod policy;
 mod pool;
 mod rules;
 mod sessions;
 
-use alloc::collections::{BTreeMap, BTreeSet};
 use core::{net::Ipv4Addr, time::Duration};
 
 use rusty_core_codec::{
@@ -178,7 +179,10 @@ use rusty_core_codec::{
     sbi::{Peers, RecoveryTime},
 };
 use rusty_core_node::{Ctx, Input, Node, NodeId, Time};
-use rusty_core_types::{Dnn, Snssai};
+use rusty_core_types::{
+    Dnn, Snssai,
+    collections::{BTreeMap, BTreeSet},
+};
 use serde::{Deserialize, Serialize};
 
 use association::Association;
@@ -186,7 +190,7 @@ use data_sessions::DataSessions;
 pub use data_sessions::{InUpf, Known};
 pub use interface::{
     ChangeFailure, Command, Event, Loss, Message, NewSession, NotForwarded, NotSent, Operation,
-    Timer,
+    OwnFlow, Timer,
 };
 pub use policy::{Anchor, DataNetwork, NoUpf, SharedAddresses, UpfChoice, UpfReason};
 pub use pool::{AddressRange, InvalidRange};
@@ -292,7 +296,7 @@ impl Smf {
         // apart that follow each other quickly.
         let first = (u64::from(self.started.0) << 32) + u64::from(since.subsec_nanos()) + 1;
         self.next_session = first;
-        self.data_sessions.start(first);
+        self.data_sessions.start(first, since);
     }
 
     fn start(&mut self, ctx: &mut Ctx<'_, Self>) {

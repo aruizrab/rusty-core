@@ -1,8 +1,8 @@
 //! The addresses that phones get.
 
-use alloc::collections::BTreeSet;
-use core::{fmt, net::Ipv4Addr};
+use core::{fmt, net::Ipv4Addr, time::Duration};
 
+use rusty_core_types::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 /// A range of IPv4 addresses, with both ends.
@@ -37,6 +37,12 @@ impl AddressRange {
 
     pub(crate) const fn first(self) -> Ipv4Addr {
         self.first
+    }
+
+    /// The address so many places after the first one, in circles.
+    fn at(self, place: u64) -> Ipv4Addr {
+        let place = u32::try_from(place % self.len()).unwrap_or_default();
+        Ipv4Addr::from_bits(self.first.to_bits() + place)
     }
 
     /// The address after another one. The first follows the last.
@@ -95,14 +101,14 @@ impl Pool {
     ///
     /// It goes through the range in circles, so an address that was given back is unused
     /// for as long as possible. Late packets for the last phone that had it then do not
-    /// reach another one.
-    pub(crate) fn take(&mut self, range: AddressRange) -> Option<Ipv4Addr> {
+    /// reach another one. `start` is the place of the first one, see [`first_place`].
+    pub(crate) fn take(&mut self, range: AddressRange, start: u64) -> Option<Ipv4Addr> {
         if self.used.len() as u64 >= range.len() {
             return None;
         }
         let mut address = self
             .latest
-            .map_or(range.first, |latest| range.after(latest));
+            .map_or_else(|| range.at(start), |latest| range.after(latest));
         while !self.used.insert(address) {
             address = range.after(address);
         }
@@ -120,8 +126,24 @@ impl Pool {
     }
 }
 
+/// Where an SMF begins in each range that starts so long after everything else.
+///
+/// It does not know which addresses it gave out before a restart, but began earlier in the range
+/// then. So it gets past them if it opened fewer than 10,000 sessions in a second, until the start has
+/// gone round the range. After that, it can be among them, with the chance that their part of the range
+/// gives. For tunnels, TS 23.527 §4.4.1 has the rule: "not immediately reused".
+pub(crate) fn first_place(since: Duration) -> u64 {
+    let of_last_second = since.subsec_micros() / 100;
+    since
+        .as_secs()
+        .wrapping_mul(10_000)
+        .wrapping_add(of_last_second.into())
+}
+
 #[cfg(test)]
 mod tests {
+    use alloc::vec::Vec;
+
     use super::*;
 
     const fn address(last: u8) -> Ipv4Addr {
@@ -133,12 +155,12 @@ mod tests {
         let range = AddressRange::new(address(1), address(3)).unwrap();
         let mut pool = Pool::default();
         for last in 1..=3 {
-            assert_eq!(pool.take(range), Some(address(last)));
+            assert_eq!(pool.take(range, 0), Some(address(last)));
         }
-        assert_eq!(pool.take(range), None);
+        assert_eq!(pool.take(range, 0), None);
         pool.give_back(address(2));
-        assert_eq!(pool.take(range), Some(address(2)));
-        assert_eq!(pool.take(range), None);
+        assert_eq!(pool.take(range, 0), Some(address(2)));
+        assert_eq!(pool.take(range, 0), None);
     }
 
     #[test]
@@ -146,8 +168,26 @@ mod tests {
         let range = AddressRange::new(address(1), address(3)).unwrap();
         let mut pool = Pool::default();
         for last in [1, 2, 3, 1] {
-            assert_eq!(pool.take(range), Some(address(last)));
+            assert_eq!(pool.take(range, 0), Some(address(last)));
             pool.give_back(address(last));
+        }
+    }
+
+    #[test]
+    fn begins_elsewhere_after_a_restart_but_gives_out_every_address() {
+        let range = AddressRange::new(address(1), address(200)).unwrap();
+        for (since, first) in [
+            (Duration::ZERO, 1),
+            (Duration::from_micros(99), 1),
+            (Duration::from_micros(100), 2),
+            (Duration::from_micros(19_900), 200),
+            (Duration::from_millis(20), 1),
+        ] {
+            let start = first_place(since);
+            let mut pool = Pool::default();
+            let taken: Vec<_> = core::iter::from_fn(|| pool.take(range, start)).collect();
+            assert_eq!(taken[0], address(first), "{since:?}");
+            assert_eq!(BTreeSet::from_iter(taken).len(), 200, "{since:?}");
         }
     }
 

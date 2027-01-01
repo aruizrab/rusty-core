@@ -12,7 +12,7 @@ use rusty_core_codec::{
     traffic::{Amount, IpPacket, TunnelDatagram},
 };
 use rusty_core_node::{HideKeys, NodeId};
-use rusty_core_types::Teid;
+use rusty_core_types::{Qfi, Teid};
 use serde::{Deserialize, Serialize};
 
 /// What the UPF and its peers send each other.
@@ -151,6 +151,20 @@ pub enum Event {
     /// User packets of a session were dropped, because they are more than the maximum rate of a rule for quality of
     /// service.
     AboveRate {
+        /// The session.
+        session: Seid,
+        /// The address of the phone.
+        phone: Option<Ipv4Addr>,
+        /// Their direction.
+        way: Way,
+        /// Their flow, if the rate is for this one alone.
+        flow: Option<Qfi>,
+        /// How many.
+        amount: Amount,
+    },
+    /// User packets of a session were dropped, because a rule for quality of service lets nothing pass in this
+    /// direction now.
+    Stopped {
         /// The session.
         session: Seid,
         /// The address of the phone.

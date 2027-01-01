@@ -1,18 +1,20 @@
 //! Performance measurements with the names and rules of TS 28.552, for each interval of a run.
 //!
-//! They come from the events of the run alone. `docs/datasets.md` lists them, and where they
-//! deviate.
+//! They come from the events of the run, and what [limits] did from the limits themselves. `docs/datasets.md` lists
+//! them, and where they deviate.
 
+mod cells;
 mod count;
 mod handovers;
+mod limits;
 
-use std::{collections::BTreeMap, mem, time::Duration};
+use std::{mem, time::Duration};
 
 use rusty_core_amf as amf;
 use rusty_core_codec::{
     gtpu,
     nas::RegistrationKind,
-    ngap::AmfUeNgapId,
+    ngap::{AmfUeNgapId, Cause},
     sbi::{
         RequestId,
         nsmf::{self, CreateSmContext, SmContextRef},
@@ -23,13 +25,18 @@ use rusty_core_gnb::{HandoverCause, ReleaseReason};
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, RunEvent, Time};
 use rusty_core_sim::{Report, pairs};
 use rusty_core_smf as smf;
-use rusty_core_types::{Gather as _, PduSessionId, Snssai, Supi};
+use rusty_core_types::{
+    Gather as _, PduSessionId, Snssai, Supi,
+    collections::{BTreeMap, BTreeSet},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Event, Message, Timer,
+    Event, Limit, LimitEvent, Message, Timer,
     core::{AMF, SMF},
+    limits::Limits,
 };
+use cells::{Cells, LastSent, packets_in};
 use count::{Counter, Gauge, Now, Times};
 use handovers::Handovers;
 
@@ -40,7 +47,7 @@ pub struct Measured {
     pub what: Measurement,
     /// Which part of it this is, if it is split.
     pub part: Part,
-    /// How many, or how many milliseconds.
+    /// How many, or in the unit of the measurement.
     pub value: u64,
     /// The length of the interval in nanoseconds.
     pub interval_ns: u64,
@@ -60,9 +67,13 @@ pub enum Part {
     /// Only handovers of phones whose connection to the old gNB ended for this reason, before the
     /// phone was told to go or before it arrived.
     Ended(ReleaseReason),
+    /// Only data sessions that a gNB could not serve for this reason.
+    NotSetUp(Cause),
+    /// Only this limit, and on a link only what goes to this node.
+    Limit(Limit, Option<NodeId>),
 }
 
-/// What is measured. The clauses are those of TS 28.552.
+/// What is measured. The clauses are those of TS 28.552. What has none is our own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub enum Measurement {
     /// The mean number of registered phones (TS 28.552 §5.2.1.1).
@@ -99,6 +110,20 @@ pub enum Measurement {
     OctetsIn,
     /// Octets of the packets that it sent (TS 28.552 §5.4.1.4).
     OctetsOut,
+    /// User packets for the UPF that were lost on N3 (TS 28.552 §5.4.1.7).
+    PacketsLostToUpf,
+    /// User packets from the UPF that were lost on N3 (TS 28.552 §5.4.1.8).
+    PacketsLostFromUpf,
+    /// The mean number of phones that are connected to a gNB (TS 28.552 §5.1.1.4.1).
+    ConnectionsMean,
+    /// The largest number of them (TS 28.552 §5.1.1.4.2).
+    ConnectionsMax,
+    /// Phones that a gNB turned away (TS 28.552 §5.1.1.15.3).
+    ConnectionsRejected,
+    /// Data sessions that a gNB could not serve (TS 28.552 §5.1.1.5.3).
+    SetupFailures,
+    /// User packets for a gNB that were lost on N3 (TS 28.552 §5.1.1.34).
+    PacketsLostToGnb,
     /// Handovers that a gNB asked another one for (TS 28.552 §5.1.1.6.1.1).
     PreparationRequests,
     /// Those that the other gNB agreed to (TS 28.552 §5.1.1.6.1.2).
@@ -122,10 +147,29 @@ pub enum Measurement {
     ExecutionTimeMean,
     /// How long the slowest one took (TS 28.552 §5.1.1.6.1.11).
     ExecutionTimeMax,
+    /// How much of what a cell can send it did, in percent (TS 28.552 §5.1.1.2.1).
+    DownlinkUse,
+    /// The same for what it can get (TS 28.552 §5.1.1.2.2).
+    UplinkUse,
+    /// How long it takes until a user packet is sent to a phone, as the mean, in tenths of a millisecond
+    /// (TS 28.552 §5.1.1.1.1).
+    DownlinkDelay,
+    /// How much of what a link or function can do it did, in percent.
+    LimitUse,
+    /// How many octets wait at a limit or go through it, or messages wait in a function, as the mean.
+    QueueMean,
+    /// The most that did.
+    QueueMax,
+    /// How long a packet or message waited for others at a limit, as the mean, in microseconds.
+    WaitMean,
+    /// How long the one waited that waited longest.
+    WaitMax,
+    /// Packets or messages that found no room at a limit.
+    LimitDrops,
 }
 
 impl Measurement {
-    /// The name in TS 28.552, without the part for a slice or cause.
+    /// The name in TS 28.552, without the part for a slice or cause, or our own.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -146,6 +190,13 @@ impl Measurement {
             Self::PacketsOut => "GTP.OutDataPktN3UPF",
             Self::OctetsIn => "GTP.InDataOctN3UPF",
             Self::OctetsOut => "GTP.OutDataOctN3UPF",
+            Self::PacketsLostToUpf => "GTP.InDataPktPacketLossN3UPF",
+            Self::PacketsLostFromUpf => "GTP.OutDataPktPacketLossN3UPF",
+            Self::ConnectionsMean => "RRC.ConnMean",
+            Self::ConnectionsMax => "RRC.ConnMax",
+            Self::ConnectionsRejected => "RRC.ConnEstabFailCause.NetworkReject",
+            Self::SetupFailures => "SM.PDUSessionSetupFail",
+            Self::PacketsLostToGnb => "GTP.InDataPktPacketLossN3gNB",
             Self::PreparationRequests => "MM.HoPrepInterReq",
             Self::Preparations => "MM.HoPrepInterSucc",
             Self::PreparationFailures => "MM.HoPrepInterFail",
@@ -157,6 +208,15 @@ impl Measurement {
             Self::ExecutionFailures => "MM.HoExeInterFail",
             Self::ExecutionTimeMean => "MM.HoExeInterReq.TimeMean",
             Self::ExecutionTimeMax => "MM.HoExeInterReq.TimeMax",
+            Self::DownlinkUse => "RRU.PrbTotDl",
+            Self::UplinkUse => "RRU.PrbTotUl",
+            Self::DownlinkDelay => "DRB.AirIfDelayDl",
+            Self::LimitUse => "Limit.Use",
+            Self::QueueMean => "Limit.QueueMean",
+            Self::QueueMax => "Limit.QueueMax",
+            Self::WaitMean => "Limit.WaitMean",
+            Self::WaitMax => "Limit.WaitMax",
+            Self::LimitDrops => "Limit.Dropped",
         }
     }
 
@@ -173,6 +233,11 @@ impl Measurement {
             | Self::PacketsOut
             | Self::OctetsIn
             | Self::OctetsOut
+            | Self::PacketsLostToUpf
+            | Self::PacketsLostFromUpf
+            | Self::ConnectionsRejected
+            | Self::SetupFailures
+            | Self::PacketsLostToGnb
             | Self::PreparationRequests
             | Self::Preparations
             | Self::PreparationFailures
@@ -181,7 +246,8 @@ impl Measurement {
             | Self::AllocationFailures
             | Self::ExecutionRequests
             | Self::Executions
-            | Self::ExecutionFailures => true,
+            | Self::ExecutionFailures
+            | Self::LimitDrops => true,
             Self::RegisteredMean
             | Self::RegisteredMax
             | Self::RegistrationTimeMean
@@ -190,8 +256,18 @@ impl Measurement {
             | Self::SessionsMax
             | Self::SessionTimeMean
             | Self::SessionTimeMax
+            | Self::ConnectionsMean
+            | Self::ConnectionsMax
             | Self::ExecutionTimeMean
-            | Self::ExecutionTimeMax => false,
+            | Self::ExecutionTimeMax
+            | Self::DownlinkUse
+            | Self::UplinkUse
+            | Self::DownlinkDelay
+            | Self::LimitUse
+            | Self::QueueMean
+            | Self::QueueMax
+            | Self::WaitMean
+            | Self::WaitMax => false,
         }
     }
 }
@@ -204,7 +280,11 @@ pub(crate) struct Measurements {
     smf: Sessions,
     /// For each UPF.
     upfs: BTreeMap<NodeId, Traffic>,
-    gnbs: Handovers,
+    cells: Cells,
+    handovers: Handovers,
+    last_sent: LastSent,
+    /// The gNBs that are off.
+    off: BTreeSet<NodeId>,
 }
 
 /// The interval that is measured now, in nanoseconds.
@@ -233,12 +313,12 @@ impl Measurements {
     /// Measures each interval of `every`. The last one ends at `stop`, if that is planned.
     pub(crate) fn new(
         slices: &[Snssai],
-        upfs: impl Iterator<Item = NodeId>,
+        (upfs, gnbs): (impl Iterator<Item = NodeId>, impl Iterator<Item = NodeId>),
         every: Duration,
         stop: Option<Duration>,
     ) -> Self {
         let nanos = |duration: Duration| u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX);
-        // Slices that nobody asks for and UPFs that nobody uses have values too, all of them 0.
+        // Slices that nobody asks for, and UPFs and gNBs that nobody uses, have values too, all of them 0.
         Self {
             clock: Clock {
                 every: nanos(every),
@@ -250,6 +330,7 @@ impl Measurements {
                 ..Sessions::default()
             },
             upfs: upfs.map(|upf| (upf, Traffic::default())).gather(),
+            cells: Cells::new(gnbs),
             ..Self::default()
         }
     }
@@ -260,7 +341,7 @@ impl Measurements {
     }
 
     /// Ends the interval and says what was measured.
-    pub(crate) fn report(&mut self) -> Vec<Report<Event>> {
+    pub(crate) fn report(&mut self, limits: &mut Limits) -> Vec<Report<Event>> {
         let Some(end) = self.clock.end() else {
             return Vec::new();
         };
@@ -287,7 +368,13 @@ impl Measurements {
         for (upf, traffic) in &mut self.upfs {
             traffic.close(&mut |what, part, value| add(*upf, what, part, value));
         }
-        self.gnbs.close(&mut add);
+        self.cells.close(start, end, &mut add);
+        self.handovers.close(&mut add);
+        for (at, usage) in limits.measure(Time::from_nanos(end)) {
+            limits::close(at, &usage, end - start, &mut |what, part, value| {
+                add(at.node, what, part, value);
+            });
+        }
         reports
     }
 
@@ -297,10 +384,38 @@ impl Measurements {
             time: event.time.as_nanos(),
             event: event.id,
         };
+        if let EventKind::Sent { to, message } = &event.kind {
+            let datagram = match message.with_keys() {
+                Message::N3(datagram) => Some(datagram),
+                _ => None,
+            };
+            self.last_sent.sent(event.id, *to, datagram);
+        }
+        let counts = match &event.kind {
+            EventKind::Input(Input::Message { .. })
+            | EventKind::Reported(Event::Limit(LimitEvent::Dropped { .. })) => {
+                self.last_sent.counts(event.cause)
+            }
+            _ => true,
+        };
         match (&event.kind, event.node) {
             (EventKind::Reported(Event::Amf(report)), _) => self.amf.reported(report, now),
             (EventKind::Reported(Event::Smf(report)), _) => self.smf.reported(report, now),
-            (EventKind::Reported(Event::Gnb(report)), gnb) => self.gnbs.reported(gnb, report, now),
+            (EventKind::Reported(Event::Gnb(report)), gnb) => {
+                self.cells.reported(gnb, report, now);
+                self.handovers.reported(gnb, report, now);
+            }
+            (
+                EventKind::Reported(Event::Limit(LimitEvent::Dropped {
+                    limit: Limit::N3,
+                    peer,
+                    amount,
+                    ..
+                })),
+                from,
+            ) if counts => {
+                self.lost(from, *peer, amount.packets, now);
+            }
             (EventKind::Sent { to: SMF, message }, AMF) => {
                 if let Message::Nsmf(message) = message.without_keys()
                     && let nsmf::Message::CreateSmContext(request) = *message
@@ -334,26 +449,87 @@ impl Measurements {
                     upf.received.add(&datagram, now);
                 }
             }
+            (EventKind::Fault { effect, .. }, node) => self.struck(node, effect, now),
+            _ => {}
+        }
+    }
+
+    /// Takes note of what a fault did at this node, or to what it sent.
+    fn struck(&mut self, node: NodeId, effect: &FaultEffect<'_, Message>, now: Now) {
+        match effect {
+            FaultEffect::Failed => _ = self.off.insert(node),
+            FaultEffect::Started => _ = self.off.remove(&node),
+            _ => {}
+        }
+        match effect {
             // What the node counted goes on in the measurements, but what it had is gone.
-            (
-                EventKind::Fault {
-                    effect: FaultEffect::Restarted,
-                    ..
-                },
-                node,
-            ) => match node {
+            FaultEffect::Restarted | FaultEffect::Failed => match node {
                 AMF => self.amf.restarted(now),
                 SMF => self.smf.restarted(now),
-                // Whatever else it is, a node that is no gNB has no handovers to forget.
-                node => self.gnbs.restarted(node),
+                // Whatever else it is, a node that is no gNB has nothing to forget.
+                node => {
+                    self.cells.restarted(node, now);
+                    self.handovers.restarted(node);
+                }
             },
-            _ => {}
+            FaultEffect::Dropped => self.last_is_lost(node, now),
+            FaultEffect::Changed(message) => {
+                // Whoever gets it cannot tell whose packet it is.
+                if matches!(message.with_keys(), Message::N3(datagram) if packets_in(datagram) == 0)
+                {
+                    self.last_is_lost(node, now);
+                }
+                self.last_sent.goes_on(now.event);
+            }
+            FaultEffect::Delayed { .. } => self.last_sent.goes_on(now.event),
+            FaultEffect::Duplicated { .. } => self.last_sent.is_copied(now.event),
+            // On N3, nothing is lost with a connection. What waited in a UPF that starts again had arrived there. But
+            // nothing arrives at a gNB that is off.
+            FaultEffect::LostUnderWay {
+                request,
+                to,
+                message,
+            } => {
+                let counts = self.last_sent.counts(Some(*request));
+                if counts
+                    && self.off.contains(to)
+                    && let Message::N3(datagram) = message.with_keys()
+                {
+                    self.lost(node, *to, packets_in(datagram), now);
+                }
+            }
+            FaultEffect::Disconnected { .. } | FaultEffect::Started => {}
+        }
+    }
+
+    /// The last message that was sent does not arrive, or is of no use there.
+    fn last_is_lost(&mut self, from: NodeId, now: Now) {
+        if let Some((to, packets)) = self.last_sent.take() {
+            self.lost(from, to, packets, now);
+        }
+    }
+
+    /// User packets did not arrive on N3.
+    fn lost(&mut self, from: NodeId, to: NodeId, packets: u64, now: Now) {
+        if packets == 0 {
+            return;
+        }
+        if let Some(upf) = self.upfs.get_mut(&from) {
+            upf.sent.lost.add(packets, now);
+        }
+        if let Some(upf) = self.upfs.get_mut(&to) {
+            upf.received.lost.add(packets, now);
+        } else {
+            self.cells.lost(to, packets, now);
         }
     }
 }
 
 /// Takes the value of a measurement, and what caused it.
 type Add<'a> = &'a mut dyn FnMut(Measurement, Part, (u64, Option<EventId>));
+
+/// The same for a measurement of this node.
+type AddOf<'a> = &'a mut dyn FnMut(NodeId, Measurement, Part, (u64, Option<EventId>));
 
 /// What the AMF does.
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -581,6 +757,8 @@ struct Traffic {
 struct Volume {
     packets: Counter,
     octets: Counter,
+    /// How many packets were lost on the way. Those that the UPF sent are in `packets` too.
+    lost: Counter,
 }
 
 impl Volume {
@@ -607,12 +785,27 @@ impl Volume {
 impl Traffic {
     fn close(&mut self, add: Add<'_>) {
         let Self { received, sent } = self;
-        for (volume, packets, octets) in [
-            (received, Measurement::PacketsIn, Measurement::OctetsIn),
-            (sent, Measurement::PacketsOut, Measurement::OctetsOut),
+        for (volume, [packets, octets, lost]) in [
+            (
+                received,
+                [
+                    Measurement::PacketsIn,
+                    Measurement::OctetsIn,
+                    Measurement::PacketsLostToUpf,
+                ],
+            ),
+            (
+                sent,
+                [
+                    Measurement::PacketsOut,
+                    Measurement::OctetsOut,
+                    Measurement::PacketsLostFromUpf,
+                ],
+            ),
         ] {
             add(packets, Part::Whole, volume.packets.close());
             add(octets, Part::Whole, volume.octets.close());
+            add(lost, Part::Whole, volume.lost.close());
         }
     }
 }

@@ -25,7 +25,6 @@ mod validation;
 mod version;
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::net::Ipv4Addr;
 
@@ -34,7 +33,7 @@ use rusty_core_scenario::{Configuration, Interface, Preset, Scenario, TableForma
 use rusty_core_setup::{
     AnyNode, Event, Message, Places, Simulation, Timer, nas_ciphering, outside_name, places,
 };
-use rusty_core_types::Supi;
+use rusty_core_types::{Supi, collections::BTreeMap};
 use serde::Serialize;
 
 use capture::{N1Capture, SctpCapture, UdpCapture};
@@ -429,8 +428,7 @@ impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
             self.complete(name, table.finish()?)?;
         }
         let mut metrics = Hashing::new((self.create)(METRICS)?);
-        let name = |node| node_name(&self.names, node).into_owned();
-        self.metrics.finish(&mut metrics, name)?;
+        self.metrics.finish(&mut metrics)?;
         self.complete(METRICS, metrics)?;
         if let Some(tables) = self.tables.take() {
             let (jsonl, parquet) = tables.finish()?;
@@ -536,10 +534,8 @@ impl<W: Write + Send, F> Recorder<W, F> {
             message = Some(hidden);
         }
         if let EventKind::Reported(Event::Measured(measured)) = event.kind {
-            let node = event.node;
-            let name = node_name(&self.names, node);
             self.metrics
-                .add(event.time.as_nanos(), node, &name, measured)?;
+                .add(event.time.as_nanos(), event.node, &self.names, measured);
         }
         self.seen.event(event);
         if let Some(tables) = &mut self.tables {

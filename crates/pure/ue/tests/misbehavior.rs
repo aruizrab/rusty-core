@@ -48,6 +48,7 @@ impl Log {
             Uplink::Connect { nas, .. } => Some((true, &nas.0[..])),
             Uplink::Nas(NasPdu(octets)) => Some((false, &octets[..])),
             Uplink::HearsBetter(_)
+            | Uplink::HearsSecond { .. }
             | Uplink::Arrive { .. }
             | Uplink::UsesSecond { .. }
             | Uplink::LostSecond { .. }
@@ -198,7 +199,7 @@ fn malformed_messages_are_of_every_kind() {
 fn a_phone_that_wants_a_connection_of_another_tries_every_number() {
     let mut bench = Bench::registered();
     let log = misbehave(&mut bench.sim, Misbehavior::TakeOver, 100, 2);
-    let mut codes = std::collections::BTreeSet::new();
+    let mut codes = rusty_core_types::collections::BTreeSet::new();
     for ((_, uplink), number) in log.sent.iter().zip(1..) {
         let Uplink::Arrive { identity, code, .. } = uplink else {
             panic!("{uplink:?}");

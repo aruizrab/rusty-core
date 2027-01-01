@@ -5,10 +5,12 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::collections::BTreeMap;
 use std::time::Duration;
 
-use rusty_core_scenario::{Growth, Name, OpenScenario, Problem, Scenario};
+use rusty_core_scenario::{
+    Action, FirstRenewal, Growth, Name, OpenScenario, Problem, Scenario, Then, What,
+};
+use rusty_core_types::collections::{BTreeMap, BTreeSet};
 
 /// A scenario with two contracts and these groups and steps.
 fn with(groups: &str, timeline: &str) -> String {
@@ -82,7 +84,7 @@ fn a_contract_says_rates() {
     let megabits = |rates: rusty_core_scenario::Rates| {
         [rates.uplink, rates.downlink].map(|rate| rate.map(|rate| rate.get() / 1_000_000))
     };
-    let [basic, fast] = ["basic", "fast"].map(|name| scenario.contracts[name]);
+    let [basic, fast] = ["basic", "fast"].map(|name| &scenario.contracts[name]);
     assert_eq!(megabits(basic.session_rate), [Some(2), Some(10)]);
     assert_eq!(megabits(basic.phone_rate), [None, None]);
     assert_eq!(megabits(fast.session_rate), [None, Some(500)]);
@@ -591,5 +593,617 @@ fn what_is_added_has_its_own_mix() {
             Duration::ZERO
         )
         .is_err()
+    );
+}
+
+/// The scenario of [`with`], where the phones of a group send these streams and `caller` has these flows.
+fn with_flows(streams: &str, flows: &str, timeline: &str) -> String {
+    let group = group(
+        "g",
+        1,
+        2,
+        &format!("open_session_after: 1s, contract: caller, traffic: {{{streams}}}"),
+    );
+    let contract = format!("contracts:\n  caller: {{flows: {{{flows}}}}}\n");
+    with(&group, timeline).replace("contracts:\n", &contract)
+}
+
+const STREAMS: &str = "a: {every: 1s, uplink: {size: 1kB}}, b: {every: 1s, uplink: {size: 1kB}}, \
+                       c: {every: 1s, uplink: {size: 1kB}}";
+const CALL: &str = "call: {streams: [a, c], five_qi: 1, guaranteed: {uplink: 1Mbps, downlink: 2Mbps}, \
+                    highest: {uplink: 3Mbps, downlink: 4Mbps}}";
+const GAME: &str = "game: {streams: [b], five_qi: 80}";
+
+#[test]
+fn a_contract_and_a_step_can_have_flows() {
+    let step = format!(
+        "s: {{at: 1s, who: pcf, do: change_policy, flows: {{{GAME}}}}}, \
+                        t: {{at: 2s, for: 1s, who: pcf, do: change_policy, slice: \"2\", flows: {{{CALL}}}}}"
+    );
+    let yaml = with_flows(STREAMS, &format!("{CALL}, {GAME}"), &step);
+    let scenario = parse(&yaml);
+    let flows = &scenario.contracts["caller"].flows;
+    let rates = flows["call"].rates.unwrap();
+    let rates = [
+        rates.guaranteed_uplink,
+        rates.guaranteed_downlink,
+        rates.maximum_uplink,
+        rates.maximum_downlink,
+    ];
+    assert_eq!(rates.map(|rate| rate.get() / 1_000_000), [1, 2, 3, 4]);
+    let streams: Vec<_> = flows["call"].streams.iter().map(Name::as_str).collect();
+    assert_eq!(streams, ["a", "c"]);
+    assert_eq!(
+        (flows["call"].five_qi.get(), flows["game"].five_qi.get()),
+        (1, 80)
+    );
+    assert_eq!(flows["game"].rates, None);
+    let changes = scenario.timeline.values().map(|step| match &step.what {
+        What::ChangeFlows(change) => (
+            change.slice.map(rusty_core_types::Snssai::sst),
+            change.flows.clone(),
+        ),
+        other => panic!("{other:?}"),
+    });
+    let of = |name: &str| BTreeMap::from([(name.parse::<Name>().unwrap(), flows[name].clone())]);
+    let expected = [(None, of("game")), (Some(2), of("call"))];
+    assert_eq!(changes.collect::<Vec<_>>(), expected);
+    let hints = Scenario::parse_with_hints(&yaml).unwrap().1;
+    assert!(
+        !hints.iter().any(|hint| hint.message.contains("flow")),
+        "{hints:?}"
+    );
+}
+
+#[test]
+fn a_step_with_flows_turns_the_rates_on() {
+    let step = format!("s: {{at: 1s, who: pcf, do: change_policy, flows: {{{GAME}}}}}");
+    let yaml = with(
+        &group(
+            "g",
+            1,
+            2,
+            &format!("open_session_after: 1s, traffic: {{{STREAMS}}}"),
+        ),
+        &step,
+    );
+    let start = yaml.find("contracts:").unwrap();
+    let end = yaml.find("profiles:").unwrap();
+    let without = format!("{}{}", &yaml[..start], &yaml[end..]);
+    let without = without.replace(", contract: fast", "");
+    let without = without.replace("contract: {basic: 75%, fast: 25%}", "");
+    assert!(parse(&without).enforces_rates());
+}
+
+#[test]
+fn rejects_flows_that_cannot_be() {
+    let flow = |keys: &str| with_flows(STREAMS, &format!("f: {{{keys}}}"), "");
+    rejects(
+        &flow("streams: [a, x], five_qi: 80"),
+        &[("x", "no `traffic` has a stream named x")],
+    );
+    rejects(
+        &flow("streams: [], five_qi: 80"),
+        &[("[]", "a flow needs at least one stream")],
+    );
+    rejects(
+        &flow("streams: [a, a], five_qi: 80"),
+        &[(
+            "a]",
+            "a stream is in one flow only, and a is already on line 7",
+        )],
+    );
+    rejects(
+        &flow("streams: [a], five_qi: 80, highest: {uplink: 1Mbps, downlink: 1Mbps}"),
+        &[(
+            "{uplink",
+            "5QI 80 has no guaranteed rate, so leave out `highest`",
+        )],
+    );
+    rejects(
+        &flow("streams: [a], five_qi: 1, highest: {uplink: 1Mbps}"),
+        &[
+            (
+                "1,",
+                "5QI 1 has a guaranteed rate, so it needs `guaranteed`",
+            ),
+            ("{uplink", "`highest` needs `uplink` and `downlink`"),
+        ],
+    );
+    rejects(
+        &flow(
+            "streams: [a], five_qi: 1, guaranteed: {uplink: 1Mbps, downlink: 2Mbps}, highest: \
+             {uplink: 1Mbps, downlink: 1Mbps}",
+        ),
+        &[(
+            "{uplink: 1Mbps, downlink: 1Mbps}",
+            "`highest` is less than `guaranteed`",
+        )],
+    );
+    let two = "f: {streams: [a], five_qi: 80}, g: {streams: [b, a], five_qi: 7}";
+    rejects(
+        &with_flows(STREAMS, two, ""),
+        &[(
+            "a]",
+            "a stream is in one flow only, and a is already on line 7",
+        )],
+    );
+    rejects(
+        &with_flows(STREAMS, "", ""),
+        &[("{}", "`flows` holds at least one flow")],
+    );
+    let without_pcf = with_flows(STREAMS, GAME, "").replace(", pcf: {}", "");
+    let message =
+        "`flows` need the function that decides about them, so add `pcf: {}` to `network`";
+    rejects(&without_pcf, &[("{game", message)]);
+
+    let many = |count: u8| {
+        let streams = (0..count).map(|it| format!("s{it}: {{every: 1s, uplink: {{size: 1kB}}}}"));
+        let streams: Vec<_> = streams.collect();
+        let names: Vec<_> = (0..count).map(|it| format!("s{it}")).collect();
+        let flow = format!("f: {{streams: [{}], five_qi: 80}}", names.join(", "));
+        with_flows(&streams.join(", "), &flow, "")
+    };
+    parse(&many(15));
+    let message = "at most 15 streams of a data session can be in `flows`, and those of all contracts and steps count together";
+    rejects(&many(16), &[("{s0", message)]);
+}
+
+#[test]
+fn a_step_with_flows_leaves_the_rest_alone() {
+    let step = |keys: &str| {
+        let step = format!("s: {{at: 1s, who: pcf, do: change_policy, {keys}, flows: {{{GAME}}}}}");
+        with_flows(STREAMS, CALL, &step)
+    };
+    let message = "`flows` leaves the ordinary flow of data sessions as it is, so it needs a step without \
+                   `session_rate` and `five_qi`";
+    rejects(&step("slice: \"1\", five_qi: 7"), &[("{game", message)]);
+    let message = "`phone_rate` is about all data sessions of a phone, so it needs a step without \
+                   `slice`, `session_rate`, `five_qi` and `flows`";
+    rejects(
+        &step("phone_rate: {uplink: 1Mbps}"),
+        &[("{uplink", message)],
+    );
+    let yaml = with_flows(
+        STREAMS,
+        CALL,
+        &format!("s: {{at: 1s, who: g, do: register, flows: {{{GAME}}}}}"),
+    );
+    rejects(
+        &yaml,
+        &[(
+            "{game",
+            "`flows` only belongs to `change_policy` and to contracts",
+        )],
+    );
+}
+
+/// Where a phone may use several slices, nobody knows which one it takes.
+#[test]
+fn says_which_flow_of_a_step_nobody_gets() {
+    let step = |keys: &str| format!("s: {{at: 1s, who: pcf, do: change_policy, {keys}}}");
+    let hints = |yaml: &str| {
+        let hints = Scenario::parse_with_hints(yaml).unwrap().1;
+        let hints = hints.into_iter().filter(|it| it.message.contains("flow"));
+        hints.collect::<Vec<_>>()
+    };
+    let game = |slice: &str| step(&format!("{slice}flows: {{{GAME}}}"));
+    assert_eq!(
+        hints(&with_flows(STREAMS, CALL, &game("slice: \"2\", "))),
+        []
+    );
+    let one_slice = |slice: &str| {
+        let own = format!("open_session_after: 1s, traffic: {{{STREAMS}}}, slice: \"1\"");
+        with(&group("g", 1, 2, &own), &game(slice))
+    };
+    assert_eq!(hints(&one_slice("")), []);
+    assert_eq!(hints(&one_slice("slice: \"1\", ")), []);
+    let yaml = one_slice("slice: \"2\", ");
+    let message = "nobody gets the flow game, because no phone in slice 2 has one of its streams";
+    points(&yaml, &hints(&yaml), &[("{streams: [b]", message)]);
+    let unused = with_flows(
+        "a: {every: 1s, uplink: {size: 1kB}}",
+        "x: {streams: [a], five_qi: 80}",
+        &game(""),
+    );
+    let profile =
+        format!("profiles:\n  spare: {{open_session_after: 1s, traffic: {{{STREAMS}}}}}\n");
+    let yaml = unused.replace("profiles:\n", &profile);
+    let message = "nobody gets the flow game, because no phone has one of its streams";
+    points(&yaml, &hints(&yaml), &[("{streams: [b]", message)]);
+}
+
+/// The place is in what is added, because the rest was right without it.
+#[test]
+fn flows_that_a_live_run_cannot_take_are_reported_where_they_are_added() {
+    let streams =
+        |range: std::ops::Range<u32>| range.map(|number| format!("s{number}")).collect::<Vec<_>>();
+    let traffic = streams(0..16).join(": {every: 1s, uplink: {size: 1kB}}, ")
+        + ": {every: 1s, uplink: {size: 1kB}}";
+    let flow = |range| {
+        format!(
+            "f: {{streams: [{}], five_qi: 80}}",
+            streams(range).join(", ")
+        )
+    };
+    let yaml = with_flows(&traffic, &flow(0..10), "");
+    let more = format!(
+        "timeline:\n  s: {{at: 1s, who: pcf, do: change_policy, flows: {{{}}}}}",
+        flow(10..16)
+    );
+    let found = |yaml: &str, piece: &str| {
+        let open = OpenScenario::parse(yaml).unwrap();
+        open.add(piece, Duration::from_secs(1)).err().unwrap()
+    };
+    let message = "at most 15 streams of a data session can be in `flows`, and those of all contracts and steps count together";
+    points(&more, &found(&yaml, &more), &[("{f: {streams", message)]);
+
+    let without_pcf = with(
+        &group(
+            "g",
+            1,
+            2,
+            &format!("open_session_after: 1s, traffic: {{{STREAMS}}}"),
+        ),
+        "",
+    )
+    .replace(", pcf: {}", "");
+    let contract = format!(
+        "contracts: {{new: {{flows: {{{GAME}}}}}}}\nphones: {{n: {{supi: imsi-999700000007777, gnb: a}}}}"
+    );
+    let message = "`flows` need a `pcf`, but the run has none, and that cannot change";
+    points(
+        &contract,
+        &found(&without_pcf, &contract),
+        &[("{game", message)],
+    );
+}
+
+#[test]
+fn says_which_flow_nobody_gets() {
+    let yaml = with_flows(STREAMS, CALL, "")
+        .replace("  basic: {", &format!("  basic: {{flows: {{{GAME}}}, "));
+    let yaml = yaml.replace(
+        "imsi-999700000009998",
+        "imsi-999700000009998, contract: basic",
+    );
+    let hints = Scenario::parse_with_hints(&yaml).unwrap().1;
+    let message = "nobody gets the flow game, because no phone with the contract basic has one of its streams";
+    let hints: Vec<_> = hints
+        .into_iter()
+        .filter(|it| it.message.contains("flow"))
+        .collect();
+    points(&yaml, &hints, &[("{streams: [b]", message)]);
+}
+
+/// A scenario in which the contract `basic` includes data.
+fn with_data(data: &str, groups: &str, timeline: &str) -> String {
+    let basic = "basic: {session_rate: {uplink: 2Mbps, downlink: 10Mbps}";
+    with(groups, timeline).replace(basic, &format!("{basic}, data: {{{data}}}"))
+}
+
+#[test]
+fn a_contract_includes_data() {
+    let data = |data: &str| parse(&with_data(data, "", "")).contracts["basic"].data;
+    let stop = data("included: 2MB, then: stop").unwrap();
+    assert_eq!((stop.included, stop.used_before), (2_000_000, 0));
+    assert_eq!((stop.renews_every, stop.first_renewal), (None, None));
+    assert_eq!(stop.then, Then::Stop);
+    let slow = data(
+        "included: 1GB, used_before: 1GB, renews_every: 720h, first_renewal: 5min, \
+         then: {slow_down: {session_rate: {uplink: 1Mbps}, phone_rate: {downlink: 3Mbps}}}",
+    )
+    .unwrap();
+    assert_eq!(
+        (slow.included, slow.used_before),
+        (1_000_000_000, 1_000_000_000)
+    );
+    assert_eq!(slow.renews_every, Some(Duration::from_hours(720)));
+    let first = Duration::from_mins(5);
+    assert_eq!(slow.first_renewal, Some(FirstRenewal::At(first)));
+    let Then::SlowDown {
+        session_rate,
+        phone_rate,
+    } = slow.then
+    else {
+        panic!("{:?}", slow.then);
+    };
+    assert_eq!(session_rate.uplink.unwrap().get(), 1_000_000);
+    assert_eq!(session_rate.downlink, None);
+    assert_eq!(phone_rate.uplink, None);
+    assert_eq!(phone_rate.downlink.unwrap().get(), 3_000_000);
+    assert_eq!(parse(&with("", "")).contracts["basic"].data, None);
+}
+
+/// Without data, the hash of a scenario stays as it was, and with data, every key counts.
+#[test]
+fn data_is_part_of_the_scenario() {
+    let json = |data: &str| {
+        let scenario = parse(&with_data(data, "", ""));
+        serde_json::to_string(&scenario.contracts["basic"]).unwrap()
+    };
+    assert!(
+        !serde_json::to_string(&parse(&with("", "")))
+            .unwrap()
+            .contains("data")
+    );
+    let all: BTreeSet<_> = [
+        "included: 2MB, then: stop",
+        "included: 3MB, then: stop",
+        "included: 2MB, used_before: 1MB, then: stop",
+        "included: 2MB, renews_every: 1min, then: stop",
+        "included: 2MB, renews_every: 1min, first_renewal: 2s, then: stop",
+        "included: 2MB, renews_every: 1min, first_renewal: random, then: stop",
+        "included: 2MB, then: {slow_down: {session_rate: {uplink: 1Mbps}}}",
+        "included: 2MB, then: {slow_down: {phone_rate: {uplink: 1Mbps}}}",
+    ]
+    .map(json)
+    .into();
+    assert_eq!(all.len(), 8, "{all:?}");
+}
+
+#[test]
+fn each_phone_draws_its_own_first_renewal() {
+    let first = |text: &str, phone: u32, seed| {
+        let data = format!("included: 2MB, renews_every: 1min, {text}then: stop");
+        let data = parse(&with_data(&data, "", "")).contracts["basic"]
+            .data
+            .unwrap();
+        let supi = format!("imsi-99970{phone:010}").parse().unwrap();
+        let name = |name: &str| Name::try_from(name.to_owned()).unwrap();
+        let of = |contract| data.first_renewal_of(seed, supi, &name(contract)).unwrap();
+        assert_eq!(
+            of("basic") == of("other"),
+            text != "first_renewal: random, "
+        );
+        of("basic")
+    };
+    assert_eq!(first("", 1, 1), Duration::from_mins(1));
+    assert_eq!(first("first_renewal: 2min, ", 1, 1), Duration::from_mins(2));
+    let random = "first_renewal: random, ";
+    let drawn: BTreeSet<_> = (1..=50).map(|phone| first(random, phone, 1)).collect();
+    assert_eq!(drawn.len(), 50);
+    assert!(drawn.iter().all(|time| *time < Duration::from_mins(1)));
+    assert_ne!(first(random, 1, 1), first(random, 1, 2));
+    let never = parse(&with_data("included: 2MB, then: stop", "", ""));
+    let never = never.contracts["basic"].data.unwrap();
+    let supi = "imsi-999700000000001".parse().unwrap();
+    let name = Name::try_from("basic".to_owned()).unwrap();
+    assert_eq!(never.first_renewal_of(1, supi, &name), None);
+}
+
+#[test]
+fn wrong_data_is_reported() {
+    for (data, at, message) in [
+        (
+            "included: 1MB, used_before: 1001kB, then: stop",
+            "1001kB",
+            "`used_before` is more than `included`",
+        ),
+        (
+            "included: 1MB, renews_every: 999ms, then: stop",
+            "999ms",
+            "`renews_every` has to be at least `1s`",
+        ),
+        (
+            "included: 1MB, first_renewal: 1s, then: stop",
+            "1s",
+            "`first_renewal` needs `renews_every`",
+        ),
+        (
+            "included: 1MB, renews_every: 1s, first_renewal: 0s, then: stop",
+            "0s",
+            "`first_renewal` has to be more than zero, because a period begins with the run anyway",
+        ),
+        (
+            "included: 1MB, then: {slow_down: {}}",
+            "{slow_down",
+            "`slow_down` needs `session_rate`, `phone_rate` or both",
+        ),
+        (
+            "included: 1MB, then: {slow_down: {session_rate: {}}}",
+            "{}",
+            "`session_rate` needs `uplink`, `downlink` or both",
+        ),
+        (
+            "included: 1MB, then: {slow_down: {phone_rate: {}, session_rate: {uplink: 1Mbps}}}",
+            "{}",
+            "`phone_rate` needs `uplink`, `downlink` or both",
+        ),
+    ] {
+        rejects(&with_data(data, "", ""), &[(at, message)]);
+    }
+    let edge = "included: 1MB, used_before: 1MB, renews_every: 1s, first_renewal: 1ns, then: stop";
+    parse(&with_data(edge, "", ""));
+}
+
+#[test]
+fn unreadable_data_says_what_is_expected() {
+    for (data, expected) in [
+        ("included: 1MB", "missing field `then`"),
+        ("then: stop", "missing field `included`"),
+        ("included: 1MB, then: halt", "`stop`, or rates such as"),
+        ("included: 1MB, then: 5", "`stop`, or rates such as"),
+        ("included: 1MB, then: {pay: {}}", "unknown field `pay`"),
+        ("included: 1MB, then: {stop: }", "unknown field `stop`"),
+        ("included: 0B, then: stop", "invalid size \"0B\""),
+        (
+            "included: 1MB, renews_every: 1min, first_renewal: soon, then: stop",
+            "`random`",
+        ),
+        (
+            "included: 1MB, renews_every: , then: stop",
+            "null is not allowed",
+        ),
+    ] {
+        let problems = Scenario::parse(&with_data(data, "", "")).expect_err(data);
+        assert!(
+            problems[0].message.contains(expected),
+            "{data}: {problems:?}"
+        );
+    }
+}
+
+#[test]
+fn data_needs_somebody_who_counts() {
+    let yaml = with_data("included: 1MB, then: stop", "", "").replace(", pcf: {}", "");
+    let message = "a contract with `data` needs `pcf: {}` in `network`, which decides what \
+                   happens when the data is used up";
+    rejects(&yaml, &[("{included", message)]);
+}
+
+#[test]
+fn steps_change_the_data() {
+    let yaml = with_data(
+        "included: 1MB, then: stop",
+        &group("g", 1, 4, "contract: basic"),
+        "a: {at: 1s, who: g, do: add_data, amount: 5kB}, \
+         b: {at: 2s, who: g-1, do: use_up_data}, \
+         c: {at: 3s, who: g, over: 1s, do: use_up_data, amount: 1B}, \
+         d: {at: 4s, who: {contract: basic}, do: renew_data}",
+    );
+    let scenario = parse(&yaml);
+    let actions = scenario.timeline.values().map(|step| {
+        assert!(!step.fault);
+        match &step.what {
+            What::Phones { action, .. } => action.clone(),
+            what => panic!("{what:?}"),
+        }
+    });
+    let expected = [
+        Action::AddData(5_000),
+        Action::UseUpData(None),
+        Action::UseUpData(Some(1)),
+        Action::RenewData,
+    ];
+    assert_eq!(actions.collect::<Vec<_>>(), expected);
+}
+
+#[test]
+fn steps_about_data_have_their_keys() {
+    let step = |step: &str| {
+        let timeline = format!("a: {{at: 1s, who: g, {step}}}");
+        let group = group("g", 1, 4, "contract: basic");
+        with_data("included: 1MB, then: stop", &group, &timeline)
+    };
+    let missing = [("add_data", "this step needs the key `amount`")];
+    rejects(&step("do: add_data"), &missing);
+    let only = "`amount` only belongs to `add_data` and `use_up_data`";
+    for word in ["renew_data", "register"] {
+        rejects(&step(&format!("do: {word}, amount: 5kB")), &[("5kB", only)]);
+    }
+}
+
+/// A step is right if one of its phones can have such a contract.
+#[test]
+fn steps_about_data_are_for_somebody_with_data() {
+    let groups = [
+        group("none", 1, 3, ""),
+        group("other", 11, 3, "contract: fast"),
+        group("basic", 21, 3, "contract: basic"),
+        group("both", 31, 3, "contract: [basic, fast]"),
+        group("tiny", 41, 1, "contract: {basic: 1%, fast: 99%}"),
+        group("by-profile", 51, 8, "profile: [plain, mixed]"),
+    ];
+    let message = "none of these phones has a contract with `data`";
+    let check = |who: &str, is_right: bool| {
+        for step in [
+            "do: renew_data",
+            "do: use_up_data",
+            "do: add_data, amount: 1B",
+        ] {
+            let timeline = format!("a: {{at: 1s, who: {who}, {step}}}");
+            let yaml = with_data("included: 1MB, then: stop", &groups.join(", "), &timeline);
+            if is_right {
+                parse(&yaml);
+            } else {
+                rejects(&yaml, &[(&step[4..], message)]);
+            }
+        }
+    };
+    for who in [
+        "basic",
+        "basic-2",
+        "both",
+        "both-3",
+        "by-profile",
+        "[none, basic]",
+        "{contract: basic}",
+        "{at_gnb: a}",
+        "{of: by-profile, profile: mixed}",
+        "{of: both, contract: [basic, fast]}",
+    ] {
+        check(who, true);
+    }
+    for who in [
+        "none",
+        "none-1",
+        "one",
+        "two",
+        "other",
+        "tiny",
+        "[none, other]",
+        "{contract: fast}",
+        "{of: both, contract: fast}",
+        "{of: by-profile, profile: plain}",
+    ] {
+        check(who, false);
+    }
+    // One problem says enough.
+    for (who, at, message) in [
+        (
+            "nobody",
+            "nobody",
+            "there is no phone or group named nobody",
+        ),
+        ("a", "a", "a is no phone or group of phones"),
+        (
+            "{of: none, contract: basic}",
+            "basic",
+            "nobody who could do this step has such a contract",
+        ),
+    ] {
+        let timeline = format!("a: {{at: 1s, who: {who}, do: renew_data}}");
+        let yaml = with_data("included: 1MB, then: stop", &groups.join(", "), &timeline);
+        rejects(&yaml, &[(at, message)]);
+    }
+    // Nobody at all has data here.
+    let timeline = "a: {at: 1s, who: {at_gnb: a}, do: renew_data}";
+    rejects(&with("", timeline), &[("renew_data", message)]);
+}
+
+#[test]
+fn what_does_not_slow_down_gets_a_hint() {
+    let hints = |then: &str| {
+        let data = format!("included: 1MB, then: {{slow_down: {{{then}}}}}");
+        let yaml = with_data(&data, "", "").replace("  mixed: {contract", "  used: {contract");
+        let (_, hints) = Scenario::parse_with_hints(&yaml).unwrap();
+        let hints = hints.into_iter().map(|hint| hint.message);
+        hints
+            .filter(|hint| hint.contains("slow_down"))
+            .collect::<Vec<_>>()
+    };
+    let hint = |direction: &str, key: &str| {
+        format!(
+            "`{direction}` in the `{key}` of `slow_down` is not less than before, so nothing gets slower"
+        )
+    };
+    let nothing: [String; 0] = [];
+    assert_eq!(
+        hints("session_rate: {uplink: 1Mbps, downlink: 9Mbps}"),
+        nothing
+    );
+    assert_eq!(
+        hints("session_rate: {uplink: 2Mbps}"),
+        [hint("uplink", "session_rate")]
+    );
+    assert_eq!(
+        hints("session_rate: {downlink: 11Mbps}"),
+        [hint("downlink", "session_rate")]
+    );
+    assert_eq!(hints("phone_rate: {uplink: 999Mbps}"), nothing);
+    assert_eq!(
+        hints("phone_rate: {uplink: 1Gbps}"),
+        [hint("uplink", "phone_rate")]
     );
 }

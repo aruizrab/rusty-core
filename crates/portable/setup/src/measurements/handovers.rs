@@ -1,20 +1,16 @@
 //! The handovers of each gNB to and from others, over Xn or through the AMF.
 
-use std::collections::{BTreeMap, BTreeSet};
-
 use rusty_core_codec::ngap::{Cause, CauseRadioNetwork};
 use rusty_core_gnb::{self as gnb, HandoverCause, ReleaseReason};
-use rusty_core_node::{EventId, NodeId};
+use rusty_core_node::NodeId;
 use rusty_core_sim::pairs;
+use rusty_core_types::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Measurement, Part,
+    AddOf, Measurement, Part,
     count::{Counter, Now, Times},
 };
-
-/// Takes the value of a measurement of a node, and what caused it.
-type Add<'a> = &'a mut dyn FnMut(NodeId, Measurement, Part, (u64, Option<EventId>));
 
 /// Each gNB that had to do with a handover since the start.
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -113,7 +109,7 @@ impl Handovers {
         }
     }
 
-    pub(super) fn close(&mut self, add: Add<'_>) {
+    pub(super) fn close(&mut self, add: AddOf<'_>) {
         for (gnb, of) in &mut self.gnbs {
             of.close(&mut |what, part, value| add(*gnb, what, part, value));
         }

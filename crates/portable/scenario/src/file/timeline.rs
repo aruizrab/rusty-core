@@ -1,14 +1,17 @@
 //! The section `timeline` as written.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::ptr;
 use std::time::Duration;
 
 use rusty_core_codec::session::BitRate;
-use rusty_core_types::{Dnn, Gather as _, PduSessionId, Snssai, Tac};
+use rusty_core_types::{
+    Dnn, Gather as _, PduSessionId, Snssai, Tac,
+    collections::{BTreeMap, BTreeSet},
+};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use super::flows::{FlowFile, FlowFiles, into_flows};
 use super::functions::{Count, FunctionChangeFile, MakesWait, Room, UserPlaneChangeFile};
 use super::limits::{ChangeFile, Changed, ChangedSchema, Delay, Phones, Place, Usual};
 use super::moves::{Nowhere, ToFile};
@@ -16,16 +19,16 @@ use super::radio::{AreaFile, MobilityFile, Points, PositionFile, Speed};
 use super::spread::{StageFile, check_more_than_zero};
 use super::start::{SpanFile, WhenFile, Window, Windows};
 use super::user_plane::{Gnbs, chosen_server};
-use super::values::{FiveQiNumber, Rate, TacText};
+use super::values::{FiveQiNumber, Rate, Size, TacText};
 use super::who::{Filter, Known, Link, Members, Names, WhoFile};
 use super::{
     DEFAULT_SESSION, DnnText, File, NO_XN, Percent, Problems, SliceText, TIMELINE, Time, Word,
     place, present, without_default,
 };
 use crate::{
-    Action, FaultInterface, LimitChange, LinkLimits, MessageEffect, MessageFault, Misbehavior,
-    MisbehaviorKind, Name, OpenSession, PhoneRate, Ping, PolicyChange, ProfileName, SessionType,
-    Spread, Step, What, Who, Withdrawal,
+    Action, FaultInterface, FlowChange, LimitChange, LinkLimits, MessageEffect, MessageFault,
+    Misbehavior, MisbehaviorKind, Name, OpenSession, PhoneRate, Ping, PolicyChange, ProfileName,
+    SessionType, Spread, Step, What, Who, Withdrawal,
     events::Kind,
     faults::{DATA_NETWORK, EIR, FUNCTIONS, NSSF, PCF, UPF},
     spanned::Spanned,
@@ -34,8 +37,8 @@ use crate::{
 /// The time between two messages of a phone that misbehaves only once does not matter.
 const ONLY_ONCE: Duration = Duration::from_millis(100);
 
-const ENDING: &str = "`vanish`, `drop`, `delay`, `change`, `duplicate`, `withdraw_slice`, `change_policy` \
-                      and `change_limits`";
+const ENDING: &str = "`vanish`, `fail`, `disconnect`, `drop`, `delay`, `change`, `duplicate`, `withdraw_slice`, \
+                      `change_policy` and `change_limits`";
 
 /// Something that happens.
 #[derive(Clone, Deserialize, JsonSchema)]
@@ -76,9 +79,9 @@ pub(super) struct StepFile {
     /// Whether it is fine if it never begins, because what it waits for does not happen.
     #[serde(default)]
     pub(super) optional: bool,
-    /// Who does it, or to whom it happens: phones, groups of phones, gNBs or core functions by
+    /// Who does it, or to whom it happens: phones, gNBs, groups of either, or core functions by
     /// their names, some of them, or for `drop`, `delay`, `change` and `duplicate` a link. For
-    /// `change_limits` a link, or a gNB for its cell. Only with `each_after`, it can be absent:
+    /// `change_limits` a link, or one gNB for its cell. Only with `each_after`, it can be absent:
     /// then it is for all who did that step.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "WhoFile", transform = without_default)]
@@ -93,8 +96,9 @@ pub(super) struct StepFile {
     #[serde(rename = "do")]
     #[schemars(with = "ActionWord")]
     pub(super) action: Spanned<Word<ActionWord>>,
-    /// After how long it is undone: messages are safe again, a slice comes back, a policy ends, or
-    /// each phone that vanished registers again, counted from its own turn. It can be a
+    /// After how long it is undone: messages are safe again, a slice comes back, a policy ends. Each
+    /// phone that vanished registers again, each gNB that failed starts again, and each that lost its
+    /// link to the AMF gets it back, counted from its own turn. It can be a
     /// range. Until the end of the run if absent.
     #[serde(default, rename = "for", deserialize_with = "present")]
     #[schemars(with = "SpanFile", transform = without_default)]
@@ -256,6 +260,16 @@ pub(super) struct StepFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "RatesFile", transform = without_default)]
     phone_rate: Option<Spanned<RatesFile>>,
+    /// Flows of their own for some streams after `change_policy`, by name. They are added to those of the
+    /// contracts, or replace those with the same name. For the data sessions of the `slice`, or for all
+    /// without it.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "crate::file::SchemaMap<Name, FlowFile>", extend("minProperties" = 1), transform = without_default)]
+    flows: Option<Spanned<FlowFiles>>,
+    /// How much data `add_data` adds, which needs it, or `use_up_data` takes away, which takes all if it is absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Size", transform = without_default)]
+    pub(super) amount: Option<Spanned<Size>>,
 }
 
 /// What a phone or a data session may use in both directions. At least one of them.
@@ -274,6 +288,11 @@ pub(super) struct RatesFile {
 }
 
 impl RatesFile {
+    /// Whether it says something about both directions.
+    pub(super) const fn has_both(&self) -> bool {
+        self.uplink.is_some() && self.downlink.is_some()
+    }
+
     /// Whether it says nothing at all.
     pub(super) const fn is_empty(&self) -> bool {
         self.uplink.is_none() && self.downlink.is_none()
@@ -316,6 +335,18 @@ pub(super) enum ActionWord {
     /// The gNB of the phone hands it over to another one, whatever the phone hears (TS 23.502
     /// §4.9.1).
     HandOver,
+    /// The phone may use `amount` more than its contract includes, until the period ends. Like the next two, this works
+    /// for phones that are off too.
+    AddData,
+    /// `amount` of the data that the contract includes is gone, or all that is left.
+    UseUpData,
+    /// A new period begins for the data that the contract includes. Later ones keep their times.
+    RenewData,
+    /// A phone that can use two gNBs also uses this one from now on, with all its data sessions, whatever
+    /// it hears (TS 37.340 §10.2.2). If it has a second gNB, this one takes its place (§10.5.2).
+    AddSecondGnb,
+    /// The phone only uses its first gNB from now on (TS 37.340 §10.4.2).
+    ReleaseSecondGnb,
     /// The phone misbehaves: it sends again what it sent before.
     Replay,
     /// The phone misbehaves: it asks to be registered, each time on a new connection, and never
@@ -338,13 +369,17 @@ pub(super) enum ActionWord {
     Duplicate,
     /// The core function or gNB loses its state and starts again at once.
     Restart,
-    /// The N2 association of the gNB is lost.
+    /// The N2 association of the gNB is lost. With `for`, it stays away for that time. Without it, the gNB
+    /// sets it up again at once.
     Disconnect,
+    /// The gNB is off from one moment to the next and tells nobody, as in a power cut. With `for`, it
+    /// starts again after that time, without its state.
+    Fail,
     /// The NSSF says that a slice is not there.
     WithdrawSlice,
     /// The PCF lets the data sessions of a slice do more or less, or treats them in another way.
     /// Needs `session_rate`, `five_qi` or both. Or it lets whole phones do more
-    /// or less, with `phone_rate`.
+    /// or less, with `phone_rate`, or gives some streams flows of their own, with `flows`.
     ChangePolicy,
     /// A cell or link carries more or less, or a core function is slower or faster. Needs at least one of `downlink`,
     /// `uplink`, `delay`, `queue` and `phones` for a cell, of `rate`, `delay` and `queue` for links, and of `at_once`,
@@ -378,6 +413,11 @@ impl ActionWord {
             | Self::Ping
             | Self::Move
             | Self::HandOver
+            | Self::AddData
+            | Self::UseUpData
+            | Self::RenewData
+            | Self::AddSecondGnb
+            | Self::ReleaseSecondGnb
             | Self::Replay
             | Self::Flood
             | Self::Malformed
@@ -385,7 +425,7 @@ impl ActionWord {
             | Self::TakeOver => For::Phones,
             Self::Drop | Self::Delay | Self::Change | Self::Duplicate => For::Links,
             Self::Restart => For::Nodes,
-            Self::Disconnect => For::Gnbs,
+            Self::Disconnect | Self::Fail => For::Gnbs,
             Self::WithdrawSlice => For::Function(NSSF),
             Self::ChangePolicy => For::Function(PCF),
             Self::ChangeLimits => For::Limits,
@@ -416,7 +456,10 @@ impl ActionWord {
     /// Whether `for` can undo it.
     const fn can_end(self) -> bool {
         matches!(self, Self::Vanish)
-            || matches!(self.is_for(), For::Links | For::Function(_) | For::Limits)
+            || matches!(
+                self.is_for(),
+                For::Links | For::Gnbs | For::Function(_) | For::Limits
+            )
     }
 }
 
@@ -493,7 +536,7 @@ impl StepFile {
         let links = word.is_for() == For::Links;
         let withdraws = word == ActionWord::WithdrawSlice;
         let changes = word == ActionWord::ChangePolicy;
-        let of_many = "what phones do, and to `restart` and `disconnect`";
+        let of_many = "what phones do, and to `restart`, `disconnect` and `fail`";
         let of_links = "`drop`, `delay`, `change` and `duplicate`";
         let of_sessions = "`open_session`, `close_session`, `network_close_session` and `ping`";
         let slices = "`withdraw_slice` and `change_policy`";
@@ -562,6 +605,18 @@ impl StepFile {
                 changes,
                 policy,
             ),
+            (
+                "flows",
+                place(self.flows.as_ref()),
+                changes,
+                "`change_policy` and to contracts",
+            ),
+            (
+                "amount",
+                place(self.amount.as_ref()),
+                matches!(word, ActionWord::AddData | ActionWord::UseUpData),
+                "`add_data` and `use_up_data`",
+            ),
         ] {
             if let Some(at) = found
                 && !allowed
@@ -570,6 +625,7 @@ impl StepFile {
             }
         }
         self.check_combinations(problems);
+        self.check_amount(problems);
     }
 
     /// Reports keys that only a changed limit has.
@@ -610,10 +666,18 @@ impl StepFile {
         let is_moved = self.uplink.is_some() || self.downlink.is_some();
         let for_sessions = self.session_rate.is_some() || self.five_qi.is_some();
         if let Some(rate) = self.phone_rate.as_ref().filter(|_| changes) {
-            if self.slice.is_some() || for_sessions {
+            if self.slice.is_some() || for_sessions || self.flows.is_some() {
                 let message = "`phone_rate` is about all data sessions of a phone, so it needs a \
-                               step without `slice`, `session_rate` and `five_qi`";
+                               step without `slice`, `session_rate`, `five_qi` and `flows`";
                 problems.add(rate.referenced, message.to_owned());
+            }
+            return;
+        }
+        if let Some(flows) = self.flows.as_ref().filter(|_| changes) {
+            if for_sessions {
+                let message = "`flows` leaves the ordinary flow of data sessions as it is, so it needs a \
+                               step without `session_rate` and `five_qi`";
+                problems.add(flows.referenced, message.to_owned());
             }
             return;
         }
@@ -621,11 +685,12 @@ impl StepFile {
             problems.add(at, "this step needs the key `slice`".to_owned());
         }
         if changes && self.slice.is_none() {
-            let message = "this step needs the key `slice`, or `phone_rate` for whole phones";
+            let message =
+                "this step needs the key `slice`, `flows`, or `phone_rate` for whole phones";
             problems.add(at, message.to_owned());
         }
         if changes && !for_sessions && !is_moved {
-            let message = "this changes nothing, so add `session_rate` or `five_qi`";
+            let message = "this changes nothing, so add `session_rate`, `five_qi` or `flows`";
             problems.add(at, message.to_owned());
         }
     }
@@ -706,8 +771,15 @@ impl StepFile {
                 session: self.session(),
                 server: chosen_server(self.server.clone()),
             }),
+            ActionWord::AddData => Action::AddData(self.amount().unwrap_or_default()),
+            ActionWord::UseUpData => Action::UseUpData(self.amount()),
+            ActionWord::RenewData => Action::RenewData,
             word => word.misbehavior().map_or(Action::Register, misbehave),
         })
+    }
+
+    fn amount(&self) -> Option<u64> {
+        self.amount.as_ref().map(|amount| amount.value.0)
     }
 
     fn limits(&self) -> ChangeFile<'_> {
@@ -742,6 +814,16 @@ impl StepFile {
                 to: link.to.as_ref().map(|name| &name.value),
             },
         })
+    }
+
+    /// The slice that it is about.
+    pub(super) fn slice(&self) -> Option<Snssai> {
+        self.slice.as_ref().map(|slice| slice.value)
+    }
+
+    /// The flows that `change_policy` gives.
+    pub(super) const fn flows(&self) -> Option<&Spanned<FlowFiles>> {
+        self.flows.as_ref()
     }
 
     fn limit_change(&self, is_function: impl Fn(&Name) -> bool) -> Option<LimitChange> {
@@ -809,6 +891,11 @@ impl StepFile {
                 who: who?,
                 to: gnb?,
             },
+            For::Phones if word == ActionWord::AddSecondGnb => What::AddSecondGnb {
+                who: who?,
+                gnb: gnb?,
+            },
+            For::Phones if word == ActionWord::ReleaseSecondGnb => What::ReleaseSecondGnb(who?),
             For::Phones => What::Phones {
                 who: who?,
                 action: action?,
@@ -826,6 +913,7 @@ impl StepFile {
                 })
             }
             For::Nodes => What::Restart(who?),
+            For::Gnbs if word == ActionWord::Fail => What::Fail(who?),
             For::Gnbs => What::Disconnect(who?),
             For::Function(NSSF) => What::WithdrawSlice(Withdrawal {
                 slice: slice?,
@@ -838,6 +926,11 @@ impl StepFile {
                 if let Some(rates) = self.phone_rate {
                     let (uplink, downlink) = rates.value.into_rates();
                     What::ChangePhoneRate(PhoneRate { uplink, downlink })
+                } else if let Some(flows) = self.flows {
+                    What::ChangeFlows(FlowChange {
+                        slice,
+                        flows: into_flows(flows.value),
+                    })
                 } else {
                     let rates = self.session_rate.map(|rates| rates.value.into_rates());
                     let (uplink, downlink) = rates.unwrap_or_default();
@@ -933,6 +1026,7 @@ impl File {
             }
         }
         self.check_limit_steps(problems);
+        self.check_data_steps(problems);
     }
 
     /// Reports a ping to a server to which there is no way. If the step is for some of many, that
@@ -948,7 +1042,7 @@ impl File {
         let at = server.map_or(step.action.referenced, |server| server.referenced);
         let server = server.map_or(DATA_NETWORK, |server| server.value.as_str());
         // Whoever is there when the step begins uses one of these.
-        let there = Gnbs::Any(step.chosen_gnbs());
+        let there = Gnbs::Any(self.with_gnbs_of_groups(&step.chosen_gnbs()));
         if let Some(message) = self.why_no_server(server, &there, None) {
             problems.add(at, message);
             return;
@@ -1150,7 +1244,11 @@ impl File {
         let mut found = Vec::new();
         for name in link.from.iter().chain(&link.to) {
             let Some(kind) = self.kind_of(&name.value) else {
-                let message = format!("there is no node named {}", name.value);
+                let message = if self.gnb_groups.contains_key(&name.value) {
+                    self.no_gnb(&name.value)
+                } else {
+                    format!("there is no node named {}", name.value)
+                };
                 problems.add(name.referenced, message);
                 continue;
             };
@@ -1201,6 +1299,7 @@ impl File {
     pub(super) fn has_node(&self, name: &Name) -> bool {
         let mut parts = self.functions().chain([DATA_NETWORK, TIMELINE, UPF]);
         self.gnbs.contains_key(name)
+            || self.gnb_groups.contains_key(name)
             || self.is_upf(name.as_str())
             || self.network.servers.contains_key(name)
             || parts.any(|part| part == name.as_str())

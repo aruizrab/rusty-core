@@ -1,11 +1,13 @@
 //! The section `contracts` as written, and who has which contract.
 
 use rusty_core_types::Gather as _;
-use std::collections::{BTreeMap, BTreeSet};
 
+use rusty_core_types::collections::{BTreeMap, BTreeSet};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use super::data::DataFile;
+use super::flows::{FlowFile, FlowFiles, into_flows};
 use super::profiles::{MixFile, PortionFile};
 use super::timeline::RatesFile;
 use super::{File, GroupFile, Problems, present, without_default};
@@ -29,6 +31,15 @@ pub(super) struct ContractFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "RatesFile", transform = without_default)]
     phone_rate: Option<Spanned<RatesFile>>,
+    /// How much data it includes, and what comes then. If absent, nothing is counted.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "DataFile", transform = without_default)]
+    pub(super) data: Option<Spanned<DataFile>>,
+    /// Flows of their own for some streams of the phone, by name. If absent, everything is in the
+    /// ordinary flow of its data session. Needs `pcf` in `network`.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "crate::file::SchemaMap<Name, FlowFile>", extend("minProperties" = 1), transform = without_default)]
+    pub(super) flows: Option<Spanned<FlowFiles>>,
 }
 
 impl ContractFile {
@@ -39,6 +50,8 @@ impl ContractFile {
         Contract {
             session_rate: rates(self.session_rate),
             phone_rate: rates(self.phone_rate),
+            data: self.data.map(|data| data.value.into_data()),
+            flows: self.flows.map_or_default(|flows| into_flows(flows.value)),
         }
     }
 }
@@ -101,7 +114,13 @@ impl File {
             let ContractFile {
                 session_rate,
                 phone_rate,
+                data,
+                flows: _,
             } = &contract.value;
+            self.check_who_counts(&contract.value, problems);
+            if let Some(data) = data {
+                data.value.check(problems);
+            }
             for (key, rate) in [("session_rate", session_rate), ("phone_rate", phone_rate)] {
                 if let Some(rate) = rate
                     && rate.value.is_empty()
@@ -198,28 +217,23 @@ impl File {
     /// What is not wrong in contracts, but probably not what somebody wants.
     pub(super) fn contract_hints(&self, hints: &mut Problems) {
         self.say_empty_shares(hints);
-        let portions = self.groups.values();
-        let portions = portions.flat_map(|group| group.portions(&self.profiles));
-        let of_groups = portions.filter_map(|portion: PortionFile<'_>| portion.contract());
-        let of_groups = of_groups.flat_map(|mix| mix.value.names(mix.referenced));
-        let used: BTreeSet<_> = of_groups.map(|(_, name)| name).gather();
+        let used = self.used_contracts();
         for (name, contract) in &self.contracts {
             if !used.contains(name) {
                 let message = format!("nobody has the contract {name}");
                 hints.add(contract.referenced, message);
             }
-            let Some(rates) = &contract.value.phone_rate else {
+            let written = &contract.value;
+            let contract = written.clone().into_contract();
+            if let Some(data) = &written.data {
+                data.value.add_hints(&contract, hints);
+            }
+            let Some(rates) = &written.phone_rate else {
                 continue;
             };
-            let Contract {
-                session_rate,
-                phone_rate,
-            } = contract.value.clone().into_contract();
-            let usual = Contract::USUAL_SESSION_RATE;
-            let session = [
-                session_rate.uplink.unwrap_or(usual.0),
-                session_rate.downlink.unwrap_or(usual.1),
-            ];
+            let phone_rate = contract.phone_rate;
+            let session = contract.session_rate.or(Contract::USUAL_SESSION_RATE);
+            let session = [session.0, session.1];
             let directions = ["uplink", "downlink"].into_iter().zip(session);
             let phone = [phone_rate.uplink, phone_rate.downlink];
             let too_high = directions
@@ -238,6 +252,15 @@ impl File {
                 hints.add(rates.referenced, message);
             }
         }
+    }
+
+    /// The contracts that somebody can have.
+    pub(super) fn used_contracts(&self) -> BTreeSet<&Name> {
+        let portions = self.groups.values();
+        let portions = portions.flat_map(|group| group.portions(&self.profiles));
+        let of_groups = portions.filter_map(|portion: PortionFile<'_>| portion.contract());
+        let of_groups = of_groups.flat_map(|mix| mix.value.names(mix.referenced));
+        of_groups.map(|(_, name)| name).gather()
     }
 }
 

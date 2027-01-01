@@ -8,10 +8,7 @@
 //! one asks for, but not that it wants to stop. What the second one does is in
 //! [`guests`](crate::guests), and how the packets follow the sessions in [`paths`](crate::paths).
 
-use alloc::{
-    collections::{BTreeMap, BTreeSet},
-    vec::Vec,
-};
+use alloc::vec::Vec;
 use core::time::Duration;
 
 use rusty_core_codec::{
@@ -32,13 +29,16 @@ use rusty_core_codec::{
     },
 };
 use rusty_core_node::{NodeId, TimerId};
-use rusty_core_types::{Gather as _, PduSessionId};
+use rusty_core_types::{
+    Gather as _, PduSessionId,
+    collections::{BTreeMap, BTreeSet},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Command, Ctx, Downlink, Event, Gnb, Message, Timer, WhyNoHandover,
+    Command, Ctx, Downlink, Event, Gnb, Message, OverTwo, Timer, WhyNoHandover,
     forwarding::Onward,
-    handover::Reason,
+    handover::{Reason, Refusals},
     paths::Paths,
     xn::{WRONG_STATE, send_xn},
 };
@@ -62,6 +62,9 @@ pub(crate) struct Seconds {
     /// Where the core sends the packets of these phones.
     #[serde(default)]
     pub(crate) paths: BTreeMap<RanUeNgapId, Paths>,
+    /// The gNBs that could not serve a phone as its second one.
+    #[serde(default)]
+    pub(crate) refusals: Refusals,
 }
 
 /// Where the second gNB wants the packets of a session.
@@ -318,6 +321,30 @@ impl Gnb {
         Some((second.peer.gnb, second.sessions.keys().copied()))
     }
 
+    /// Each phone for which this gNB has a second one, asks another to be that, or waits for one to stop.
+    pub fn as_first(&self) -> impl Iterator<Item = OverTwo> {
+        let over_two = |id, other, first_id, second_id| OverTwo {
+            other,
+            first_id,
+            second_id,
+            phone: self.connections.of_ran_id(id).and_then(|it| it.phone),
+        };
+        let pairs = self.seconds.phones.iter().flat_map(move |(id, pair)| {
+            let now = pair.now.as_ref().map(|it| it.peer);
+            let now = now.map(|it| over_two(*id, it.gnb, it.first_id, Some(it.second_id)));
+            let next = pair.next.as_ref();
+            let next = next.map(|it| over_two(*id, it.gnb, it.first_id, None));
+            now.into_iter().chain(next)
+        });
+        let ending = self.seconds.ending.iter();
+        pairs.chain(ending.map(|(first_id, it)| OverTwo {
+            other: it.gnb,
+            first_id: *first_id,
+            second_id: it.second_id,
+            phone: (it.id.and_then(|id| self.connections.of_ran_id(id))).and_then(|it| it.phone),
+        }))
+    }
+
     /// Whether the gNB waits for others because of phones that use or used a second one.
     #[must_use]
     pub fn is_settled(&self) -> bool {
@@ -326,6 +353,7 @@ impl Gnb {
             by_number,
             ending,
             paths,
+            refusals: _,
         } = &self.seconds;
         let is_busy = phones.values().any(Pair::is_busy) || !paths.values().all(Paths::is_settled);
         // Each phone has one second gNB then, and a number there.
@@ -352,10 +380,13 @@ impl Gnb {
                 phone,
                 gnb,
                 sessions,
+                hears,
             } => {
                 let sessions = (!sessions.is_empty()).then(|| sessions.into_iter().gather());
                 let own = self.connections.of_phone(phone);
-                let asked = own.ok_or(WRONG_STATE);
+                let not_heard = Cause::RadioNetwork(CauseRadioNetwork::TargetNotAllowed);
+                let asked = hears.then_some(()).ok_or(not_heard);
+                let asked = asked.and(own.ok_or(WRONG_STATE));
                 let asked = asked.and_then(|it| self.ask_second(it.ran_id, gnb, sessions, ctx));
                 match asked {
                     Ok(()) => ctx.emit(|| Event::SecondGnbRequested { phone, gnb }),
@@ -393,6 +424,38 @@ impl Gnb {
                     ctx.emit(|| Event::CommandIgnored { phone });
                 }
             }
+        }
+    }
+
+    /// The phone hears other gNBs well enough to use one of them too, the best one first, or it hears its
+    /// second gNB too badly. It says so again as long as that is so.
+    pub(crate) fn hears_second(
+        &mut self,
+        phone: NodeId,
+        others: &[NodeId],
+        is_weak: bool,
+        ctx: &mut Ctx<'_>,
+    ) {
+        let Some(id) = self.connections.of_phone(phone).map(|it| it.ran_id) else {
+            ctx.send(phone, Message::Downlink(Downlink::NoConnection));
+            ctx.emit(|| Event::Unexpected { from: phone });
+            return;
+        };
+        // A phone that rests said this before it knew. One that is about to go to another gNB leaves
+        // its second one anyway.
+        let is_busy = self.seconds.phones.get(&id).is_some_and(Pair::is_busy);
+        if self.rests.has(id) || self.is_moving(id) || is_busy {
+            return;
+        }
+        for gnb in others {
+            let has_to_wait = self.seconds.refusals.has_to_wait(id, *gnb, ctx.now());
+            if !has_to_wait && self.ask_second(id, *gnb, None, ctx).is_ok() {
+                ctx.emit(|| Event::SecondGnbRequested { phone, gnb: *gnb });
+                return;
+            }
+        }
+        if is_weak {
+            self.end_second(id, CauseRadioNetwork::HandoverDesirableForRadioReasons, ctx);
         }
     }
 
@@ -596,6 +659,7 @@ impl Gnb {
             let cause = cause.unwrap_or(Cause::RadioNetwork(CauseRadioNetwork::Unspecified));
             refuse_change(present, cause, ctx);
         }
+        self.seconds.refusals.note(id, next.gnb, ctx.now());
         if let Some(phone) = self.connections.of_ran_id(id).and_then(|it| it.phone) {
             let gnb = next.gnb;
             ctx.emit(|| Event::SecondGnbNotAdded { phone, gnb, cause });
@@ -643,8 +707,11 @@ impl Gnb {
         let connection = self.connections.of_phone(phone);
         let pair = connection.and_then(|it| self.seconds.phones.get(&it.ran_id));
         let second = pair.and_then(|pair| pair.now.as_ref());
-        let is_present = second.is_some_and(|second| second.identity == identity);
-        if let Some(connection) = connection.filter(|_| is_present) {
+        let second = second.filter(|second| second.identity == identity);
+        if let Some((connection, second)) = connection.zip(second) {
+            let gnb = second.peer.gnb;
+            let refusals = &mut self.seconds.refusals;
+            refusals.note(connection.ran_id, gnb, ctx.now());
             let cause = CauseRadioNetwork::RadioConnectionWithUeLost;
             self.end_second(connection.ran_id, cause, ctx);
         } else {
@@ -767,6 +834,10 @@ impl Gnb {
         let gone: Sessions = second.sessions.keys().filter(is_gone).copied().gather();
         let mut changed = pair.changed.iter();
         if gone.len() == second.sessions.len() {
+            if gone.iter().any(|it| !pair.ended.contains(it)) {
+                let gnb = second.peer.gnb;
+                self.seconds.refusals.note(id, gnb, ctx.now());
+            }
             self.end_second(id, CauseRadioNetwork::NormalRelease, ctx);
         } else if !gone.is_empty() || changed.any(|it| second.sessions.contains_key(it)) {
             self.ask_for_change(id, Sessions::new(), &gone, ctx);
@@ -1044,6 +1115,7 @@ impl Gnb {
         let ending = self.seconds.ending.get(&first_id);
         let id = id.or_else(|| ending?.id);
         if let Some(id) = present {
+            self.seconds.refusals.note(id, gnb, ctx.now());
             self.forget_second(id, ctx);
             self.settle_paths(id, ctx);
             self.go_on(id, ctx);
@@ -1153,7 +1225,7 @@ impl Gnb {
         let confirm = SNodeChangeConfirm {
             first_id: before.first_id,
             second_id: before.second_id,
-            moved: (!back.is_empty()).then_some(AfterChange(back)),
+            moved: (!back.is_empty()).then(|| AfterChange::from(back)),
             diagnostics: None,
         };
         send_xn(before.gnb, confirm, ctx);
