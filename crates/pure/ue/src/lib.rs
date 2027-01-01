@@ -131,6 +131,7 @@ mod authentication;
 mod barring;
 mod data_session;
 mod deregistration;
+mod habits;
 mod identity;
 mod interface;
 mod misbehavior;
@@ -155,10 +156,12 @@ mod vanishing;
 mod waits;
 
 pub use data_session::DataSession;
+pub use habits::{Behavior, DAY, Habits, Part, Plan};
 pub use identity::{ConcealmentKey, ReservedKeyId};
 pub use interface::{
     App, Command, Departure, Downlink, EapRefusal, Event, Failure, MeasuredSecond, Message,
-    Misbehavior, ResumeCause, SendFailure, SessionEnd, SessionFailure, Timer, Traffic, Uplink,
+    Misbehavior, NewTraffic, ResumeCause, SendFailure, SessionEnd, SessionFailure, Timer, Traffic,
+    Uplink,
 };
 pub use movement::{Cells, Movement};
 pub use traffic::TrafficCounts;
@@ -228,6 +231,8 @@ pub struct Config {
     pub enforces_rates: bool,
     /// What it sends and receives whenever it has a data session, if anything.
     pub traffic: Option<Traffic>,
+    /// Which streams it has when. Then its traffic says the rest, and the streams there do not count.
+    pub habits: Option<Habits>,
 }
 
 /// The permanent identity does not belong to the network of the phone.
@@ -399,7 +404,8 @@ enum Reach {
 
 impl Deregistered {
     /// Whether the phone registers by itself, without being told to. One that misbehaved can
-    /// also be [coming back](Phone::is_coming_back).
+    /// also be [coming back](Phone::is_coming_back), or do so once it no longer
+    /// [misbehaves by itself](Phone::misbehaves_in).
     const fn will_register(&self) -> bool {
         self.retry.is_some() || self.register_after_refusal || self.register_on.is_some()
     }
@@ -468,7 +474,12 @@ impl Phone {
             movement,
             enforces_rates,
             traffic,
+            habits,
         } = config;
+        // Only one that replays needs to know from the start what it sent.
+        let replays = habits
+            .as_ref()
+            .is_some_and(|habits| habits.misbehave(|how| how == Misbehavior::Replay));
         Ok(Self {
             gnb,
             supi,
@@ -486,9 +497,9 @@ impl Phone {
             wanted: Vec::new(),
             retries: Retries::default(),
             pings: Pings::default(),
-            traffic: traffic.map(|traffic| Box::new(OwnTraffic::new(traffic))),
+            traffic: traffic.map(|traffic| Box::new(OwnTraffic::new(traffic, habits))),
             unsent: Vec::new(),
-            misbehaving: None,
+            misbehaving: replays.then(Default::default),
             moving: movement.map(|movement| Box::new(Moving::new(movement))),
             listening: None,
             reach: Reach::Open,
@@ -564,6 +575,7 @@ impl Phone {
                     || deregistered.register_elsewhere
                         && (self.is_elsewhere() || self.will_go_elsewhere())
                     || self.is_coming_back()
+                    || self.misbehaves_in().is_some()
             }
             State::Registered(_) | State::Leaving(_) => false,
         }
@@ -654,9 +666,7 @@ impl Phone {
             }),
             Command::StopWanting(session) => self.stop_wanting(session, ctx),
             Command::Ping { session, to } => self.send_in(session, What::Ping(to), ctx),
-            Command::ChangeTraffic { change, traffic } => {
-                self.change_traffic(change, *traffic, ctx);
-            }
+            Command::ChangeTraffic { change, to } => self.change_traffic(change, to, ctx),
             Command::EndTraffic { change } => self.end_traffic(change, ctx),
             Command::Move { mobility, key } => self.move_on(mobility, key, ctx),
             Command::Misbehave { how, count, every } => {
@@ -863,6 +873,8 @@ impl Phone {
             Timer::Silence => return self.link_failed(ctx),
             Timer::Burst(stream) => return self.burst_is_due(stream, ctx),
             Timer::Count(stream) => return self.count_on(stream, ctx),
+            Timer::Turn => return self.turn_is_over(ctx),
+            Timer::Begin => return self.begin_by_itself(ctx),
             Timer::GoOn(stream) => return self.go_on(stream, ctx),
             Timer::OrderAgain(stream) => return self.order_again(stream, ctx),
             Timer::Release => return self.not_released(ctx),

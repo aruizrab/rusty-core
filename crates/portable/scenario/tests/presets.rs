@@ -409,6 +409,8 @@ fn no_preset_relies_on_a_default() {
         "contract",
         "based_on",
     ];
+    /// What presets with habits have in place of `traffic`. There are none yet.
+    const HABITS: [&str; 3] = ["behaviors", "habits", "early_or_late"];
     let schema: Value = serde_json::from_str(&json_schema()).unwrap();
     let keys = |of: &str| {
         let keys = &schema["$defs"][of]["properties"];
@@ -421,7 +423,8 @@ fn no_preset_relies_on_a_default() {
         let name = preset.name;
         let values: Value = serde_saphyr::from_str(&preset.values).unwrap();
         for key in keys("ProfileFile").keys() {
-            let is_open = LEFT_OPEN.contains(&key.as_str());
+            // Whoever has `traffic` can't have the keys of habits.
+            let is_open = LEFT_OPEN.contains(&key.as_str()) || HABITS.contains(&key.as_str());
             assert_ne!(values.get(key).is_some(), is_open, "{name}: {key}");
         }
         for stream in values["traffic"].as_object().unwrap().values() {

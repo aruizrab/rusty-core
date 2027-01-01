@@ -8,7 +8,10 @@ use rusty_core_types::{Snssai, Supi, collections::BTreeMap};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Authentication, ContractMix, Group, GroupTraffic, ProfileName, Subscription, chance};
+use crate::{
+    Authentication, ContractMix, Group, GroupHabits, GroupTraffic, ProfileName, Source,
+    Subscription, chance,
+};
 
 /// What phones are and do by themselves. Those of a group share it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -37,6 +40,9 @@ pub struct Profile {
     /// What each phone sends once it opens its data session. If absent, nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub traffic: Option<GroupTraffic>,
+    /// What they do one after the other instead, and when. If absent, always the same.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub habits: Option<GroupHabits>,
     /// How they move. If absent, they are nowhere, and always hear their gNB. Either all
     /// phones of a group have this or none.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -51,15 +57,31 @@ impl Profile {
     /// What the seed decides once for this phone, by the key in the file.
     pub(crate) fn drawn(&self, seed: u64, supi: Supi) -> BTreeMap<Cow<'static, str>, Value> {
         let mut values = BTreeMap::new();
-        if let Some(traffic) = &self.traffic {
+        for (source, traffic) in self.all_traffic() {
             if (1..100).contains(&traffic.real_percent) {
                 let is_real = chance::sends_real_packets(traffic.real_percent, seed, &supi);
                 values.insert("real_packets".into(), is_real.into());
             }
-            let drawn = traffic.drawn(seed, supi);
+            let drawn = traffic.drawn(source, seed, supi);
             values.extend(drawn.map(|(key, value)| (key.into(), value.into())));
         }
+        if let Some(habits) = &self.habits {
+            values.extend(
+                habits
+                    .drawn(seed, supi)
+                    .map(|(key, value)| (key.into(), value)),
+            );
+        }
         values
+    }
+
+    /// Everything that these phones can send by themselves, and where it comes from.
+    pub fn all_traffic(&self) -> impl Iterator<Item = (Source<'_>, &GroupTraffic)> {
+        let own = self.traffic.iter().map(|traffic| (Source::Own, traffic));
+        let behaviors = self.habits.iter().flat_map(|habits| &habits.behaviors);
+        own.chain(behaviors.filter_map(|(name, behavior)| {
+            Some((Source::Behavior(name.as_str()), behavior.traffic.as_ref()?))
+        }))
     }
 }
 

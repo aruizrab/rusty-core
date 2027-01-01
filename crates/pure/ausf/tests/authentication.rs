@@ -294,6 +294,7 @@ impl Core {
             slices: SubscribedSlices::new(["1".parse().unwrap()], []).unwrap(),
             ue_ambr: None,
             data_networks: SmallMap::new(),
+            slice_rates: None,
         };
         let key = HomeNetworkKey {
             profile: Profile::A,

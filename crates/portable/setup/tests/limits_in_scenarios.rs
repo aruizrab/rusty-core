@@ -645,6 +645,24 @@ fn a_step_waits_until_the_rate_of_a_flow_is_too_low() {
     }
 }
 
+/// And what a phone may use in a slice.
+#[test]
+fn a_step_waits_until_the_rate_of_a_slice_is_too_low() {
+    let example = include_str!("../../../../scenarios/calls.yaml");
+    let example = example.replacen(
+        "  plain:\n",
+        "  plain:\n    slice_rate: {\"1\": {uplink: 1kbps, downlink: 1kbps}}\n",
+        1,
+    );
+    let step = "\ntimeline:\n  react: {when: {kind: limit, limit: slice_rate, peer: people}, who: udm, do: restart}\n";
+    let (mut simulation, _) = simulation(&example.replacen("\ntimeline:\n", step, 1));
+    let mut log = Reaction::default();
+    simulation.sim.run_until(seconds(5), &mut log);
+    let (_, cause) = log.began.expect("the rate is too low");
+    let mut dropped = log.above_rates.iter().filter(|(_, kind, _)| *kind == "gnb");
+    assert_eq!(dropped.next().map(|(id, ..)| *id), cause);
+}
+
 /// The data of a contract is one too, if it stops the phone.
 #[test]
 fn a_step_waits_until_the_data_of_a_contract_is_used_up() {

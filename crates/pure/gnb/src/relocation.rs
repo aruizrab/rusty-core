@@ -258,8 +258,10 @@ impl Gnb {
         if !is_possible {
             return None;
         }
+        (self.connections.in_slices).set(id, context.slice_rates.as_ref());
         let (admitted, refused) = self.take_sessions(id, context.sessions, false, ctx);
         if admitted.is_empty() {
+            self.connections.in_slices.forget(id);
             return None;
         }
         self.end_earlier_try(context.amf_ue_id, ctx);

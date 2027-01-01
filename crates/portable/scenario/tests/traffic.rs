@@ -1,7 +1,7 @@
 //! Tests of the traffic of groups against `scenarios/traffic.yaml`.
 
 use rusty_core_scenario::{
-    Action, BurstSize, FirstBurst, GroupStream, GroupTraffic, Name, Scenario, Value, What,
+    Action, BurstSize, FirstBurst, GroupStream, GroupTraffic, Name, Scenario, Source, Value, What,
     json_schema,
 };
 use rusty_core_types::{PduSessionId, Random, Supi};
@@ -186,7 +186,7 @@ fn each_phone_keeps_what_it_drew() {
         let supi: Supi = supi.parse().unwrap();
         let traffic = traffic(scenario, "meters").unwrap();
         assert!(!traffic.is_the_same_for_all());
-        traffic.drawn(seed, supi).collect::<Vec<_>>()
+        traffic.drawn(Source::Own, seed, supi).collect::<Vec<_>>()
     };
     let first = "imsi-999700000002001";
     let one = drawn(&scenario, 1, first);
@@ -209,7 +209,9 @@ fn each_phone_keeps_what_it_drew() {
     assert_eq!(drawn(&parse(&more), 1, first), one);
 
     let traffic = traffic(&scenario, "meters").unwrap();
-    let streams: Vec<_> = traffic.of_phone(None, 1, first.parse().unwrap()).collect();
+    let streams: Vec<_> = traffic
+        .of_phone(Source::Own, 1, first.parse().unwrap())
+        .collect();
     let (name, session, video) = &streams[2];
     assert_eq!((name.as_str(), session.get()), ("video", 1));
     let octets = Random::Fixed(one[2].1);
@@ -222,7 +224,10 @@ fn each_phone_keeps_what_it_drew() {
         .clone()
         .unwrap();
     assert!(same.is_the_same_for_all());
-    assert_eq!(same.drawn(1, first.parse().unwrap()).count(), 0);
+    assert_eq!(
+        same.drawn(Source::Own, 1, first.parse().unwrap()).count(),
+        0
+    );
 }
 
 #[test]
@@ -786,9 +791,13 @@ fn a_step_draws_other_numbers_than_the_group() {
         let (.., stream) = traffic.of_phone(step, 1, phone).next().unwrap();
         stream.every
     };
-    let drawn = [every(None), every(Some("new")), every(Some("newer"))];
+    let drawn = [
+        every(Source::Own),
+        every(Source::Step("new")),
+        every(Source::Step("newer")),
+    ];
     assert!(drawn[0] != drawn[1] && drawn[1] != drawn[2] && drawn[0] != drawn[2]);
-    assert_eq!(every(Some("new")), drawn[1]);
+    assert_eq!(every(Source::Step("new")), drawn[1]);
 }
 
 #[test]

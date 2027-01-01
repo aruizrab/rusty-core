@@ -493,7 +493,10 @@ fn groups_send_to_a_server() {
     }
     rejects(
         &with_group(everywhere, "open_session_after: 1s, server: cache"),
-        &[("cache", "`server` needs the key `traffic`")],
+        &[(
+            "cache",
+            "`server` needs the key `traffic`, or `behaviors` of which one has `traffic`",
+        )],
     );
     let hash = |group| parse(&with_group(everywhere, group)).hash();
     assert_eq!(

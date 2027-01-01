@@ -47,7 +47,8 @@ Each round costs a reviewer and another wait, and many rounds find what the auth
   hold in every case, and then makes that part simpler or builds it anew. If only some of the change is affected, the rest
   can land first. Mistakes in a text and missing tests do not count.
 - **See whether anything after the last `Tried:` comment needs [another tester](trying.md#how)**: behavior that is more than a
-  fix of what was found, also what came in while you joined `main`. Without one, the review sends the change back.
+  fix of what was found, also where your change now works differently together with what came from `main`. Without one, the
+  review sends the change back.
 
 ## Starting a reviewer
 

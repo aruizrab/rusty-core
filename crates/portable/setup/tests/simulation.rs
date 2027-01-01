@@ -363,6 +363,7 @@ fn the_key_of_a_phone_stays_out_of_what_is_shown_or_stored() {
         },
         key: KGnb::from_bytes([0xAB; 32]),
         nas: None,
+        slice_rates: None,
     };
     let octets = ngap::Message::from(request).encode().unwrap();
     let mut log = Log::default();

@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::groups::{self, GroupFile};
+use super::habits::{BehaviorFile, BehaviorsFile, HabitsFile, MAX_BEHAVIORS, MAX_PARTS, PartFile};
 use super::profiles::{MixFile, ProfileFile, with_profile_keys};
 use super::radio::{AreaFile, MobilityFile, Points, PositionFile};
 use super::traffic::{StreamFile, TrafficFile};
@@ -104,6 +105,9 @@ impl WrittenPhone {
                     && self.slice.is_none()
                     && self.open_session_after.is_none()
                     && self.traffic.is_none()
+                    && self.behaviors.is_none()
+                    && self.habits.is_none()
+                    && self.early_or_late.is_none()
                     && self.server.is_none()
                     && self.contract.is_none()
                     && self.mobility.is_none();
@@ -151,6 +155,9 @@ impl WrittenPhone {
             requested_slices: self.requested_slices,
             open_session_after: self.open_session_after,
             traffic: self.traffic,
+            behaviors: self.behaviors,
+            habits: self.habits,
+            early_or_late: self.early_or_late,
             server: self.server,
             contract: self.contract,
             mobility: self.mobility,

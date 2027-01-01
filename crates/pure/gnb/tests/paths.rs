@@ -1271,6 +1271,7 @@ mod first {
             nas: None,
             assistance: None,
             reports: None,
+            slice_rates: None,
         });
         bench.amf(ngap::PduSessionResourceSetupRequest {
             amf_ue_id: ids.0,
