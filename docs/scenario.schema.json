@@ -876,6 +876,10 @@
           "$ref": "#/$defs/SeenKind",
           "description": "What happens."
         },
+        "limit": {
+          "$ref": "#/$defs/EventLimit",
+          "description": "Which limit it is, for a row of the kind `limit`."
+        },
         "name": {
           "description": "What the message or report is called, such as `HandoverRequest` or `Registered`.",
           "type": "string"
@@ -977,6 +981,81 @@
         {
           "const": "command",
           "description": "From the timeline to whoever has to do something.",
+          "type": "string"
+        }
+      ]
+    },
+    "EventLimit": {
+      "description": "The limits, as the event tables call them, but in lower case.",
+      "oneOf": [
+        {
+          "const": "downlink",
+          "description": "What a cell carries to its phones.",
+          "type": "string"
+        },
+        {
+          "const": "uplink",
+          "description": "What a cell carries from its phones.",
+          "type": "string"
+        },
+        {
+          "const": "phones",
+          "description": "How many phones can be connected to a gNB.",
+          "type": "string"
+        },
+        {
+          "const": "n2",
+          "description": "A link between a gNB and the AMF.",
+          "type": "string"
+        },
+        {
+          "const": "n3",
+          "description": "A link between a gNB and a UPF.",
+          "type": "string"
+        },
+        {
+          "const": "n4",
+          "description": "A link between the SMF and a UPF.",
+          "type": "string"
+        },
+        {
+          "const": "n6",
+          "description": "A link between a UPF and a data network.",
+          "type": "string"
+        },
+        {
+          "const": "xn",
+          "description": "A link between two gNBs.",
+          "type": "string"
+        },
+        {
+          "const": "function",
+          "description": "The messages in a core function.",
+          "type": "string"
+        },
+        {
+          "const": "user_plane",
+          "description": "The user packets in a UPF.",
+          "type": "string"
+        },
+        {
+          "const": "session_rate",
+          "description": "The rate of a data session.",
+          "type": "string"
+        },
+        {
+          "const": "phone_rate",
+          "description": "The rate of all data sessions of a phone together.",
+          "type": "string"
+        },
+        {
+          "const": "flow_rate",
+          "description": "The highest rate of a flow of its own.",
+          "type": "string"
+        },
+        {
+          "const": "included_data",
+          "description": "The data that the contract of a phone includes, if the phone is stopped once it is used up.",
           "type": "string"
         }
       ]
@@ -2908,6 +2987,11 @@
         {
           "const": "reported",
           "description": "The node says that its state changed, or that something went wrong.",
+          "type": "string"
+        },
+        {
+          "const": "limit",
+          "description": "Something in the network got full, or dropped or gave back a message because of that.",
           "type": "string"
         }
       ]
