@@ -150,7 +150,7 @@
         },
         {
           "const": "change_policy",
-          "description": "The PCF lets the data sessions of a slice do more or less, or treats them in another way.\nNeeds `session_rate`, `five_qi` or both. Or it lets whole phones do more\nor less, with `phone_rate`.",
+          "description": "The PCF lets the data sessions of a slice do more or less, or treats them in another way.\nNeeds `session_rate`, `five_qi` or both. Or it lets whole phones do more\nor less, with `phone_rate`, or gives some streams flows of their own, with `flows`.",
           "type": "string"
         },
         {
@@ -678,6 +678,17 @@
           "$ref": "#/$defs/IncludedData",
           "description": "How much data it includes, and what comes then. If absent, nothing is counted."
         },
+        "flows": {
+          "additionalProperties": false,
+          "description": "Flows of their own for some streams of the phone, by name. If absent, everything is in the\nordinary flow of its data session. Needs `pcf` in `network`.",
+          "minProperties": 1,
+          "patternProperties": {
+            "^[a-z0-9-]{1,63}$": {
+              "$ref": "#/$defs/Flow"
+            }
+          },
+          "type": "object"
+        },
         "phone_rate": {
           "$ref": "#/$defs/Rates",
           "description": "The most that all data sessions of a phone may use together. If absent, 1 Gbit/s in each\ndirection."
@@ -778,6 +789,10 @@
         "kind": {
           "$ref": "#/$defs/SeenKind",
           "description": "What happens."
+        },
+        "limit": {
+          "$ref": "#/$defs/EventLimit",
+          "description": "Which limit it is, for a row of the kind `limit`."
         },
         "name": {
           "description": "What the message or report is called, such as `HandoverRequest` or `Registered`.",
@@ -884,6 +899,81 @@
         }
       ]
     },
+    "EventLimit": {
+      "description": "The limits, as the event tables call them, but in lower case.",
+      "oneOf": [
+        {
+          "const": "downlink",
+          "description": "What a cell carries to its phones.",
+          "type": "string"
+        },
+        {
+          "const": "uplink",
+          "description": "What a cell carries from its phones.",
+          "type": "string"
+        },
+        {
+          "const": "phones",
+          "description": "How many phones can be connected to a gNB.",
+          "type": "string"
+        },
+        {
+          "const": "n2",
+          "description": "A link between a gNB and the AMF.",
+          "type": "string"
+        },
+        {
+          "const": "n3",
+          "description": "A link between a gNB and a UPF.",
+          "type": "string"
+        },
+        {
+          "const": "n4",
+          "description": "A link between the SMF and a UPF.",
+          "type": "string"
+        },
+        {
+          "const": "n6",
+          "description": "A link between a UPF and a data network.",
+          "type": "string"
+        },
+        {
+          "const": "xn",
+          "description": "A link between two gNBs.",
+          "type": "string"
+        },
+        {
+          "const": "function",
+          "description": "The messages in a core function.",
+          "type": "string"
+        },
+        {
+          "const": "user_plane",
+          "description": "The user packets in a UPF.",
+          "type": "string"
+        },
+        {
+          "const": "session_rate",
+          "description": "The rate of a data session.",
+          "type": "string"
+        },
+        {
+          "const": "phone_rate",
+          "description": "The rate of all data sessions of a phone together.",
+          "type": "string"
+        },
+        {
+          "const": "flow_rate",
+          "description": "The highest rate of a flow of its own.",
+          "type": "string"
+        },
+        {
+          "const": "included_data",
+          "description": "The data that the contract of a phone includes, if the phone is stopped once it is used up.",
+          "type": "string"
+        }
+      ]
+    },
     "FaultInterface": {
       "description": "Where a fault strikes messages.",
       "oneOf": [
@@ -974,6 +1064,38 @@
       "maximum": 255,
       "minimum": 0,
       "type": "integer"
+    },
+    "Flow": {
+      "additionalProperties": false,
+      "description": "A part of a data session that is treated in another way than the rest: some streams of the phone's\n`traffic`. It is there as long as the data session.",
+      "properties": {
+        "five_qi": {
+          "$ref": "#/$defs/KnownFiveQi",
+          "description": "The number that says how it is treated (5QI, TS 23.501 table 5.7.4-1), such as 1 for calls."
+        },
+        "guaranteed": {
+          "$ref": "#/$defs/Rates",
+          "description": "What it gets even if there is not enough for all, in both directions. Only for a 5QI with a\nguaranteed rate, which needs it."
+        },
+        "highest": {
+          "$ref": "#/$defs/Rates",
+          "description": "The most that it may use, in both directions. Only for a 5QI with a guaranteed rate, which\nneeds it. Other flows share the rate of their data session."
+        },
+        "streams": {
+          "description": "The names of the streams that it carries. It is in each data session that one of them uses, and\na phone without any of them does not get it.",
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "streams",
+        "five_qi"
+      ],
+      "type": "object"
     },
     "FunctionLimits": {
       "additionalProperties": false,
@@ -1410,6 +1532,47 @@
           "type": "string"
         }
       ]
+    },
+    "KnownFiveQi": {
+      "description": "One of the numbers in TS 23.501 table 5.7.4-1.",
+      "enum": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        65,
+        66,
+        67,
+        69,
+        70,
+        71,
+        72,
+        73,
+        74,
+        75,
+        76,
+        79,
+        80,
+        82,
+        83,
+        84,
+        85,
+        86,
+        87,
+        88,
+        89,
+        90
+      ],
+      "format": "uint8",
+      "maximum": 255,
+      "minimum": 0,
+      "type": "integer"
     },
     "Limits": {
       "additionalProperties": false,
@@ -2559,6 +2722,11 @@
           "const": "reported",
           "description": "The node says that its state changed, or that something went wrong.",
           "type": "string"
+        },
+        {
+          "const": "limit",
+          "description": "Something in the network got full, or dropped or gave back a message because of that.",
+          "type": "string"
         }
       ]
     },
@@ -2850,6 +3018,17 @@
         "five_qi": {
           "$ref": "#/$defs/FiveQiNumber",
           "description": "The number that says how `change_policy` lets traffic be treated (5QI). As before if\nabsent."
+        },
+        "flows": {
+          "additionalProperties": false,
+          "description": "Flows of their own for some streams after `change_policy`, by name. They are added to those of the\ncontracts, or replace those with the same name. For the data sessions of the `slice`, or for all\nwithout it.",
+          "minProperties": 1,
+          "patternProperties": {
+            "^[a-z0-9-]{1,63}$": {
+              "$ref": "#/$defs/Flow"
+            }
+          },
+          "type": "object"
         },
         "for": {
           "$ref": "#/$defs/TimeOrRange",
