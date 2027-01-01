@@ -431,19 +431,17 @@ impl Limits {
     }
 
     /// What to tell a gNB that starts again about its cell, if steps can change that: how many phones it takes now,
-    /// and how much it guarantees if that is not as usual.
+    /// and how much it guarantees. It still goes by what it heard before it was off.
     pub(crate) fn told_at_start(
         &self,
         gnb: NodeId,
     ) -> impl DoubleEndedIterator<Item = Message> + use<> {
         let cell = self.cells.get(&gnb).filter(|_| self.changes.has_cells());
-        let limits = cell.map(|cell| cell.limits);
-        let usual = self.usual_cells.get(&gnb).copied().unwrap_or_default();
-        let phones = limits.map(|limits| gnb::Command::TakePhones(limits.phones));
-        let capacity = limits.map(|limits| limits.capacity());
-        let changed = capacity.filter(|capacity| *capacity != usual.capacity());
-        let commands = phones.into_iter().chain(changed.map(gnb::Command::Carry));
-        commands.map(Message::from)
+        let commands = cell.map(|cell| {
+            let phones = gnb::Command::TakePhones(cell.limits.phones);
+            [phones, gnb::Command::Carry(cell.limits.capacity())]
+        });
+        commands.into_iter().flatten().map(Message::from)
     }
 
     /// The seed of the delays that vary.
