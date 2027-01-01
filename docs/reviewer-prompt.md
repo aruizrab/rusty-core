@@ -39,8 +39,9 @@ where a vulnerability is fixed before anyone may know of it. Then:
 
    Only after `CHANGES NEEDED`, and only if [every condition for a short review](https://github.com/aruizrab/rusty-core/blob/main/docs/review.md#after-the-review)
    is true, which you check yourself: read what changed since the commit on the `Commit:` line of the last review. "The change"
-   in step 5, in "Check" and in "Report" then means only that. Still run the tests that it touches, do step 6 in
-   full, and check that the description and the issue fit it. Write "Short review since SHA" below the first lines of your
+   in step 5, in "Check" and in "Report" then means only that. Whether you may run anything depends on the whole pull
+   request, as step 5 and the rules for private forks say. If you may, run only the tests that it touches. Do step 6 in full,
+   and check that the description and the issue fit what changed. Write "Short review since SHA" below the first lines of your
    review, and why it may be short. In doubt, or if you come across something wrong in the rest, read everything.
 5. For a pull request in a private fork, the rules above take the place of this step. If
    the head branch is in this repository and Dependabot did not open the pull
