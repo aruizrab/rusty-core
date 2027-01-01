@@ -41,6 +41,13 @@ Each round costs a reviewer and another wait, and many rounds find what the auth
   description of the pull request.
 - **After a second blocking finding of the same kind, stop fixing one case at a time.** Write down every case, such as
   each message that can arrive in each state, and check them all before the next review.
+- **Once three reviews have blocked because of what the program does, stop patching it.** From there on, the next finding
+  is often in the fix of the last one ([#1117](https://github.com/aruizrab/rusty-core/pull/1117) took 13 reviews). A new
+  agent, which has not worked on the change, reads the issue and all findings. It writes on the pull request what has to
+  hold in every case, and then makes that part simpler or builds it anew. If only some of the change is affected, the rest
+  can land first. Mistakes in a text and missing tests do not count.
+- **See whether anything after the last `Tried:` comment needs [another tester](trying.md#how)**: behavior that is more than a
+  fix of what was found, also what came in while you joined `main`. Without one, the review sends the change back.
 
 ## Starting a reviewer
 
