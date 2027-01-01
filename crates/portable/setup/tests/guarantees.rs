@@ -429,4 +429,16 @@ fn a_gnb_that_was_off_learns_what_its_cell_carries() {
     let news = with_steps(&yaml, &[broken, small]);
     assert!(news.iter().any(|it| it == "6 west no room"), "{news:?}");
     assert_eq!(with_steps(&yaml, &[broken, short]), [""; 0]);
+    // What it heard before it was off does not count any more.
+    for (usual, before, expected) in [("4Mbps", "500kbps", false), ("500kbps", "9Mbps", true)] {
+        let yaml = yaml.replace(
+            "cell: {downlink: 4Mbps",
+            &format!("cell: {{downlink: {usual}"),
+        );
+        let step =
+            format!("at: 500ms, for: 1500ms, who: west, do: change_limits, downlink: {before}");
+        let news = with_steps(&yaml, &[broken, &step]);
+        let is_refused = news.iter().any(|it| it == "6 west no room");
+        assert_eq!(is_refused, expected, "{usual} {news:?}");
+    }
 }
