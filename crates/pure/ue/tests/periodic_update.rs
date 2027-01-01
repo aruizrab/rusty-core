@@ -62,11 +62,12 @@ fn a_phone_says_that_it_is_still_there() {
     }
 }
 
-/// §8.2.6.5: it does not name the slices that it wants.
+/// It names neither the slices that it wants nor what it can read about them (§8.2.6.3 and §8.2.6.5).
 #[test]
 fn a_phone_that_asks_for_slices_does_not_repeat_them() {
     let mut bench = Bench::registered_with(rusty_core_ue::Config {
         slices: vec![rusty_core_types::Snssai::new(1, None)],
+        knows_full_slices: true,
         ..config()
     });
     bench.radio(Downlink::Release);

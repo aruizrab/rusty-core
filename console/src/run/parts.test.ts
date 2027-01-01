@@ -27,10 +27,11 @@ test("every node of a real run says what it is", () => {
   assert.equal(names.upf, "User Plane Function");
   assert.equal(names.phone, "Phone");
   assert.equal(names.gNB, "Base station of 5G");
-  // The example has no slices, no policies and no register of devices.
+  // The example has no slices, no policies, no register of devices and no limits of slices.
   assert.equal(partOf(made(["nssf", "function"]), 0)?.name, "Network Slice Selection Function");
   assert.equal(partOf(made(["pcf", "function"]), 0)?.name, "Policy Control Function");
   assert.equal(partOf(made(["eir", "function"]), 0)?.name, "5G-Equipment Identity Register");
+  assert.equal(partOf(made(["nsacf", "function"]), 0)?.name, "Network Slice Admission Control Function");
 });
 
 test("parts are listed once, from the phones to the core", () => {

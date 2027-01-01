@@ -241,6 +241,7 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
             | AnyNode::Nssf(_)
             | AnyNode::Pcf(_)
             | AnyNode::Eir(_)
+            | AnyNode::Nsacf(_)
             | AnyNode::Smf(_)
             | AnyNode::Upf(_)
             | AnyNode::DataNetwork(_) => {}

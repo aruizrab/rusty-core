@@ -81,6 +81,7 @@ jobs:
       - run: cargo run --locked -- sim scenarios/two-gnbs.yaml
       - run: cargo run --locked -- sim scenarios/slices.yaml
       - run: cargo run --locked -- sim scenarios/slice-outages.yaml
+      - run: cargo run --locked -- sim scenarios/full-slice.yaml
       - run: cargo run --locked -- sim scenarios/policy-changes.yaml
       - run: cargo run --locked -- sim scenarios/contracts.yaml
       - run: cargo run --locked -- sim scenarios/calls.yaml

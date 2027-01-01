@@ -227,6 +227,25 @@ fn damaged_samples() {
     }
 }
 
+/// Found by fuzzing. An extended list whose only slice has an unknown cause says nothing, so the other list counts
+/// (TS 24.501 §9.11.3.75).
+#[test]
+fn an_extended_list_without_a_known_cause_counts_as_absent() {
+    let extended = [0x68, 0x03, 0x00, 0x1f, 0x01];
+    let plain = [0x11, 0x02, 0x10, 0x01];
+    let refused = |octets: &[u8]| match nas::Message::decode(octets).unwrap() {
+        nas::Message::RegistrationAccept(it) => (it.refused_slices.len(), it.extended_refusals),
+        other => panic!("{other:?}"),
+    };
+    let accept = [0x7e, 0x00, 0x42, 0x01, 0x01];
+    let only_extended = [&accept[..], &extended].concat();
+    let both = [&accept[..], &plain, &extended].concat();
+    read(&only_extended);
+    read(&both);
+    assert_eq!(refused(&only_extended), (0, false));
+    assert_eq!(refused(&both), (1, false));
+}
+
 /// Otherwise the tests with any message would not try the new one.
 #[test]
 fn any_ngap_message_can_be_each_of_them() {

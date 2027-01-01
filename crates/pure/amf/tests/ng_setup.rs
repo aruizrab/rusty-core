@@ -39,6 +39,7 @@ fn config() -> Config {
         udm: NodeId::new(4, 0),
         nssf: None,
         eir: None,
+        nsacf: None,
         pcf: None,
         smfs: [].into(),
     }

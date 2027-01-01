@@ -15,7 +15,7 @@ use rusty_core_codec::{
 };
 use rusty_core_node::NodeId;
 use rusty_core_scenario::{self as scenario, Contract, Name, UserTraffic};
-use rusty_core_smf::{self as smf, AddressRange, Anchor, DataNetwork, Smf, UpfChoice};
+use rusty_core_smf::{self as smf, AddressRange, Anchor, DataNetwork, NsacfChoice, Smf, UpfChoice};
 use rusty_core_types::{
     Dnn, Gather as _, GnbId, SmallMap, Snssai,
     collections::{BTreeMap, BTreeSet},
@@ -278,7 +278,7 @@ pub(crate) fn smf(
     address: Ipv4Addr,
     upfs: &[UpfPlace],
     choice: UpfChoice,
-    pcf: Option<NodeId>,
+    (pcf, nsacf): (Option<NodeId>, Option<NsacfChoice>),
     (protection, inactivity_timer): (TrafficProtection, Option<Duration>),
     epoch: Timestamp,
 ) -> Smf {
@@ -304,6 +304,7 @@ pub(crate) fn smf(
         upfs: upfs.iter().map(|upf| upf.node).gather(),
         udm: UDM,
         pcf,
+        nsacf,
         networks: networks.gather(),
         inactivity_timer,
         epoch,

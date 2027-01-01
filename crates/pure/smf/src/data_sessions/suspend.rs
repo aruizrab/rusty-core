@@ -57,7 +57,8 @@ impl Smf {
             }
             Stage::Releasing(_) => self.gnb_released(id, update, ctx),
             // No gNB had it.
-            Stage::Checking { .. }
+            Stage::Counting { .. }
+            | Stage::Checking { .. }
             | Stage::Authorizing { .. }
             | Stage::Creating { .. }
             | Stage::Waiting { .. }

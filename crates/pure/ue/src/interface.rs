@@ -565,6 +565,8 @@ pub enum Timer {
     Silence,
     /// T3346: the core may have time for the phone now.
     CoreIsBusy,
+    /// T3526: a slice that was full may have room for the phone now.
+    FullSlice,
     /// T380: time for a phone that rests to tell its gNB that it is there.
     RestUpdate,
     /// T319: the gNB did not answer a phone that rested and wants to come back.

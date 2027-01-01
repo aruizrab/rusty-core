@@ -585,6 +585,7 @@ describe("a scenario that people build", () => {
       servers: ["internet"],
     });
     assert.ok(read(example("slice-outages.yaml")).core.functions.includes("nssf"));
+    assert.ok(read(example("full-slice.yaml")).core.functions.includes("nsacf"));
     assert.ok(read(example("policy-changes.yaml")).core.functions.includes("pcf"));
     assert.ok(read(SMALL.replace("999-70", "999-70\n  eir: {}")).core.functions.includes("eir"));
   });

@@ -221,6 +221,7 @@ fn request() -> RegistrationRequest {
         identity: MobileIdentity::Suci("suci-0-999-70-0-0-0-0000000001".parse().unwrap()),
         security_capability: Some(UeSecurityCapability::nr(0xA0, 0x20)),
         requested_slices: None,
+        reads_extended_refusals: false,
         sessions: None,
         container: None,
     }

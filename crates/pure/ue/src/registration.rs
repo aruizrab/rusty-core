@@ -159,6 +159,7 @@ impl Phone {
             identity: self.identity(guti, ctx),
             security_capability: Some(CAPABILITY),
             requested_slices: self.slices.requested(),
+            reads_extended_refusals: self.knows_full_slices,
             sessions: None,
             container: None,
         };
@@ -384,6 +385,13 @@ impl Phone {
         if let Some(after) = doubted.filter(|_| stops) {
             ctx.emit(|| Event::WillRetry { after });
         }
+        // The clause lets it try again once a slice may have room (§5.5.1.2.5, cause 62).
+        let is_full = failure == Failure::Rejected(GmmCause::NoNetworkSlicesAvailable);
+        let room =
+            (self.slices.time_until_room(ctx.now())).filter(|_| is_full && doubted.is_none());
+        if let Some(after) = room {
+            ctx.emit(|| Event::WillRetry { after });
+        }
         let mut pause = |after, timer| {
             ctx.emit(|| Event::WillRetry { after });
             Some(ctx.set_timer(after, timer))
@@ -405,7 +413,7 @@ impl Phone {
             known,
             retry,
             register_after_refusal,
-            register_on: None,
+            register_on: room.map(|_| Occasion::Slice),
             register_elsewhere: matches!(failure, Failure::Rejected(cause) if is_about_area(cause)),
             vanished: None,
         })

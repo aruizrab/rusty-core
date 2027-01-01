@@ -394,6 +394,7 @@ mod tests {
             identity: MobileIdentity::Guti("5g-guti-9997001004100000001".parse().unwrap()),
             security_capability: None,
             requested_slices: Some(vec!["1".parse().unwrap()]),
+            reads_extended_refusals: false,
             sessions: None,
             container: None,
         };
@@ -425,6 +426,7 @@ mod tests {
             identity: MobileIdentity::Guti("5g-guti-9997001004100000001".parse().unwrap()),
             security_capability: None,
             requested_slices: None,
+            reads_extended_refusals: false,
             sessions: None,
             container: None,
         };

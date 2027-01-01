@@ -304,7 +304,7 @@ unknown keys are errors, so a file never relies on something that this version i
 
 Everything needs a name of its own, because steps and the output only have that to tell things apart. So a gNB, a
 phone, a group of either, a UPF and a server cannot share a name. Nor can one be called `amf`, `ausf`, `udm`, `smf`, `internet` or
-`timeline`, nor `nssf`, `pcf` or `eir` if the network has one, or like a phone or gNB of a group, such as `sensors-1`. Only a UPF can
+`timeline`, nor `nssf`, `pcf`, `eir` or `nsacf` if the network has one, or like a phone or gNB of a group, such as `sensors-1`. Only a UPF can
 be called `upf`.
 
 Subscriber keys are not in the file. They are generated from the seed. Every
@@ -410,7 +410,8 @@ A phone asks for the slices in `requested_slices`, a key of `phones` and `groups
 It gets those that it may use, or else its default one. The core tells it which it may not use and
 why, and the phone reports them as `SlicesRefused` in the events of a run. It does not ask for a refused
 slice again before it is switched off with `switch_off`. If only its area lacks the slice, it may also ask again
-in another area or after it left the network. A phone that the core rejects for a reason that is not about slices
+in another area or after it left the network, and if the slice was only [full](#slices-that-are-full), the phone asks again by
+itself. A phone that the core rejects for a reason that is not about slices
 forgets all refusals. [`slices.yaml`](../scenarios/slices.yaml) shows this. Its data
 session goes to the default slice if it got that one, and otherwise to the lowest one that it got.
 
@@ -460,6 +461,8 @@ another one. This is what happens to phones:
 - A phone with `requested_slices` that was rejected and is told to `register` before the 12 minutes are over may not ask
   for the slices that it was refused (TS 24.501 §5.5.1.2.5). It gets its default slice, and nothing tells the core that
   it wants others. It asks for them again in another tracking area, or after it left the network.
+  The same happens without a step if another of its slices was [full](#slices-that-are-full), because then the phone comes
+  back by itself much earlier.
 
 Each step is a change of its own, also if two begin at the same moment. A phone can then learn of one after the other.
 
@@ -470,6 +473,52 @@ A phone opens its data sessions in one slice: its default if it gets that one, o
 If this slice goes away at any time, a run does not fail because the phone is not registered, has no data session,
 or gets no answer to a ping. [`slice-outages.yaml`](../scenarios/slice-outages.yaml) shows phones that register before,
 while a slice is away and after it is back.
+
+### Slices that are full
+
+An operator can sell a slice for so many devices. With `nsacf` in the section `network`, a network slice admission control
+function (NSACF, TS 29.536) counts who uses a slice, and lets nobody in once it is full:
+
+```yaml
+network:
+  plmn: 999-70
+  slices: ["1", "2"]
+  nsacf:
+    slices:
+      "2": {phones: 6, sessions: 8}
+```
+
+| Key of a slice | Says | If absent |
+|---|---|---|
+| `phones` | How many phones can be registered in it at the same time, at least 1 | Any number |
+| `sessions` | How many data sessions can be open in it at the same time, at least 1 | Any number |
+
+A slice needs one of the two. This is what happens when it is full:
+
+- A phone gets the other slices that it asked for, or its default slice if there are none. The core tells it that the slice is
+  full (`TooManyPhones` in `SlicesRefused`), and how long to wait, between 32 and 62 seconds. That time is another
+  one for each phone. Then the phone asks again by itself, as often as needed. Before that it does not get the slice, also
+  not in another tracking area. The same happens if a slice that [went away](#slices-that-go-away) comes back and others
+  take all the places.
+- A default slice with a limit for `phones` is only for phones that ask for it in `requested_slices` (TS 24.501 §5.5.1.2.4).
+  The core rejects a phone that could get nothing else. If it has no `requested_slices`, `validate` says so, and it does not
+  come back by itself.
+- If the phone asked for `requested_slices` and gets one of them later, it can lose the default slice that it had meanwhile,
+  and its data sessions there end. It [asks for them again](#sessions-that-a-phone-asks-for-again), and gets them in the
+  other slice.
+- A data session that finds no room is refused with `InsufficientSliceResources`. The phone
+  [asks for it again](#sessions-that-a-phone-asks-for-again) later.
+- Phones without a connection count as long as the core has them registered, so one that vanished keeps its place until
+  the core gives it up.
+
+If the function does not answer, phones get in after 10 seconds and data sessions after 3. If it restarts, it has forgotten
+who is there, and counts only those that come or register again after that. So for a while, there can be more than the limit.
+
+These numbers are not in the section `limits`, so [`scale`](#limits-of-the-network) leaves them as they are.
+
+Once a slice was full for a phone, nobody can say in advance what it gets. So a run does not fail because that phone
+is not registered, has no data session, or gets no answer to a ping. [`full-slice.yaml`](../scenarios/full-slice.yaml)
+shows phones that wait for others to leave.
 
 ### Policies that change
 
@@ -824,7 +873,7 @@ timeline:
 
 A phone that wants a session and does not have it asks for it again by itself, and says so with `WillOpenAgain`. That is
 so after the network did not answer, refused the session for a reason that passes, such as too little room, or lost it, for
-example in a [restart](#faults), and after the phone had to register anew because the core did not know it any more.
+example in a [restart](#faults), after it got a slice that had been [full](#slices-that-are-full), and after the phone had to register anew because the core did not know it any more.
 
 - **It waits longer each time**: a random time between 5 and 10 seconds, then between 10 and 20 seconds, and so on up to
   between 5 and 10 minutes. Once it has the session, that starts anew. If the network says how long to wait, this time comes
@@ -1936,7 +1985,7 @@ holds for every link of this kind, and each direction has all of it for itself:
 | `delay` | How long everything takes from when it is sent until it arrives. It can [vary](#delays-that-vary). This is the only key of `sbi` | No time |
 | `queue` | How much can wait. What finds no room is lost. On `n2` and `xn`, signaling is sent again later. At least `2kB` | No limit |
 
-`functions` has a key for each core function by its name: `amf`, `ausf`, `udm`, `smf`, `nssf`, `pcf`, `eir`, `upf`, or the
+`functions` has a key for each core function by its name: `amf`, `ausf`, `udm`, `smf`, `nssf`, `pcf`, `eir`, `nsacf`, `upf`, or the
 names of [several UPFs](#upfs-and-servers). It cannot name a function that the network does not have:
 
 | Key | Says | If absent |
@@ -2211,7 +2260,7 @@ The output shows the name of the step with everything that it does. This can go 
 | `disconnect` | The N2 association of a gNB is lost with the messages under way, and both ends learn of it. With `for`, everything between the gNB and the AMF is lost for so long. Without it, the gNB connects again at once |
 | `weaken` | A gNB sends weaker, so that phones hear it less far. See [gNBs that get weaker](#gnbs-that-get-weaker) |
 
-For `restart`, `who` is `amf`, `ausf`, `udm`, `smf`, `nssf`, `pcf`, `eir`, a UPF or a gNB, and for `fail`, `disconnect` and `weaken` one gNB,
+For `restart`, `who` is `amf`, `ausf`, `udm`, `smf`, `nssf`, `pcf`, `eir`, `nsacf`, a UPF or a gNB, and for `fail`, `disconnect` and `weaken` one gNB,
 a list of them, or a [group](#groups-of-gnbs) of them, also with `count` or `share`. If the AMF restarts, all its N2 associations are lost too, which only the gNBs learn. For the other
 four, `who` is a link:
 

@@ -61,6 +61,7 @@ impl Privacy {
             | Message::Namf(_)
             | Message::Nausf(_)
             | Message::Neir(_)
+            | Message::Nnsacf(_)
             | Message::Nnssf(_)
             | Message::Npcf(_)
             | Message::Nsmf(_)

@@ -44,10 +44,10 @@ base stations (gNBs), for research, for testing, and for data to train AI and ma
 
 | On `main` | Planned, not there yet |
 |---|---|
-| AMF, SMF, UPF, AUSF, UDM, NSSF and PCF | [AI agents that operate the core](docs/goals.md#ai-agents-operate-the-core) |
+| AMF, SMF, UPF, AUSF, UDM, NSSF, PCF and [NSACF](docs/scenarios.md#slices-that-are-full) | [AI agents that operate the core](docs/goals.md#ai-agents-operate-the-core) |
 | Registration with 5G-AKA or EAP-AKA', and encrypted identities | [The web console for a core on your machine](docs/goals.md#a-live-core-runs-in-the-browser) |
 | IPv4 data sessions with traffic, also with [a flow of its own and a guaranteed rate](docs/scenarios.md#flows-of-their-own), which can [go first](docs/scenarios.md#who-goes-first-in-a-full-cell) | [Sessions that take a way through several UPFs](docs/goals.md#traffic-takes-paths-through-several-upfs) |
-| Phones that move, with handovers over Xn and N2, phones that use [two gNBs at once](docs/scenarios.md#two-gnbs-at-once), and [gNBs that fail](docs/scenarios.md#gnbs-that-fail) | [Slices that take only so many phones](https://github.com/aruizrab/rusty-core/issues/775) |
+| Phones that move, with handovers over Xn and N2, phones that use [two gNBs at once](docs/scenarios.md#two-gnbs-at-once), and [gNBs that fail](docs/scenarios.md#gnbs-that-fail) | [Phones that change their contract](https://github.com/aruizrab/rusty-core/issues/1077) |
 | [Contracts](docs/scenarios.md#contracts) with rates and an amount of data, and [cells, links and core functions that get too much](docs/scenarios.md#limits-of-the-network) | [Comparing a run with a fork of it](https://github.com/aruizrab/rusty-core/issues/66) |
 | Recorded runs, and a core in your browser, in a [web console](docs/console.md), where you can also [build a network by hand](docs/console.md#build-a-network) | [Charging, with prices and balances](docs/goals.md#contracts-decide-speed-priority-and-cost) |
 | Outside simulators, which [connect to the core](docs/run.md) and whose phones can reach [real networks](docs/run.md#real-networks) | [One container for each function, on Kubernetes](docs/goals.md#the-core-runs-on-a-kubernetes-cluster) |

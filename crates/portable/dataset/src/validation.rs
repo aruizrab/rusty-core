@@ -343,15 +343,16 @@ impl Seen {
             }
         }
         let expected = end.expected();
-        // Nobody can say what a phone can do once it has misbehaved, or its slice has gone. That it has nothing to
-        // replay is about the step itself. Nobody is told to send a burst, so it is no step that a phone does not
-        // send one.
+        // Nobody can say what a phone can do once it has misbehaved, or its slice has gone or was full. That it has
+        // nothing to replay is about the step itself. Nobody is told to send a burst, so it is no step that a phone
+        // does not send one.
         let is_excused = |node, undone, excuses: Excuses| {
             let gone = self.gone.get(..excuses.gone).unwrap_or_default();
             let slice = expected.slice_that_goes_away(node);
             undone == Undone::Burst
                 || excuses.struck
                 || excuses.has_met
+                || expected.was_turned_away(node)
                 || ((excuses.misbehaved || expected.misbehaves_by_itself(node))
                     && undone != Undone::Replay)
                 || slice.is_some_and(|slice| gone.contains(&slice))

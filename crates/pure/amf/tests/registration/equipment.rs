@@ -90,6 +90,7 @@ fn refuses_a_phone_whose_device_is_prohibited() {
         cause,
         refused_slices: Vec::new(),
         wait: None,
+        extended_refusals: false,
     };
     assert_eq!(phone.open(log.nas()), Ok(reject.into()));
     assert_eq!(log.udm, []);

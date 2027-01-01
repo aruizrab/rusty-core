@@ -297,6 +297,7 @@ fn a_phone_gets_its_default_slice_if_the_gnb_has_no_other() {
                 cause: GmmCause::NoNetworkSlicesAvailable,
                 refused_slices,
                 wait: None,
+                extended_refusals: false,
             };
             assert_eq!(phone.open(log.nas()), Ok(reject.into()));
         }
@@ -353,6 +354,7 @@ fn a_phone_without_any_slice_is_rejected() {
             cause,
             refused_slices: refused_slices.to_vec(),
             wait: None,
+            extended_refusals: false,
         };
         assert_eq!(phone.open(log.nas()), Ok(reject.into()));
         assert_eq!(log.failure(), Failure::Rejected(cause));
