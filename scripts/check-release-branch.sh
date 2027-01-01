@@ -22,6 +22,8 @@ merged() { # commit, whose title ends in the number of its pull request
 
 git merge-base --is-ancestor "${3:-$tip}" "refs/remotes/origin/$branch" || fail "${3:-$tip} is not on $branch"
 cut=$(git merge-base "$tip" "$main")
+# A commit that came with a merge was never the state of main.
+grep -qxF "$cut" <<<"$(git rev-list --first-parent "$main")" || fail "$branch was cut at $cut, which main never was at"
 later=$(git log --first-parent --format='%H %s' "$cut..$main")
 for pick in $(git rev-list --reverse "$cut..$tip"); do
   [[ $(git rev-list --parents --max-count 1 "$pick" | wc -w) == 2 ]] || fail "$pick needs exactly one parent"

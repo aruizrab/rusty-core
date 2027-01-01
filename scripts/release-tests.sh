@@ -332,9 +332,13 @@ try_branch() { # commit under a candidate
 mend() { echo 'fix: mend l (#21)' >>mended; }
 pick=$(on_branch "$before" 'fix: mend l (#21) (#22)' mend)
 merged "$pick" 22
-expect "a candidate from a release branch can be released" pass "$(try_branch "$pick")"
+git tag origin/main "$before"
+git tag origin/release/0.3.0 "$before"
+expect "a candidate from a release branch can be released, whatever tags there are" pass "$(try_branch "$pick")"
+git tag --force origin/main "$pick" >/dev/null
 expect "it lists a pick once, with the number of the original" "- mend l ([#21](https://github.com/aruizrab/rusty-core/pull/21))" \
   "$(git show "$(prepare "$pick" 0.3.0-rc.1):CHANGELOG.md" | grep 'mend l')"
+git tag --delete origin/main origin/release/0.3.0 >/dev/null
 alone="$pick did not come through a pull request into release/0.3.0"
 merged "$before" 22
 expect "a pick from another pull request is refused" "$alone" "$(try_branch "$pick")"
@@ -387,6 +391,17 @@ twice() { echo 'fix: mend m (#24)' >>twice; }
 expect "a pick of one of two commits with its title is refused" "$needs: fix: mend m (#24)" "$(bad 'fix: mend m (#24) (#22)' twice)"
 expect "so is one of a commit that came with a merge" "$needs: fix: mend n (#25)" "$(bad 'fix: mend n (#25) (#22)' true)"
 expect "and the fix of an advisory" "it is the fix of an advisory, which needs a new branch" "$(bad 'Merge commit from fork (#22)' true)"
+expect "a candidate of a commit that came with a merge is refused" "$(git rev-parse fork) is not on main" \
+  "$(released v0.3.1-rc.1 "$(prepare fork 0.3.1-rc.1)")"
+git push -q --force origin fork:refs/heads/release/0.3.0
+forked=$(on_branch fork 'fix: mend l (#21) (#22)' mend)
+merged "$forked" 22
+expect "so is a release branch that was cut there" \
+  "release/0.3.0 was cut at $(git rev-parse fork), which main never was at" "$(try_branch "$forked")"
+change unnumbered 'fix: mend q'
+unnumbered() { echo 'fix: mend q' >>unnumbered; }
+expect "a pick of a commit without a number keeps its own" "- mend q ([#22](https://github.com/aruizrab/rusty-core/pull/22))" \
+  "$(git show "$(prepare "$(on_branch "$before" 'fix: mend q (#22)' unnumbered)" 0.3.0-rc.1):CHANGELOG.md" | grep 'mend q')"
 change mended 'fix: mend o (#12) (#26)'
 by_hand() { echo 'fix: mend o (#12) (#26)' >>mended; }
 expect "a pick whose conflict was solved by hand is refused" "it is no exact pick of $(git rev-parse main), which conflicts" \
@@ -402,6 +417,9 @@ release=$(
   git rev-parse HEAD
   git checkout -q main
 )
+merged "$release" 28
+expect "a release that is not on its branch is refused, even if its parent is" "$release is not on release/0.3.0" \
+  "$(released v0.3.0 "$release")"
 git push -q origin "$release:refs/heads/release/0.3.0"
 merged "$second" 28
 expect "a release without a pull request is refused" "$release did not come through a pull request into release/0.3.0" \
@@ -418,7 +436,11 @@ git add .
 land 'chore: bring 0.3.0 back (#23)'
 back=$(git rev-parse HEAD)
 expect "the next release knows the last one" 0.3.0 "$(scripts/release-commits.sh --last)"
-expect "and has only what that one lacks" "fix	close a vulnerability, see the [advisories](https://github.com/aruizrab/rusty-core/security/advisories)
+git tag --delete v0.3.0 >/dev/null
+expect "but not one without a tag" 0.2.0 "$(scripts/release-commits.sh --last)"
+git tag v0.3.0 "$release"
+expect "and has only what that one lacks" "fix	mend q
+fix	close a vulnerability, see the [advisories](https://github.com/aruizrab/rusty-core/security/advisories)
 fix	mend m (#24)
 fix	mend m (#24)
 feat	add k (#20)" "$(scripts/release-commits.sh)"

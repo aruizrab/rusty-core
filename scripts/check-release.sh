@@ -18,8 +18,8 @@ version=$(git show "$commit:Cargo.toml" | sed -nE 's/^version = "(.*)"$/\1/p')
 # CI does not run on a candidate, which has the code of its parent.
 tested=$commit
 [[ $version != *-* ]] || tested=$(git rev-parse --verify "$commit^")
-# In full, because a tag named origin/main would come first.
-if ! git merge-base --is-ancestor "$tested" refs/remotes/origin/main; then
+# In full, because a tag named origin/main would come first. A commit that came with a merge was never the state of main.
+if ! grep -qxF "$tested" <<<"$(git rev-list --first-parent refs/remotes/origin/main)"; then
   branch=${version%-*}
   git rev-parse --verify --quiet "refs/remotes/origin/release/$branch" >/dev/null || fail "$tested is not on main"
   if [[ $version == *-* ]]; then
