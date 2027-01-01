@@ -563,6 +563,45 @@ fn what_goes_on_keeps_its_cause() {
     assert!(alone.count() > 1, "{busy:?}");
 }
 
+/// With a hundredth of the phones, a function is busy for the others too.
+#[test]
+fn a_scaled_function_is_busy_for_phones_that_are_not_there() {
+    let limits = "limits: {scale: 1%, functions: {amf: {at_once: 2, time: 30ms}}}\n\ngnbs:\n";
+    let run = run(&changed(PING, "gnbs:\n", limits));
+    let busy: Vec<_> = run.values("Limit.Use").into_iter().skip(1).collect();
+    // Each message takes one of the two places for 3 s, and more come before that is over.
+    assert!(busy.iter().any(|(_, percent)| *percent == 100), "{busy:?}");
+    assert!(busy.iter().all(|(_, percent)| *percent >= 50), "{busy:?}");
+}
+
+/// Once it is done for the last one of them, it is free.
+#[test]
+fn a_scaled_function_is_free_after_its_work() {
+    let limits = "limits: {scale: 10%, functions: {amf: {time: 10ms}}}\n\ngnbs:\n";
+    let run = run(&changed(PING, "gnbs:\n", limits));
+    let busy = run.values("Limit.Use");
+    // After 2 s, the phone opens a data session. Its pings are nothing for the AMF.
+    assert!(
+        busy.iter().any(|&(end, percent)| end == 3 && percent > 0),
+        "{busy:?}"
+    );
+    assert!(busy.ends_with(&[(4, 0), (5, 0)]), "{busy:?}");
+}
+
+/// It has nothing to do any more after a restart.
+#[test]
+fn a_scaled_function_that_restarts_is_not_busy() {
+    let limits = "limits: {scale: 1%, functions: {amf: {time: 30ms}}}\n\ngnbs:\n";
+    let yaml = changed(PING, "gnbs:\n", limits);
+    let crash = "timeline:\n  crash: {at: 2s, who: amf, do: restart}\n";
+    let run = run(&changed(&yaml, "timeline:\n", crash));
+    let busy = run.values("Limit.Use");
+    // The first message of the phone takes its place for 3 s, from 1 s on. Then only a gNB comes back.
+    let after = busy.iter().find(|(end, _)| *end == 3);
+    assert!(busy.contains(&(2, 100)), "{busy:?}");
+    assert!(after.is_some_and(|(_, percent)| *percent < 10), "{busy:?}");
+}
+
 /// Also if nothing is sent any more that could notice it, or only much later.
 #[test]
 fn a_limit_has_no_rows_after_its_end() {
@@ -783,6 +822,29 @@ fn packets_to_a_gnb_that_is_off_are_lost() {
         assert_eq!(lost, run.sum("upf", "GTP.OutDataPktPacketLossN3UPF"));
         let is_lost = |row: &Value| row["name"] == "LostUnderWay" && row["node"] == "upf";
         assert!(run.events.iter().any(is_lost), "{link}");
+    }
+}
+
+/// The copies that a fault makes are no packets that somebody sent, and nobody is connected to a gNB that is off.
+#[test]
+fn a_gnb_that_is_off_has_no_connections_and_loses_no_copies() {
+    let run_with = |more: &str| {
+        let off = format!("off: {{at: 4550ms, for: 3s, who: gnb-1, do: fail}}\n  {more}");
+        let yaml = changed(NARROW, "FAULT", &off);
+        run(&changed(&yaml, "rate: 1Mbps, queue: 20kB", "delay: 60ms"))
+    };
+    let copies = "twice: {at: 4s, for: 1s, who: {interface: n3, from: upf}, do: duplicate}";
+    let (plain, doubled) = (run_with(""), run_with(copies));
+    let name = "GTP.InDataPktPacketLossN3gNB";
+    assert!(plain.sum("gnb-1", name) > 0);
+    assert_eq!(doubled.sum("gnb-1", name), plain.sum("gnb-1", name));
+
+    for name in ["RRC.ConnMean", "RRC.ConnMax"] {
+        let rows = plain.measured.iter().filter(|row| row["name"] == name);
+        let values: Vec<_> = rows.map(|row| row["data"]["value"].as_u64()).collect();
+        // One for each second.
+        assert_eq!(values[3], Some(5), "{name}");
+        assert_eq!(values[5..=6], [Some(0), Some(0)], "{name}");
     }
 }
 

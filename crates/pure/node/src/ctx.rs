@@ -69,6 +69,11 @@ pub trait Underway {
     fn is_off(&self, _peer: NodeId) -> bool {
         false
     }
+
+    /// See [`Ctx::weaker_by`].
+    fn weaker_by(&self, _peer: NodeId) -> u16 {
+        0
+    }
 }
 
 /// Nothing waits on its way.
@@ -139,6 +144,15 @@ impl<'a, N: Node> Ctx<'a, N> {
     #[must_use]
     pub fn is_off(&self, peer: NodeId) -> bool {
         self.underway.is_off(peer)
+    }
+
+    /// How much weaker than usual another node sends now, in hundredths of a dB. Only a node that receives
+    /// its signal may ask.
+    ///
+    /// Like the time, this is no event.
+    #[must_use]
+    pub fn weaker_by(&self, peer: NodeId) -> u16 {
+        self.underway.weaker_by(peer)
     }
 
     /// The current time. It does not advance while an input is handled.

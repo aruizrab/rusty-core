@@ -6,8 +6,8 @@ use rusty_core_node::{NodeId, Time};
 use rusty_core_pcf as pcf;
 use rusty_core_radio::Mobility;
 use rusty_core_scenario::{
-    self as scenario, Action, FlowChange, GroupTraffic, LimitChange, MisbehaviorKind, Name,
-    PhoneRate, PolicyChange, Repeat, Source, Span, Spread, Step, What, Withdrawal, chance,
+    self as scenario, Action, Decibels, FlowChange, GroupTraffic, LimitChange, MisbehaviorKind,
+    Name, PhoneRate, PolicyChange, Repeat, Source, Span, Spread, Step, What, Withdrawal, chance,
     traffic_end, traffic_key,
 };
 use rusty_core_types::{Gather as _, PduSessionId, collections::BTreeMap};
@@ -70,6 +70,8 @@ pub(super) enum Does {
     Restart,
     Disconnect,
     Fail,
+    /// The signal of the gNB gets weaker, and for how long it does so.
+    Weaken(Decibels, Duration),
     /// The gNB of each phone hands it over to this one.
     HandOver(NodeId),
     /// The gNB of each phone has this one serve it too.
@@ -143,6 +145,7 @@ impl Planned {
             What::Restart(who) => (choice(who)?, Does::Restart),
             What::Disconnect(who) => (choice(who)?, Does::Disconnect),
             What::Fail(who) => (choice(who)?, Does::Fail),
+            What::Weaken { who, by, ramp } => (choice(who)?, Does::Weaken(*by, *ramp)),
             What::Messages(_) => (Choice::default(), Does::Strike),
             What::ChangeLimits(LimitChange::Links { .. }) => {
                 (Choice::default(), Does::ChangeLimits)
@@ -315,6 +318,15 @@ impl Planned {
             _ => span.draw(&format!("for/{round}"), seed, step),
         };
         Some((time, !span.is_fixed()))
+    }
+
+    /// How much weaker a gNB gets in this round, in hundredths of a dB.
+    pub(super) fn weaker_by(&self, by: Decibels, round: u32, seed: u64) -> u16 {
+        let step = &self.name.step;
+        match round {
+            1 => by.draw("by", seed, step),
+            _ => by.draw(&format!("by/{round}"), seed, step),
+        }
     }
 
     pub(super) fn dice(&self, seed: u64) -> Dice<'_> {

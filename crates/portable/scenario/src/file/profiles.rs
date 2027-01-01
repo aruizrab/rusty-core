@@ -875,7 +875,10 @@ impl File {
             let left = self.traffic_end().saturating_sub(begins).as_nanos();
             let left = u64::try_from(left).unwrap_or(u64::MAX);
             let key = (ptr::from_ref(portion.keys), Some(name.clone()), left);
-            let percent = *(shares.entry(key)).or_insert_with(|| stream.begins_within(left));
+            let percent = *(shares.entry(key)).or_insert_with(|| {
+                let percent = stream.begins_within(left) / 100;
+                u8::try_from(percent).unwrap_or(100)
+            });
             if percent < 10 {
                 let message = format!(
                     "the run is too short for the stream {name}: only about {} of these phones begin \
@@ -909,7 +912,11 @@ impl File {
         let left = self.traffic_end().saturating_sub(begins);
         let starts_at = self.starts_at.as_ref().map(|time| time.value.0);
         let from = starts_at.unwrap_or_default().saturating_add(begins);
-        let key = u64::try_from(left.as_nanos()).unwrap_or(u64::MAX);
+        // Up to 0.2% more time, so that groups that begin one shortly after another share the result.
+        let left = u64::try_from(left.as_nanos()).unwrap_or(u64::MAX);
+        let step = 1 << left.checked_ilog2().unwrap_or(0).saturating_sub(9);
+        let key = left.checked_next_multiple_of(step).unwrap_or(left);
+        let left = Duration::from_nanos(key);
         let key = (ptr::from_ref(portion.keys), None, key);
         let percent = *(shares.entry(key)).or_insert_with(|| portion.keys.sends_within(from, left));
         if percent < 10 {

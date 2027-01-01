@@ -2,8 +2,12 @@
 
 use std::{num::NonZeroU32, time::Duration};
 
-use rusty_core_codec::traffic::Amount;
-use rusty_core_limits::Server;
+use rusty_core_codec::{
+    ngap,
+    pfcp::{self, delivery::Datagram},
+    traffic::Amount,
+};
+use rusty_core_limits::{Busy, Server};
 use rusty_core_node::{HideKeys, NodeId, Time};
 use rusty_core_sim::{Carried, Report, Reports};
 use rusty_core_types::collections::{BTreeMap, BTreeSet};
@@ -24,6 +28,8 @@ use crate::{Event, Message};
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct Functions {
     usual: BTreeMap<NodeId, FunctionLimits>,
+    /// How long they are busy with a message, if only some of the phones of a real place are there.
+    busy: Busy,
     /// What holds now for those that have limits, or had some because of a step.
     now: BTreeMap<NodeId, FunctionLimits>,
     /// Those that had something to do.
@@ -45,7 +51,8 @@ struct Function {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Messages {
-    server: Server<Carried<Message>>,
+    /// The name of a message is its kind.
+    server: Server<Carried<Message>, Option<String>>,
     fullness: Fullness,
     /// After how long something that waits makes it full.
     full_after: Duration,
@@ -54,10 +61,11 @@ struct Messages {
 }
 
 impl Functions {
-    pub(super) fn new(usual: &BTreeMap<NodeId, FunctionLimits>) -> Self {
+    pub(super) fn new(usual: &BTreeMap<NodeId, FunctionLimits>, busy: Busy) -> Self {
         Self {
             usual: usual.clone(),
             now: usual.clone(),
+            busy,
             ..Self::default()
         }
     }
@@ -97,8 +105,8 @@ impl Functions {
             }
         } else {
             let takes = limits.time_of(&carried.message);
-            let is_empty = (function.messages.as_ref()).is_none_or(|it| it.server.count() == 0);
-            if takes.is_zero() && is_empty {
+            let is_idle = (function.messages.as_mut()).is_none_or(|it| it.server.is_idle(now));
+            if takes.is_zero() && is_idle {
                 return Some(carried);
             }
             let messages = function.messages.get_or_insert_with(|| Messages {
@@ -107,7 +115,12 @@ impl Functions {
                 full_after,
                 freed: None,
             });
-            messages.push(now, (takes, limits.queue), carried, reports);
+            let busy = if self.busy == Busy::ONCE || is_of_phone(&carried.message) {
+                self.busy
+            } else {
+                Busy::ONCE
+            };
+            messages.push(now, ((takes, busy), limits.queue), carried, reports);
         }
         self.wake_later(node);
         None
@@ -140,8 +153,8 @@ impl Functions {
             return;
         };
         if let Some(messages) = &mut function.messages {
-            let takes = |waiting: &Carried<Message>| limits.time_of(&waiting.message);
-            messages.server.change(now, limits.at_once, takes);
+            let takes = |name: &Option<String>| limits.time_of_kind(name.as_deref());
+            (messages.server).change(now, limits.at_once, kind, takes);
             messages.count(now);
             if messages.fullness.is_full() && messages.server.waiting() == 0 {
                 messages.freed = Some(now);
@@ -200,7 +213,9 @@ impl Functions {
         };
         let mut lost = Vec::new();
         if let Some(messages) = &mut function.messages {
-            lost = messages.take(now, node, |_| true, reports);
+            lost = messages.server.restart(now);
+            messages.count(now);
+            messages.free(of_messages(node), reports);
         }
         if let Some(pipe) = &mut function.user_plane {
             lost.extend(pipe.take(now).into_iter().map(|(_, carried)| carried));
@@ -279,7 +294,7 @@ impl Messages {
     fn push(
         &mut self,
         now: Time,
-        (takes, queue): (Duration, Option<u32>),
+        (takes, queue): ((Duration, Busy), Option<u32>),
         carried: Carried<Message>,
         reports: &mut Reports<'_, Event>,
     ) {
@@ -287,7 +302,7 @@ impl Messages {
         let room = queue.map_or(usize::MAX, |queue| {
             usize::try_from(queue).unwrap_or(usize::MAX)
         });
-        if self.server.is_busy() && self.server.waiting() >= room {
+        if self.server.is_busy(now) && self.server.waiting() >= room {
             let Amount { octets, .. } = Load::of(&carried.message).amount;
             self.fullness.usage.dropped(1, carried.cause);
             reports.add(Report {
@@ -314,7 +329,7 @@ impl Messages {
     /// Notes how much there is to do from now on.
     fn count(&mut self, now: Time) {
         let waiting = self.server.waiting();
-        let handled = (self.server.count() - waiting) as u64;
+        let handled = self.server.handles(now) as u64;
         // It ends what it has begun, also if it can do less from now on.
         // If it can do any number at once, none of them takes anything from another one.
         let busy = match self.server.at_once() {
@@ -343,14 +358,16 @@ impl Messages {
         reports: &mut Reports<'_, Event>,
     ) -> Option<Carried<Message>> {
         let at = of_messages(node);
-        let Some(done) = self.server.pop(now) else {
+        let done = self.server.pop(now, kind);
+        // It can have begun with something also if it is done with nothing.
+        self.count(now);
+        let Some(done) = done else {
             if self.too_long().is_some_and(|time| time <= now) {
                 self.fullness.fill(at, reports);
             }
             self.free(at, reports);
             return None;
         };
-        self.count(now);
         let carried = done.item;
         let stay = Stay::of_one(done.waited);
         let usage = &mut self.fullness.usage;
@@ -384,13 +401,36 @@ impl Messages {
     }
 }
 
+/// Whether a message is there because of one or more phones. What is about a gNB, or about the association with a
+/// UPF, comes as often however many phones there are. One that cannot be read counts as one of a phone.
+fn is_of_phone(message: &Message) -> bool {
+    match message {
+        Message::N2(octets) => {
+            ngap::Message::decode(octets).map_or(true, |it| it.message.is_ue_associated())
+        }
+        Message::N4(Datagram(octets)) => {
+            pfcp::Message::decode(octets).map_or(true, |it| it.message.header.session.is_some())
+        }
+        _ => true,
+    }
+}
+
+fn kind(carried: &Carried<Message>) -> Option<String> {
+    let name = carried.message.without_keys().name();
+    name.map(str::to_owned)
+}
+
 impl FunctionLimits {
     /// How long a function needs for a message.
     fn time_of(&self, message: &Message) -> Duration {
         if self.times.is_empty() {
             return self.time;
         }
-        let name = message.without_keys().name();
+        self.time_of_kind(message.without_keys().name())
+    }
+
+    /// The same for one with this name.
+    fn time_of_kind(&self, name: Option<&str>) -> Duration {
         let own = name.and_then(|name| self.times.get(name));
         own.copied().unwrap_or(self.time)
     }
@@ -432,5 +472,16 @@ const fn of_user_plane(node: NodeId) -> Where {
         node,
         limit: Limit::UserPlane,
         peer: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_cannot_be_read_counts_as_one_of_a_phone() {
+        assert!(is_of_phone(&Message::N2(vec![0xff])));
+        assert!(is_of_phone(&Message::N4(Datagram(vec![0xff]))));
     }
 }

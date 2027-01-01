@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.."
 
 # What GitHub calls the latest is published and official. A tag alone could be a release that failed.
 last=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
-log=$(git log --first-parent --reverse --format='%ct%x09%s' "refs/tags/$last..HEAD")
+log=$(scripts/commits-since.sh "$last" | tac)
 waiting='' oldest=''
 feature='^(feat(\([a-z0-9-]+\))?|[a-z]+(\([a-z0-9-]+\))?!): '
 while IFS=$'\t' read -r time title; do

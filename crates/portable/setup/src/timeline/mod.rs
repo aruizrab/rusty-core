@@ -34,6 +34,7 @@ use crate::{
     AnyNode, Between, Event, Expected, Faults, Message, SetupError, Timer,
     changes::{Changes, Setting},
     core::AMF,
+    expected::{Contact, Reach},
     flows::PhoneKinds,
     limits::Limits,
     simulation::gnb_node,
@@ -305,6 +306,12 @@ pub(crate) struct Timeline {
     /// When they get it back, as the number of that in the queue.
     #[serde(default)]
     relinking: BTreeMap<NodeId, u64>,
+    /// The gNBs whose signal some step changed.
+    #[serde(default)]
+    weaker: BTreeMap<NodeId, Weaker>,
+    /// When it is as strong as before again, as the number of that in the queue.
+    #[serde(default)]
+    recovering: BTreeMap<NodeId, u64>,
     /// The gNBs that started after they were off and have yet to connect to the core, with the event.
     #[serde(default)]
     starting_gnbs: BTreeMap<NodeId, EventId>,
@@ -322,6 +329,34 @@ struct Unheard {
     latest: EventId,
     /// Since when the AMF hears nothing, until it notices.
     since: Option<Time>,
+}
+
+/// How the signal of a gNB changes, in hundredths of a dB below what is usual.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct Weaker {
+    before: u16,
+    then: u16,
+    /// When it began to change, and how long it does.
+    since: Time,
+    ramp: Duration,
+}
+
+impl Weaker {
+    fn at(&self, now: Time) -> u16 {
+        let passed = now.since(self.since).as_nanos();
+        let ramp = self.ramp.as_nanos();
+        if passed >= ramp {
+            return self.then;
+        }
+        // Never more than the change itself, because less than all of the time has passed.
+        let part = u128::from(self.before.abs_diff(self.then)) * passed / ramp;
+        let part = u16::try_from(part).unwrap_or(u16::MAX);
+        if self.then > self.before {
+            self.before.saturating_add(part)
+        } else {
+            self.before.saturating_sub(part)
+        }
+    }
 }
 
 /// Whether this gNB takes itself for accepted by the AMF.
@@ -469,6 +504,13 @@ enum Due {
         step: u32,
         cause: Option<EventId>,
         gnb: NodeId,
+    },
+    Weakened {
+        step: u32,
+        cause: Option<EventId>,
+        gnb: NodeId,
+        by: u16,
+        over: Duration,
     },
     /// The phone hears nothing from the gNB any more, or hears it again.
     Hears {
@@ -974,6 +1016,18 @@ impl Timeline {
                 node: gnb,
                 event: Incident::Start(self.fresh.get(&gnb)?.clone()),
             },
+            Due::Weakened {
+                step,
+                cause,
+                gnb,
+                by,
+                over,
+            } => Action::Strike {
+                fault: step,
+                cause,
+                node: gnb,
+                event: Incident::Weaken { by, over },
+            },
             Due::Hears {
                 cause,
                 gnb,
@@ -1080,7 +1134,10 @@ impl Timeline {
         let members = (!is_link && !step.does.is_of_function()).then_some(nodes.len());
         let name = step.name.clone();
         let lasts = step.lasts(round, self.seed);
-        let is_for_each = matches!(step.does, Does::Tell(_) | Does::Fail | Does::Disconnect);
+        let is_for_each = matches!(
+            step.does,
+            Does::Tell(_) | Does::Fail | Does::Disconnect | Does::Weaken(..)
+        );
         let of_each = lasts.map(|(lasts, _)| lasts).filter(|_| is_for_each);
         let end = lasts
             .filter(|_| !is_for_each)
@@ -1229,7 +1286,8 @@ impl Timeline {
             | Does::ReleaseSecond
             | Does::Restart
             | Does::Disconnect
-            | Does::Fail => TIMELINE,
+            | Does::Fail
+            | Does::Weaken(..) => TIMELINE,
         };
         Some(self.say(number, node, StepEvent::Undone(name)))
     }
@@ -1251,6 +1309,7 @@ impl Timeline {
                 return Some(self.say(number, node, StepEvent::Undone(name)));
             }
             Does::Fail => self.off.contains(&node),
+            Does::Weaken(..) => true,
             _ => {
                 matches!(nodes.node(node), Some(AnyNode::Phone(own)) if own.has_vanished_from_network())
             }
@@ -1264,13 +1323,10 @@ impl Timeline {
 
     /// Those who come back after what this step did to them, with the number of that in the queue.
     fn returning(&mut self, step: u32) -> &mut BTreeMap<NodeId, u64> {
-        let is_link = self
-            .step(step)
-            .is_some_and(|step| matches!(step.does, Does::Disconnect));
-        if is_link {
-            &mut self.relinking
-        } else {
-            &mut self.returning
+        match self.step(step).map(|step| &step.does) {
+            Some(Does::Disconnect) => &mut self.relinking,
+            Some(Does::Weaken(..)) => &mut self.recovering,
+            _ => &mut self.returning,
         }
     }
 
@@ -1366,6 +1422,9 @@ impl Timeline {
             }
             Some((_, node)) => {
                 let Some(round) = round else {
+                    if let Some(Does::Weaken(_, ramp)) = self.step(step).map(|step| &step.does) {
+                        return self.weaken((node, 0, *ramp), step, cause);
+                    }
                     if self.off.remove(&node) {
                         let gnb = node;
                         self.due.push_back(Due::Started { step, cause, gnb });
@@ -1424,13 +1483,13 @@ impl Timeline {
                         Does::HandOver(to) => gnb::Command::HandOver {
                             phone: node,
                             to,
-                            hears: phone.can_hear(to),
+                            hears: phone.can_hear(to, self.now, self.weaker_by(self.now, to)),
                         },
                         Does::AddSecond(gnb) => gnb::Command::AddSecond {
                             phone: node,
                             gnb,
                             sessions: Vec::new(),
-                            hears: phone.can_hear(gnb),
+                            hears: phone.can_hear(gnb, self.now, self.weaker_by(self.now, gnb)),
                         },
                         _ => gnb::Command::ReleaseSecond { phone: node },
                     };
@@ -1491,8 +1550,56 @@ impl Timeline {
                     tells_amf,
                 });
             }
+            Does::Weaken(by, ramp) => {
+                // The newest step counts.
+                self.recovering.remove(&node);
+                let Some(planned) = self.step(step) else {
+                    return;
+                };
+                let by = planned.weaker_by(by, round, self.seed);
+                self.weaken((node, by, ramp), step, cause);
+            }
             Does::ChangeLimits | Does::Strike => {}
         }
+    }
+
+    /// The signal of this gNB gets so much weaker than usual from now on.
+    fn weaken(
+        &mut self,
+        (gnb, by, over): (NodeId, u16, Duration),
+        step: u32,
+        cause: Option<EventId>,
+    ) {
+        let before = self.weaker_by(self.now, gnb);
+        let is_change = before != by;
+        let over = if is_change { over } else { Duration::ZERO };
+        let changed = Weaker {
+            before,
+            then: by,
+            since: self.now,
+            ramp: over,
+        };
+        self.weaker.insert(gnb, changed);
+        self.due.push_back(Due::Weakened {
+            step,
+            cause,
+            gnb,
+            by,
+            over,
+        });
+    }
+
+    /// How much weaker than usual this gNB sends, in hundredths of a dB.
+    pub(crate) fn weaker_by(&self, now: Time, gnb: NodeId) -> u16 {
+        self.weaker.get(&gnb).map_or(0, |weaker| weaker.at(now))
+    }
+
+    /// The same now, then what it goes to, and how much longer it takes to get there. Nothing if it is as usual.
+    pub(crate) fn weakness(&self, now: Time, gnb: NodeId) -> Option<(u16, u16, Duration)> {
+        let weaker = self.weaker.get(&gnb)?;
+        let left = weaker.ramp.saturating_sub(now.since(weaker.since));
+        let all = (weaker.at(now), weaker.then, left);
+        ((all.0, all.1) != (0, 0)).then_some(all)
     }
 
     /// The step that lets no message pass between these two.
@@ -1693,8 +1800,17 @@ impl Timeline {
             Some(AnyNode::Phone(state)) => Some(state),
             _ => None,
         };
-        let asks_at_once = state.is_some_and(|state| state.asks_at_once());
-        expected.told((self.now, is_reaction), (phone, asks_at_once), order);
+        let reach = match state {
+            Some(state) if !state.is_in_reach() => Reach::Away,
+            Some(state) if !state.is_registered() => Reach::Near,
+            _ => Reach::Registered,
+        };
+        let contact = Contact {
+            asks_at_once: state.is_some_and(|state| state.asks_at_once()),
+            has_to_be_called: state.is_none_or(|state| state.is_resting() || !state.asks_at_once()),
+            reach,
+        };
+        expected.told((self.now, is_reaction), (phone, contact), order);
         if let Some(command) = order.for_phone() {
             self.due.push_back(Due::Told {
                 cause,

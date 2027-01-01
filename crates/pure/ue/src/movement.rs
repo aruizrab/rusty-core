@@ -39,6 +39,9 @@ pub struct Cells {
     /// phone hears the others also while they are off.
     #[serde(default)]
     pub senders: Vec<NodeId>,
+    /// The level above which a phone can use a cell (`Qrxlevmin`, TS 38.304 §5.2.3.2). Any other one
+    /// still disturbs the others.
+    pub lowest: Level,
     /// The tracking area that each cell broadcasts, in the same order.
     pub areas: Vec<Tai>,
     /// The physical cell identity of each, at most 1007 (TS 38.331 §6.3.2), in the same order.
@@ -48,16 +51,25 @@ pub struct Cells {
 }
 
 impl Cells {
-    /// How strong each cell is at a place, with its number. Nobody hears those that are off.
+    /// How strong each cell is at a place, with its number. Those that are off are left out.
     fn heard_at(&self, position: Position, ctx: &Ctx<'_>) -> Vec<(usize, Level)> {
         let heard = self.map.all_rsrp(position).enumerate();
-        let is_on = |number: usize| {
+        let heard = heard.filter_map(|(number, level)| {
             let sender = self.senders.get(number).copied();
-            sender
-                .or_else(|| self.gnb(number))
-                .is_none_or(|gnb| !ctx.is_off(gnb))
-        };
-        heard.filter(|(number, _)| is_on(*number)).collect()
+            let Some(sender) = sender.or_else(|| self.gnb(number)) else {
+                return Some((number, level));
+            };
+            let level = level.lowered(ctx.weaker_by(sender));
+            (!ctx.is_off(sender)).then_some((number, level))
+        });
+        heard.collect()
+    }
+
+    /// Whether a phone that hears this can use the cells of a gNB. One that is off is not among them, and
+    /// is no matter of its level.
+    fn is_too_weak(&self, gnb: NodeId, heard: &[(usize, Level)]) -> bool {
+        let own = (heard.iter()).find(|(number, _)| self.gnb(*number) == Some(gnb));
+        own.is_some_and(|(_, level)| *level <= self.lowest)
     }
 
     fn gnb(&self, number: usize) -> Option<NodeId> {
@@ -83,7 +95,8 @@ impl Cells {
     /// says which areas do not count.
     fn best(&self, heard: &[(usize, Level)], refused: &[RefusedArea]) -> Option<NodeId> {
         let usable = heard.iter().rev();
-        let usable = usable.filter(|(number, _)| self.is_allowed(*number, refused));
+        let usable = usable
+            .filter(|(number, level)| *level > self.lowest && self.is_allowed(*number, refused));
         let usable = usable.filter_map(|(number, level)| Some((level, self.gnb(*number)?)));
         let best = usable.max_by_key(|(level, _)| **level);
         best.map(|(_, gnb)| gnb)
@@ -109,8 +122,9 @@ impl Cells {
         refused: &[RefusedArea],
     ) -> Vec<(u32, Level)> {
         let usable = heard.iter();
-        let usable = usable.filter(|(number, _)| {
-            *number != first && (Some(*number) == second || self.is_allowed(*number, refused))
+        let usable = usable.filter(|(number, level)| {
+            let may_come = || *level > self.lowest && self.is_allowed(*number, refused);
+            *number != first && (Some(*number) == second || may_come())
         });
         let usable = usable.filter(|(number, _)| self.gnb(*number).is_some());
         let usable =
@@ -178,6 +192,9 @@ pub(crate) struct Moving {
     refused_until: Time,
     /// Where the phone last tried to connect or to update its registration.
     tried_in: Option<Tai>,
+    /// The gNB that the phone uses, or was about to, if its signal was too weak for that when it last looked.
+    #[serde(default)]
+    too_weak: Option<NodeId>,
     /// The second gNB that it uses.
     #[serde(default)]
     pub(crate) second: Option<Box<Second>>,
@@ -216,6 +233,7 @@ impl Moving {
             refused_in: Vec::new(),
             refused_until: Time::ZERO,
             tried_in: None,
+            too_weak: None,
             second: None,
             former_seconds: Vec::new(),
             listening_for_call: None,
@@ -249,6 +267,12 @@ impl Moving {
     /// it is.
     fn best(&self, heard: &[(usize, Level)]) -> Option<NodeId> {
         self.movement.cells.best(heard, &self.refused_in)
+    }
+
+    /// Remembers whether the phone can use its gNB.
+    fn judge(&mut self, gnb: NodeId, heard: &[(usize, Level)]) {
+        let is_too_weak = self.movement.cells.is_too_weak(gnb, heard);
+        self.too_weak = is_too_weak.then_some(gnb);
     }
 
     /// Tells the gNB of the phone about cells that could be its second one, or that the present one
@@ -305,11 +329,28 @@ impl Registered {
 }
 
 impl Phone {
-    /// Whether the phone moves and can use this gNB, however far away it is now.
+    /// Whether the phone moves, may use this gNB, and hears it well enough where it is now. That does not
+    /// tell whether the gNB is on. `weaker_by` is as for [`Ctx::weaker_by`].
     #[must_use]
-    pub fn can_hear(&self, gnb: NodeId) -> bool {
+    pub fn can_hear(&self, gnb: NodeId, now: Time, weaker_by: u16) -> bool {
+        self.moving.as_ref().is_some_and(|moving| {
+            let position = moving.clone().position(now);
+            let cells = &moving.movement.cells;
+            let mut levels = cells.map.all_rsrp(position).enumerate();
+            let level = levels.find(|(number, _)| cells.gnb(*number) == Some(gnb));
+            level.is_some_and(|(_, level)| level.lowered(weaker_by) > cells.lowest)
+        })
+    }
+
+    /// Whether the phone can use its gNB: it is on, and strong enough when the phone last looked.
+    pub(crate) fn hears_gnb(&self, ctx: &Ctx<'_>) -> bool {
+        !ctx.is_off(self.gnb) && !self.has_weak_gnb()
+    }
+
+    /// Whether the signal of its gNB was too weak when the phone last looked.
+    pub(crate) fn has_weak_gnb(&self) -> bool {
         let moving = self.moving.as_ref();
-        moving.is_some_and(|moving| moving.movement.cells.target(gnb).is_some())
+        moving.is_some_and(|moving| moving.too_weak == Some(self.gnb))
     }
 
     /// Measures at once and from now on, if the phone moves. It has no connection.
@@ -402,6 +443,7 @@ impl Phone {
             // Only its old gNB had no room (TS 38.331 §5.3.3.6).
             self.try_again(ctx);
         }
+        self.follow_signal(ctx);
         self.find_cell(ctx);
         if radio == Radio::Free {
             self.check_area(ctx);
@@ -689,13 +731,15 @@ impl Phone {
         let position = moving.position(ctx.now());
         let movement = &mut moving.movement;
         let heard = movement.cells.heard_at(position, ctx);
-        let cells = &movement.cells;
         if radio == Radio::Free
-            && let Some(best) = cells.best(&heard, &moving.refused_in)
+            && let Some(best) = movement.cells.best(&heard, &moving.refused_in)
         {
             self.gnb = best;
         }
         let gnb = self.gnb;
+        moving.judge(gnb, &heard);
+        let movement = &moving.movement;
+        let cells = &movement.cells;
         let serving = (heard.iter()).find(|(number, _)| cells.gnb(*number) == Some(gnb));
         let Some(&(number, rsrp)) = serving else {
             return;
@@ -722,9 +766,12 @@ impl Phone {
         if let Some(better) = cells.best(&triggered, &moving.refused_in) {
             ctx.send(gnb, Message::Uplink(Uplink::HearsBetter(better)));
         }
-        moving.look_for_second(radio, gnb, (number, &heard), ctx);
-        let cells = &moving.movement.cells;
         let second = moving.second.as_ref().map(|second| second.gnb);
+        let loses_second = second.is_some_and(|second| cells.is_too_weak(second, &heard));
+        if !loses_second {
+            moving.look_for_second(radio, gnb, (number, &heard), ctx);
+        }
+        let cells = &moving.movement.cells;
         // Only if somebody listens, because this takes long with many cells.
         ctx.emit(|| {
             let sinr = cells.map.sinr(number, &heard);
@@ -737,6 +784,19 @@ impl Phone {
                 second: second.and_then(|gnb| cells.measured_second(gnb, &heard)),
             }
         });
+        if loses_second {
+            self.lose_second(ctx);
+        }
+    }
+
+    /// Finds out whether the phone can use its gNB now.
+    pub(crate) fn look_again(&mut self, ctx: &Ctx<'_>) {
+        let now = ctx.now();
+        if let Some(moving) = &mut self.moving {
+            let position = moving.position(now);
+            let heard = moving.movement.cells.heard_at(position, ctx);
+            moving.judge(self.gnb, &heard);
+        }
     }
 
     /// A phone that moves takes the gNB that it hears best now, because it is about to connect.
@@ -750,6 +810,7 @@ impl Phone {
             if let Some(best) = moving.best(&heard) {
                 self.gnb = best;
             }
+            moving.judge(self.gnb, &heard);
         }
     }
 }

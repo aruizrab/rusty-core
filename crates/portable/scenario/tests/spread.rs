@@ -823,7 +823,7 @@ fn phones_vanish_and_come_back() {
             ("true", "`keeps_keys` only belongs to `vanish`"),
             (
                 "1s",
-                "`for` only belongs to `vanish`, `change_traffic`, `fail`, `disconnect`, `drop`, `delay`, `change`, `duplicate`, \
+                "`for` only belongs to `vanish`, `change_traffic`, `fail`, `disconnect`, `weaken`, `drop`, `delay`, `change`, `duplicate`, \
                  `withdraw_slice`, `change_policy` and `change_limits`",
             ),
         ],

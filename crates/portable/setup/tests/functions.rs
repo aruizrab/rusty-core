@@ -272,3 +272,204 @@ fn a_run_can_be_saved_while_messages_wait() {
     assert_eq!(different, None);
     assert_eq!(seen.events.len(), whole.events.len());
 }
+
+/// A tenth of the phones at a tenth of the AMF waits about as long as all of them at the whole one.
+#[test]
+fn a_part_of_the_phones_waits_as_long_as_all() {
+    let mean = |scale: &str, count: &str| {
+        // All of them come within 2 s, and the AMF needs longer than that for them.
+        let yaml = small("{amf: {at_once: none, time: 0ms}}", "")
+            .replacen("{at_once: none, time: 0ms}", "{at_once: 1, time: 2ms}", 1)
+            .replacen("limits:\n", &format!("limits:\n  scale: {scale}\n"), 1)
+            .replacen("count: 20", count, 1)
+            .replacen("do: register}", "do: register, over: 2s}", 1);
+        let (simulation, seen) = run(&yaml);
+        let took = &seen.took[&node(&simulation, "amf")];
+        // Whatever the scale, a message without others before it takes its usual time.
+        assert_eq!(
+            took.iter().min(),
+            Some(&Duration::from_millis(2)),
+            "{scale}"
+        );
+        let sum: Duration = took.iter().sum();
+        sum.as_secs_f64() / f64::from(u32::try_from(took.len()).unwrap())
+    };
+    let (whole, part, alone) = (
+        mean("100%", "count: 400"),
+        mean("10%", "count: 40"),
+        mean("100%", "count: 40"),
+    );
+    assert!(
+        (0.6..1.6).contains(&(part / whole)),
+        "{part} instead of {whole}"
+    );
+    assert!(alone * 3.0 < whole, "{alone} and {whole}");
+}
+
+const CROWD: &str = r#"
+format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1"]}
+limits: {functions: {amf: {time: 5ms}}}
+gnbs: {town: {id: 000001/24, tracking_area: "000001"}}
+phones: {}
+groups: {people: {count: 600, first_supi: imsi-999700000000001, gnbs: [town]}}
+timeline: {come: {at: 1s, who: people, do: register, over: 4s}}
+capture: {interfaces: []}
+stop: {at: 2000s}
+"#;
+
+/// After a step that made it slow, an AMF is soon done with a tenth of the phones too.
+#[test]
+fn a_step_that_ends_counts_for_phones_that_are_not_there() {
+    for (scale, count) in [("100%", 400), ("10%", 40), ("5%", 20)] {
+        let yaml = CROWD
+            .replacen("{functions", &format!("{{scale: {scale}, functions"), 1)
+            .replacen("time: 5ms", "time: 1ms", 1)
+            .replacen("count: 600", &format!("count: {count}"), 1)
+            .replacen(
+                "timeline: {come: {at: 1s, who: people, do: register, over: 4s}}",
+                "timeline:\n  slow: {at: 1s, for: 5s, who: amf, do: change_limits, time: 1s}\n  \
+                 come: {at: 2s, who: people, do: register, over: 1s}",
+                1,
+            );
+        let mut simulation = simulation(&yaml);
+        let end = Time::from_nanos(10_000_000_000);
+        simulation.sim.run_until(end, &mut ());
+        let phones = simulation
+            .sim
+            .nodes()
+            .filter(|(_, node)| matches!(node, AnyNode::Phone(phone) if phone.is_registered()));
+        assert_eq!(phones.count(), count, "{scale}");
+    }
+}
+
+/// The same goes for the UPFs, with which the SMF makes an association before any phone comes.
+#[test]
+fn upfs_take_no_longer_if_few_phones_are_there() {
+    let upfs = "slices: [\"1\"], upfs: {u1: {}, u2: {}, u3: {}, u4: {}}";
+    let [whole, part] = ["100%", "1%"].map(|scale| {
+        let limits = format!("{{scale: {scale}, functions: {{smf: {{time: 20ms}}}}}}");
+        let yaml = CROWD.replacen("slices: [\"1\"]", upfs, 1).replacen(
+            "{functions: {amf: {time: 5ms}}}",
+            &limits,
+            1,
+        );
+        let mut simulation = simulation(&yaml);
+        let mut seen = Seen::default();
+        let second = Time::from_nanos(1_000_000_000);
+        simulation.sim.run_until(second, &mut seen);
+        seen.handled.remove(&node(&simulation, "smf")).unwrap()
+    });
+    assert!(whole.len() >= 4);
+    assert_eq!(whole, part);
+}
+
+/// What finds no room in the queue is lost too while a function is busy for phones that are not there.
+#[test]
+fn a_queue_is_full_while_a_function_is_busy_for_others() {
+    let limits = "{scale: 1%, functions: {amf: {time: 20ms, queue: 100}}}";
+    let yaml = CROWD
+        .replacen("{functions: {amf: {time: 5ms}}}", limits, 1)
+        .replacen("count: 600", "count: 10", 1)
+        .replacen("over: 4s", "over: 1s", 1);
+    let mut simulation = simulation(&yaml);
+    let mut seen = Seen::default();
+    simulation
+        .sim
+        .run_until(Time::from_nanos(2_900_000_000), &mut seen);
+    // Each message takes 2 s, so that of the first phone is the only one that it handles, and one of the others waits.
+    let amf = node(&simulation, "amf");
+    let handled = seen.handled[&amf].iter();
+    assert_eq!(
+        handled
+            .filter(|time| **time > Time::from_nanos(1_000_000_000))
+            .count(),
+        1
+    );
+    // The first one also answers the AMF.
+    assert_eq!(seen.dropped[&(amf, Limit::Function)], 9);
+}
+
+/// A step knows how long each message takes that waits, and each of those that are not there. All of it is nothing new.
+#[test]
+fn a_step_that_changes_nothing_moves_nothing() {
+    let limits = "{scale: 25%, functions: {amf: {time: 1ms, times: {InitialUeMessage: 100ms}}}}";
+    let yaml = CROWD
+        .replacen("{functions: {amf: {time: 5ms}}}", limits, 1)
+        .replacen("count: 600", "count: 3", 1)
+        .replacen("over: 4s", "over: 1ms", 1);
+    let handled = |yaml: &str| {
+        let mut simulation = simulation(yaml);
+        let mut seen = Seen::default();
+        let end = Time::from_nanos(5_000_000_000);
+        simulation.sim.run_until(end, &mut seen);
+        seen.handled.remove(&node(&simulation, "amf")).unwrap()
+    };
+    let without = handled(&yaml);
+    // First while messages wait, then while it is busy for phones that are not there.
+    for millis in [1_050, 1_150] {
+        let step = format!(
+            "timeline:\n  s: {{at: {millis}ms, who: amf, do: change_limits, time: \"100%\"}}\n  \
+             come: {{at: 1s, who: people, do: register, over: 1ms}}\n"
+        );
+        let come = "timeline: {come: {at: 1s, who: people, do: register, over: 1ms}}\n";
+        assert!(yaml.contains(come));
+        assert_eq!(handled(&yaml.replacen(come, &step, 1)), without, "{millis}");
+    }
+}
+
+/// A message that takes no time waits too while a function is busy for phones that are not there.
+#[test]
+fn nothing_passes_a_function_that_is_busy_for_others() {
+    let limits = "{scale: 1%, functions: {amf: {time: 0ms, times: {InitialUeMessage: 20ms}}}}";
+    let yaml = CROWD
+        .replacen("{functions: {amf: {time: 5ms}}}", limits, 1)
+        .replacen("count: 600", "count: 1", 1)
+        .replacen("over: 4s", "over: 1ms", 1);
+    let mut simulation = simulation(&yaml);
+    // It is busy from 1 s to 3 s with the first message of the phone.
+    for (millis, count) in [(2_990, 0), (3_100, 1)] {
+        let end = Time::from_nanos(millis * 1_000_000);
+        simulation.sim.run_until(end, &mut ());
+        let phones = simulation.sim.nodes();
+        let phones = phones
+            .filter(|(_, node)| matches!(node, AnyNode::Phone(phone) if phone.is_registered()));
+        assert_eq!(phones.count(), count, "after {millis} ms");
+    }
+}
+
+/// A small run has all gNBs of a place. So an AMF does not need longer for these.
+#[test]
+fn gnbs_take_no_longer_if_few_phones_are_there() {
+    let gnbs: Vec<String> = (1..=40)
+        .map(|id| format!("  g{id}: {{id: {id:06x}/24, tracking_area: \"000001\"}}\n"))
+        .collect();
+    let gnbs = gnbs.concat();
+    for (scale, count) in [("100%", 100), ("1%", 1)] {
+        let yaml = CROWD
+            .replacen("{functions", &format!("{{scale: {scale}, functions"), 1)
+            .replacen("count: 600", &format!("count: {count}"), 1)
+            .replacen(
+                "gnbs: {town: {id: 000001/24, tracking_area: \"000001\"}}\n",
+                &format!("gnbs:\n{gnbs}"),
+                1,
+            )
+            .replacen("gnbs: [town]", "gnbs: [g1]", 1);
+        let mut simulation = simulation(&yaml);
+        let mut seen = Seen::default();
+        let second = Time::from_nanos(1_000_000_000);
+        simulation.sim.run_until(second, &mut seen);
+        let amf = simulation.sim.nodes();
+        let (amf, _) = { amf }
+            .find(|(_, node)| matches!(node, AnyNode::Amf(_)))
+            .unwrap();
+        let handled = &seen.handled[&amf];
+        assert_eq!(handled.len(), 40, "{scale}");
+        assert!(
+            handled
+                .iter()
+                .all(|&time| time < Time::from_nanos(210_000_000))
+        );
+    }
+}
