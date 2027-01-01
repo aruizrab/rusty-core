@@ -101,7 +101,7 @@ fn reads_an_average() {
 
 #[test]
 fn draws_an_average_from_a_range() {
-    let mut found = std::collections::BTreeSet::new();
+    let mut found = rusty_core_types::collections::BTreeSet::new();
     for round in 1..200 {
         let Part::Share(share) = Part::Share(80).draw(Part::Share(85), 1, "day", round) else {
             panic!("a share gives a share");

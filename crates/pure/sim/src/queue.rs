@@ -1,12 +1,9 @@
 //! What waits for its time.
 
-use alloc::{
-    boxed::Box,
-    collections::{BTreeMap, VecDeque},
-    vec::Vec,
-};
+use alloc::{boxed::Box, collections::VecDeque, vec::Vec};
 
 use rusty_core_node::{EventId, Time};
+use rusty_core_types::collections::BTreeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// By time, then by the event that requested it.

@@ -1,6 +1,5 @@
 //! The real core, gNBs and phones in one simulation.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
@@ -32,7 +31,10 @@ use rusty_core_setup::{
 };
 use rusty_core_sim::Sim;
 use rusty_core_smf as smf;
-use rusty_core_types::{PduSessionId, Suci};
+use rusty_core_types::{
+    PduSessionId, Suci,
+    collections::{BTreeMap, BTreeSet},
+};
 use rusty_core_ue::{self as ue, Command};
 
 const TWO_GROUPS: &str = include_str!("../../../../scenarios/two-groups.yaml");

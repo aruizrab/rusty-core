@@ -5,14 +5,12 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    time::Duration,
-};
+use std::time::Duration;
 
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Limit, LimitEvent, Message, Simulation, Timer};
+use rusty_core_types::collections::{BTreeMap, BTreeSet};
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/busy-core.yaml");
 const END: Time = Time::from_nanos(45_000_000_000);

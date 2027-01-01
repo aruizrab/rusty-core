@@ -1,15 +1,12 @@
 //! The core functions, which need time for messages.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    num::NonZeroU32,
-    time::Duration,
-};
+use std::{num::NonZeroU32, time::Duration};
 
 use rusty_core_codec::traffic::Amount;
 use rusty_core_limits::Server;
 use rusty_core_node::{HideKeys, NodeId, Time};
 use rusty_core_sim::{Carried, Report, Reports};
+use rusty_core_types::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::{

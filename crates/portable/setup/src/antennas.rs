@@ -1,12 +1,12 @@
 //! Where the gNBs of a scenario are and how far they reach, and which addresses its phones have.
 
-use std::{collections::BTreeMap, net::Ipv4Addr};
+use std::net::Ipv4Addr;
 
 use rusty_core_node::NodeId;
 use rusty_core_radio::{Level, Position};
 use rusty_core_scenario::Scenario;
 use rusty_core_smf::AddressRange;
-use rusty_core_types::{Gather as _, Snssai};
+use rusty_core_types::{Gather as _, Snssai, collections::BTreeMap};
 use serde::Serialize;
 
 use crate::{simulation::gnb_node, user_plane::slices_by_address};

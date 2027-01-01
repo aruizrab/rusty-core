@@ -5,11 +5,7 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    num::NonZeroU64,
-    time::Duration,
-};
+use std::{num::NonZeroU64, time::Duration};
 
 use rusty_core_codec::traffic::Amount;
 use rusty_core_gnb::{self as gnb, Downlink, Uplink};
@@ -20,7 +16,10 @@ use rusty_core_setup::{
     Timer,
 };
 use rusty_core_sim::Sim;
-use rusty_core_types::Random;
+use rusty_core_types::{
+    Random,
+    collections::{BTreeMap, BTreeSet},
+};
 
 const MOVING: &str = include_str!("../../../../scenarios/moving-phones.yaml");
 const EXAMPLE: &str = include_str!("../../../../scenarios/traffic.yaml");

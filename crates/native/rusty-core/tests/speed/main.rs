@@ -7,7 +7,6 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddrV4, TcpListener, UdpSocket};
@@ -26,6 +25,7 @@ use rusty_core_scenario::{Configuration, KeyFile};
 use rusty_core_sctp::{AssociationId, Config, Ctx, Endpoint, Event};
 use rusty_core_setup::{AMF, AnyNode, Between, Event as Report, Message, Timer, UPF};
 use rusty_core_sim::{Outbound, Sim};
+use rusty_core_types::collections::{BTreeMap, BTreeSet};
 use rusty_core_ue::Command as Order;
 use serde_json::Value;
 use smoltcp::iface::{Config as StackConfig, Interface, SocketHandle, SocketSet};

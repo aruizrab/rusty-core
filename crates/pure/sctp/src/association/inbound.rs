@@ -1,10 +1,10 @@
 //! Receiving messages: putting them together, in order, and acknowledging them
 //! (RFC 9260 §6.2 and §6.5 to §6.9).
 
-use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use rusty_core_node::Time;
+use rusty_core_types::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::Violation;

@@ -1,6 +1,5 @@
 //! Pings to hosts in data networks (IETF RFC 792).
 
-use alloc::collections::BTreeMap;
 use core::{net::Ipv4Addr, time::Duration};
 
 use rusty_core_codec::{
@@ -9,7 +8,7 @@ use rusty_core_codec::{
     traffic::{Amount, IpPacket},
 };
 use rusty_core_node::{Time, TimerId};
-use rusty_core_types::{PduSessionId, Qfi};
+use rusty_core_types::{PduSessionId, Qfi, collections::BTreeMap};
 use serde::{Deserialize, Serialize};
 
 use crate::{Ctx, DataSession, Event, Message, Phone, SendFailure, State, Timer, Uplink};

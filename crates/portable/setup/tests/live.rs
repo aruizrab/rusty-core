@@ -6,7 +6,6 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::time::Duration;
 
@@ -25,7 +24,7 @@ use rusty_core_setup::{
     outside_address,
 };
 use rusty_core_sim::{Outbound, Seed, Sim};
-use rusty_core_types::Random;
+use rusty_core_types::{Random, collections::BTreeMap};
 use rusty_core_ue::{Command, Phone};
 use rusty_core_upf as upf;
 

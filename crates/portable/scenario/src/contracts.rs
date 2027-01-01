@@ -1,10 +1,12 @@
 //! What the network lets a phone do, and which phones have which contract.
 
-use std::collections::{BTreeMap, btree_map::Entry};
 use std::time::Duration;
 
 use rusty_core_codec::session::BitRate;
-use rusty_core_types::{Gather as _, Supi};
+use rusty_core_types::{
+    Gather as _, Supi,
+    collections::{BTreeMap, btree_map::Entry},
+};
 use serde::Serialize;
 
 use crate::{

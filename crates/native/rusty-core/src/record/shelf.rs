@@ -1,6 +1,5 @@
 //! Records the runs of the control API, side by side in one directory.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -12,6 +11,7 @@ use rusty_core_node::{Observer as _, RunEvent};
 use rusty_core_playback::{Playback, Rest};
 use rusty_core_scenario::RecordingsConfiguration;
 use rusty_core_setup::{Event, Message, Timer};
+use rusty_core_types::collections::BTreeMap;
 
 use crate::warn;
 
@@ -522,7 +522,7 @@ mod tests {
             });
             programs.map(|program| program.join().unwrap()).concat()
         });
-        let different: std::collections::BTreeSet<_> = names.iter().collect();
+        let different: rusty_core_types::collections::BTreeSet<_> = names.iter().collect();
         assert_eq!(different.len(), 2 * EACH, "{names:?}");
         remove(&ours);
     }

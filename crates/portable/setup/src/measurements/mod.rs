@@ -7,11 +7,7 @@ mod cells;
 mod count;
 mod handovers;
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    mem,
-    time::Duration,
-};
+use std::{mem, time::Duration};
 
 use rusty_core_amf as amf;
 use rusty_core_codec::{
@@ -28,7 +24,10 @@ use rusty_core_gnb::{HandoverCause, ReleaseReason};
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, RunEvent, Time};
 use rusty_core_sim::{Report, pairs};
 use rusty_core_smf as smf;
-use rusty_core_types::{Gather as _, PduSessionId, Snssai, Supi};
+use rusty_core_types::{
+    Gather as _, PduSessionId, Snssai, Supi,
+    collections::{BTreeMap, BTreeSet},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{

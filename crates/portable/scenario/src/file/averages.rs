@@ -1,8 +1,8 @@
 //! Groups with an average number of phones or gNBs that are there, as written.
 
-use std::collections::BTreeMap;
 use std::time::Duration;
 
+use rusty_core_types::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde_json::Value;
 use serde_saphyr::Location;

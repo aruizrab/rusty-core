@@ -1,10 +1,9 @@
 //! Which fault or misbehavior each event goes back to.
 
-use std::collections::BTreeSet;
-
 use rusty_core_node::{EventId, EventKind, RunEvent};
 use rusty_core_scenario::NamedStep;
 use rusty_core_setup::{Event, Message, StepEvent, Timer, is_fault};
+use rusty_core_types::collections::BTreeSet;
 use rusty_core_ue as ue;
 
 use super::open::Open;
@@ -116,14 +115,14 @@ impl Labels {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeMap, num::NonZeroU64, time::Duration};
+    use std::{num::NonZeroU64, time::Duration};
 
     use rusty_core_node::{FaultEffect, NodeId, Observer, Time};
     use rusty_core_scenario::Scenario;
     use rusty_core_setup::{
         AnyNode, CellLimits, LimitEvent, LinkKind, LinkLimits, NetworkLimits, Simulation,
     };
-    use rusty_core_types::Random;
+    use rusty_core_types::{Random, collections::BTreeMap};
 
     use super::super::apparent::{Apparent, Appearance};
     use super::*;

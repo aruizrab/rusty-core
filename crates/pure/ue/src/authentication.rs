@@ -1,7 +1,7 @@
 //! What the phone does with a challenge once its SIM has checked it
 //! (TS 33.501 §6.1.3.1 and §6.1.3.2).
 
-use alloc::{collections::BTreeSet, string::ToString, vec::Vec};
+use alloc::{string::ToString, vec::Vec};
 use core::array;
 
 use rusty_core_codec::{
@@ -13,7 +13,7 @@ use rusty_core_crypto::{
     EapKeys,
     key::{CkPrime, KAmf, KAusf, KSeaf, ResStar},
 };
-use rusty_core_types::{Plmn, ServingNetworkName, Supi};
+use rusty_core_types::{Plmn, ServingNetworkName, Supi, collections::BTreeSet};
 
 use crate::{
     EapRefusal,

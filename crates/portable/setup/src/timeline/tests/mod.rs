@@ -2,13 +2,15 @@
 
 mod averages;
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use rusty_core_node::{EventId, NodeId, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_sim::{Action, Hook, Incident, Nodes};
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{
+    PduSessionId,
+    collections::{BTreeMap, BTreeSet},
+};
 use rusty_core_ue::Command;
 
 use crate::{AnyNode, Event, Message, Simulation, StepEvent, simulation::phone_node};
