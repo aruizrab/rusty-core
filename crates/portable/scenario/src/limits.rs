@@ -392,7 +392,7 @@ impl CellLimits {
 
 impl LinkLimits {
     /// See [`CellLimits::limits_something`].
-    fn limits_something(&self) -> bool {
+    pub(crate) fn limits_something(&self) -> bool {
         self.rate.is_some() || is_long(self.delay)
     }
 

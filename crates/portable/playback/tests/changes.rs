@@ -1710,3 +1710,69 @@ fn new_phones_have_the_flows_of_their_contract_and_of_steps() {
     assert_eq!(flows(101), [(15, 1)]);
     assert_eq!(flows(102), [(15, 0), (20, 1), (30, 0)]);
 }
+
+const OTHER_TRAFFIC: &str = r#"
+format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1"]}
+gnbs: {west: {id: 000001/24, tracking_area: "000001", inactivity_timer: 4s}}
+phones:
+  solo: {supi: imsi-999700000000900, gnb: west, open_session_after: 100ms}
+groups:
+  g:
+    count: 4
+    first_supi: imsi-999700000000001
+    gnbs: [west]
+    open_session_after: 100ms
+    traffic:
+      up: {every: 1s, uplink: {packets: 1, octets: 100}, downlink: {packets: 2, octets: 300}}
+      news: {every: {each_time: {average: 2s}}, downlink: {packets: 2, octets: 500}}
+timeline:
+  a-join: {at: 0s, who: [g, solo], do: register}
+  b-none: {at: 5s, for: 3s, who: g, do: change_traffic, traffic: none}
+  c-film: {at: 6s, for: 9s, who: {of: g, share: 50%}, do: change_traffic, traffic: {film: {every: {from: 200ms, to: 900ms}, first: random, downlink: {packets: 3, octets: 900}}}, over: 1s}
+  d-solo: {at: 7s, for: 2s, who: solo, do: change_traffic, every: 5s, times: 3, traffic: {up: {every: 300ms, uplink: {packets: 1, octets: 100}}, push: {every: 700ms, downlink: {packets: 1, octets: 90}}}}
+  e-again: {at: 12s, who: g-2, do: resume_habits}
+  f-late: {at: 18s, who: [solo, g-1], do: change_traffic, traffic: {push: {every: 700ms, downlink: {packets: 1, octets: 90}}}}
+capture: {interfaces: []}
+stop:
+  at: 30s
+"#;
+
+#[test]
+fn each_change_of_traffic_does_the_same_when_it_is_added_later() {
+    assert_eq!(each_step_later(OTHER_TRAFFIC), 5);
+}
+
+const SWITCHED: &str = r#"
+format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1"]}
+radio: {environment: urban_macro}
+gnbs: {west: {id: 000001/24, tracking_area: "000001", position: {x: 0, y: 0}, inactivity_timer: 4s}}
+gnb_groups:
+  extra: {count: 3, first_id: 000100/24, tracking_area: "000001", grid: {from: {x: 300, y: 0}, spacing: 200, columns: 4}, on_at_start: false}
+phones: {}
+groups:
+  g:
+    count: 6
+    first_supi: imsi-999700000000001
+    gnbs: [west, extra]
+    area: {from: {x: 300, y: 0}, to: {x: 900, y: 9}}
+    open_session_after: 100ms
+    traffic: {up: {every: 1s, uplink: {packets: 1, octets: 100}, downlink: {packets: 2, octets: 300}}}
+timeline:
+  a-join: {at: 0s, who: g, do: register}
+  b-more: {at: 5s, for: 15s, who: extra, do: switch_on, over: 1s}
+  c-less: {at: 9s, for: 4s, who: [west, extra-2], do: switch_off}
+  d-on: {at: 11s, who: west, do: switch_on}
+  e-off: {at: 16s, who: {of: extra, count: 1}, do: switch_off}
+capture: {interfaces: []}
+stop:
+  at: 30s
+"#;
+
+#[test]
+fn each_switch_of_gnbs_does_the_same_when_it_is_added_later() {
+    assert_eq!(each_step_later(SWITCHED), 4);
+}

@@ -10,6 +10,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_saphyr::Location;
 
+use super::limits::UpfLimitsFile;
 use super::timeline::ActionWord;
 use super::{
     File, Problems, SliceText, check_repeated_slices, gnb_groups, present, without_default,
@@ -61,6 +62,10 @@ pub(super) struct UpfFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "u16", transform = without_default)]
     weight: Option<Spanned<u16>>,
+    /// What its links can carry, where that is not as in the section `limits`.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "UpfLimitsFile", transform = without_default)]
+    pub(super) limits: Option<UpfLimitsFile>,
 }
 
 /// A server in the data network, besides `internet`. Which UPFs reach it is up to them.
@@ -78,7 +83,15 @@ pub(super) type ServerFiles = BTreeMap<Name, Spanned<ServerFile>>;
 
 /// Some of the UPFs of a file, a bit for each in the order of their names.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-struct UpfSet([u64; MAX_UPFS.div_ceil(64)]);
+pub(super) struct UpfSet([u64; MAX_UPFS.div_ceil(64)]);
+
+impl FromIterator<usize> for UpfSet {
+    fn from_iter<I: IntoIterator<Item = usize>>(upfs: I) -> Self {
+        let mut set = Self::default();
+        upfs.into_iter().for_each(|upf| set.insert(upf));
+        set
+    }
+}
 
 impl UpfSet {
     fn insert(&mut self, upf: usize) {
@@ -87,7 +100,7 @@ impl UpfSet {
         }
     }
 
-    fn contains(self, upf: usize) -> bool {
+    pub(super) fn contains(self, upf: usize) -> bool {
         (self.0.get(upf / 64)).is_some_and(|bits| bits & (1 << (upf % 64)) != 0)
     }
 
@@ -98,14 +111,14 @@ impl UpfSet {
         self
     }
 
-    fn or(mut self, other: Self) -> Self {
+    pub(super) fn or(mut self, other: Self) -> Self {
         for (bits, other) in self.0.iter_mut().zip(other.0) {
             *bits |= other;
         }
         self
     }
 
-    fn is_empty(self) -> bool {
+    pub(super) fn is_empty(self) -> bool {
         self == Self::default()
     }
 
@@ -210,6 +223,14 @@ impl File {
             Some(upfs) => upfs.contains_key(name),
             None => name == UPF,
         }
+    }
+
+    /// The names of all servers.
+    pub(super) fn servers(&self) -> impl Iterator<Item = Name> {
+        let usual = Name(DATA_NETWORK.to_owned());
+        [usual]
+            .into_iter()
+            .chain(self.network.servers.keys().cloned())
     }
 
     pub(super) fn is_server(&self, name: &str) -> bool {
@@ -321,6 +342,8 @@ impl File {
             upfs,
             slices,
             weight,
+            // `check_limits` looks at them.
+            limits: _,
         } = &upf.value;
         if let Some(slices) = slices {
             self.check_slices_of_upf(slices, problems);
@@ -579,6 +602,7 @@ impl File {
                 upfs: connected.into_iter().cloned().gather(),
                 slices: self.chosen_slices(&upf.value),
                 weight: upf.value.weight.as_ref().map_or(1, |weight| weight.value),
+                limits: self.limits_of_upf(&upf.value),
             };
             (name.clone(), upf)
         });
@@ -590,7 +614,9 @@ impl File {
             }
         }
         // A file without problems has a UPF for each gNB, so a single one reaches all of them.
-        let is_usual = |(name, upf): (&Name, &Upf)| name.as_str() == UPF && upf.servers == servers;
+        let is_usual = |(name, upf): (&Name, &Upf)| {
+            name.as_str() == UPF && upf.servers == servers && upf.limits.is_none()
+        };
         if upfs.len() == 1 && upfs.iter().all(is_usual) {
             return BTreeMap::new();
         }

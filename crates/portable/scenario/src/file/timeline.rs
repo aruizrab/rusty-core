@@ -1,5 +1,6 @@
 //! The section `timeline` as written.
 
+use std::fmt;
 use std::ptr;
 use std::time::Duration;
 
@@ -29,9 +30,9 @@ use super::{
     place, present, without_default,
 };
 use crate::{
-    Action, FaultInterface, FlowChange, GroupTraffic, LimitChange, LinkLimits, MessageEffect,
-    MessageFault, Misbehavior, MisbehaviorKind, Name, OpenSession, PhoneRate, Ping, PolicyChange,
-    ProfileName, SessionType, Spread, Step, What, Who, Withdrawal,
+    Action, FaultInterface, FlowChange, GroupTraffic, LimitChange, Limited, LinkLimits,
+    MessageEffect, MessageFault, Misbehavior, MisbehaviorKind, Name, OpenSession, PhoneRate, Ping,
+    PolicyChange, ProfileName, SessionType, Spread, Step, What, Who, Withdrawal,
     events::Kind,
     faults::{DATA_NETWORK, EIR, FUNCTIONS, NSSF, PCF, UPF},
     spanned::Spanned,
@@ -1508,6 +1509,8 @@ impl File {
         } = self.usual_limits();
         let is_function = |name: &Name| self.function(name).is_some();
         let none = LinkLimits::default();
+        // Many steps can be about the same links.
+        let mut user_plane = BTreeMap::new();
         let own: BTreeMap<_, _> = (self.gnbs.iter())
             .map(|(name, gnb)| (name, gnb.limits(&usual)))
             .gather();
@@ -1549,42 +1552,96 @@ impl File {
                     from,
                     to,
                 } => {
-                    let of_gnbs = match interface {
-                        FaultInterface::N2 | FaultInterface::N3 => [from, to],
-                        FaultInterface::Xn => [from, None],
-                        _ => {
-                            let usual = usual.links.get(&interface).unwrap_or(&none);
-                            limits.check_values(
-                                "this link",
-                                Usual::Link(usual),
-                                may_get_rate,
-                                problems,
-                            );
-                            [None; 2]
-                        }
-                    };
-                    let is_named = |name: &&Name| of_gnbs.contains(&Some(*name));
-                    let has_name = own.keys().any(&is_named);
-                    let has_gnb = matches!(
-                        interface,
-                        FaultInterface::N2 | FaultInterface::N3 | FaultInterface::Xn
-                    );
-                    for (name, own) in own.iter().filter(|_| has_gnb) {
-                        if has_name && !is_named(name) {
-                            continue;
-                        }
-                        let own = own.links.get(&interface).unwrap_or(&none);
+                    let ends = [from, to];
+                    let mut found = Problems::default();
+                    let mut check = |of: &dyn fmt::Display, usual: &LinkLimits| {
+                        limits.check_values(of, Usual::Link(usual), may_get_rate, &mut found);
                         // What is wrong for one is wrong for the step.
-                        let mut found = Problems::default();
-                        let of = format!("this link of {name}");
-                        limits.check_values(&of, Usual::Link(own), may_get_rate, &mut found);
-                        if !found.is_empty() {
-                            problems.append(found);
-                            break;
+                        found.is_empty()
+                    };
+                    match interface {
+                        FaultInterface::N2 | FaultInterface::Xn => {
+                            let senders = if interface == FaultInterface::Xn {
+                                &ends[..1]
+                            } else {
+                                &ends
+                            };
+                            for name in at_ends(own.keys().copied(), senders) {
+                                let own = own.get(name).and_then(|own| own.links.get(&interface));
+                                if !check(&format!("this link of {name}"), own.unwrap_or(&none)) {
+                                    break;
+                                }
+                            }
                         }
+                        FaultInterface::N3 | FaultInterface::N4 | FaultInterface::N6 => {
+                            // One that is wrong is enough.
+                            let links = (user_plane.entry((interface, ends)))
+                                .or_insert_with(|| self.user_plane_links(&usual, interface, &ends));
+                            let _ = links.iter().all(|(ends, usual)| check(ends, usual));
+                        }
+                        _ => {
+                            check(&"this link", usual.links.get(&interface).unwrap_or(&none));
+                        }
+                    }
+                    problems.append(found);
+                }
+            }
+        }
+    }
+
+    /// The links on this interface of UPFs that a step changes, with what they usually have, and between whom they are
+    /// if the file says which UPFs there are. There can be very many, so of those of which a step can say the same,
+    /// only one. If there is none between such nodes, as if each were connected to each.
+    fn user_plane_links<'a>(
+        &'a self,
+        usual: &Limited,
+        interface: FaultInterface,
+        ends: &[Option<&Name>],
+    ) -> Vec<(LinkEnds<'a>, LinkLimits)> {
+        let all: Vec<_> = self.upfs().into_iter().flatten().collect();
+        let changed = at_ends(all.iter().map(|(name, _)| *name), ends);
+        let changed: BTreeSet<_> = changed.into_iter().collect();
+        let of_upfs = all.into_iter().filter(|(name, _)| changed.contains(name));
+        let of_upfs = of_upfs.map(|(name, upf)| (Some(name), Some(&upf.value)));
+        let of_upfs = of_upfs.map(|(name, upf)| (name, Self::usual_link(usual, interface, upf)));
+        let mut upfs: Vec<_> = of_upfs.collect();
+        if upfs.is_empty() {
+            upfs.push((None, Self::usual_link(usual, interface, None)));
+        }
+        let gnbs = match interface {
+            FaultInterface::N3 => at_ends(self.gnbs.keys(), ends),
+            _ => Vec::new(),
+        };
+        let mut named = ends.iter().copied().flatten();
+        let server = named.find(|name| self.is_server(name.as_str()));
+        let links = |only_connected: bool| {
+            let is_connected = |upf: Option<&Name>, other: &Name| {
+                !only_connected || upf.is_none_or(|upf| self.is_connected(upf, other))
+            };
+            let mut links = Vec::new();
+            for &(upf, of_upf) in &upfs {
+                if interface != FaultInterface::N3 {
+                    if server.is_none_or(|server| is_connected(upf, server)) {
+                        add_unlike(&mut links, LinkEnds { gnb: None, upf }, of_upf);
+                    }
+                    continue;
+                }
+                for &name in &gnbs {
+                    if is_connected(upf, name) {
+                        let gnb = self.gnbs.get(name);
+                        let link = gnb.map_or(of_upf, |gnb| gnb.n3_limits(of_upf));
+                        let gnb = Some(name);
+                        add_unlike(&mut links, LinkEnds { gnb, upf }, link);
                     }
                 }
             }
+            links
+        };
+        let connected = links(true);
+        if connected.is_empty() {
+            links(false)
+        } else {
+            connected
         }
     }
 
@@ -1618,4 +1675,50 @@ impl File {
             |area, place| format!("tracking area {area} is already {place}"),
         );
     }
+}
+
+/// Between whom a link of the user plane is, as far as the file says so.
+struct LinkEnds<'a> {
+    gnb: Option<&'a Name>,
+    upf: Option<&'a Name>,
+}
+
+impl fmt::Display for LinkEnds<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match (self.gnb, self.upf) {
+            (Some(gnb), Some(upf)) => write!(f, "the link between {gnb} and {upf}"),
+            (Some(name), None) | (None, Some(name)) => write!(f, "this link of {name}"),
+            (None, None) => f.write_str("this link"),
+        }
+    }
+}
+
+/// Adds a link unless a step is right for it if it is right for one that is there. That only depends on which numbers
+/// there are, and on the shortest queue. So there are never more than eight.
+fn add_unlike<'a>(
+    links: &mut Vec<(LinkEnds<'a>, LinkLimits)>,
+    ends: LinkEnds<'a>,
+    limits: LinkLimits,
+) {
+    let has = |limits: &LinkLimits| {
+        let LinkLimits { rate, delay, queue } = limits;
+        (rate.is_some(), delay.is_some(), queue.is_some())
+    };
+    match links
+        .iter_mut()
+        .find(|(_, known)| has(known) == has(&limits))
+    {
+        Some(known) if limits.queue < known.1.queue => *known = (ends, limits),
+        Some(_) => {}
+        None => links.push((ends, limits)),
+    }
+}
+
+/// Those of these names that are at one of the ends, or all of them if none is.
+fn at_ends<'a>(names: impl Iterator<Item = &'a Name>, ends: &[Option<&Name>]) -> Vec<&'a Name> {
+    let all: Vec<_> = names.collect();
+    let found = all.iter().copied();
+    let found = found.filter(|name| ends.contains(&Some(name)));
+    let found: Vec<_> = found.collect();
+    if found.is_empty() { all } else { found }
 }

@@ -70,7 +70,7 @@ pub use timeline::{
     Stage, Step, What, Who, Withdrawal,
 };
 pub use traffic::{BurstSize, FirstBurst, GroupStream, GroupTraffic, stream_key, traffic_key};
-pub use user_plane::{Upf, UpfChoice};
+pub use user_plane::{Upf, UpfChoice, UpfLimits};
 pub use value::Value;
 
 /// A validated experiment. Together with the version of the program, it

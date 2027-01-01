@@ -3713,6 +3713,10 @@
           "type": "array",
           "uniqueItems": true
         },
+        "limits": {
+          "$ref": "#/$defs/UpfLimits",
+          "description": "What its links can carry, where that is not as in the section `limits`."
+        },
         "servers": {
           "description": "The servers that it reaches over N6, by the names in `servers`, and `internet` for the one that\nis always there. All if absent, and `[]` for none.",
           "items": {
@@ -3762,6 +3766,35 @@
           "type": "string"
         }
       ]
+    },
+    "UpfLimits": {
+      "additionalProperties": false,
+      "description": "What the links of this UPF can carry. What is absent is as in the section `limits`.",
+      "properties": {
+        "links": {
+          "$ref": "#/$defs/UpfLinks",
+          "description": "What its links can carry."
+        }
+      },
+      "type": "object"
+    },
+    "UpfLinks": {
+      "additionalProperties": false,
+      "properties": {
+        "n3": {
+          "$ref": "#/$defs/LinkLimits",
+          "description": "Its links to gNBs. What a gNB says about its `n3` itself counts first."
+        },
+        "n4": {
+          "$ref": "#/$defs/LinkLimits",
+          "description": "Its link to the SMF."
+        },
+        "n6": {
+          "$ref": "#/$defs/LinkLimits",
+          "description": "Its links to the servers."
+        }
+      },
+      "type": "object"
     },
     "UserPlaneChange": {
       "additionalProperties": false,

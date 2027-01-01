@@ -756,6 +756,30 @@ fn a_flow_without_room_does_not_hold_up_the_rest() {
     assert_eq!(again.gnb.1.len(), 2);
 }
 
+/// The phone never got a command that the gNB refused because of a handover. So its next answer is for the next
+/// command.
+#[test]
+fn a_command_that_a_handover_held_up_gets_no_answer_of_the_phone() {
+    let one = || vec![call(500, 64)];
+    let (mut core, context, _) = Core::opened_with(one());
+    let two = vec![call(500, 64), game(600)];
+    core.want_flows(context, 50, two).unwrap();
+    let moving = CauseRadioNetwork::NgIntraSystemHandoverTriggered;
+    let refusal = gnb_did_not(moving);
+    assert_eq!(core.gnb_answers(context, refusal), []);
+    let sent = core.gnb_answers(context, gnb_let_go(&[2]));
+    let [sent] = <[_; 1]>::try_from(sent).unwrap();
+    let told = told(sent);
+    assert_eq!(told.gnb, (vec![2], vec![gnb_flow(3, &game(600))]));
+    core.reported();
+    assert_eq!(core.both_change(context), []);
+    let reported = core.reported();
+    assert!(
+        matches!(&reported[..], [Event::DataSessionChanged { .. }]),
+        "{reported:?}"
+    );
+}
+
 /// The phone has not confirmed yet that the flow ended, but the gNB has ended it.
 #[test]
 fn a_flow_that_the_gnb_has_ended_already_can_be_refused() {

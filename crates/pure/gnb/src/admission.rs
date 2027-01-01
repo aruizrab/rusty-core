@@ -48,12 +48,15 @@ impl Gnb {
 
     /// The same for a phone that another gNB wants to send here.
     pub(crate) fn finds_room(&mut self, ctx: &mut Ctx<'_>) -> bool {
-        let has_room = self.has_room();
-        if !has_room && !self.is_full {
+        if self.has_room() {
+            return true;
+        }
+        if !self.is_full {
             self.is_full = true;
             ctx.emit(|| Event::Full);
         }
-        has_room
+        ctx.emit(|| Event::Refused);
+        false
     }
 
     /// Says that a cell that was full has room again.
