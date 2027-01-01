@@ -1169,6 +1169,7 @@ fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
                 smf::UpfReason::OnlyOneInReach => "no other one for the slice reaches the gNB",
                 smf::UpfReason::OnlyOneWorking => "it cannot use the others",
                 smf::UpfReason::OnlyOneWithAddresses => "the others have no address left",
+                smf::UpfReason::OnlyOneNotFull => "the others have too much to do",
                 smf::UpfReason::OnlyOneNotSpare => "the others are spares",
                 smf::UpfReason::Nearest => "it is the nearest",
                 smf::UpfReason::FewestSessions => "it then has the fewest sessions for its weight",
@@ -1183,6 +1184,7 @@ fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
                 smf::NoUpf::OutOfReach => "none for the slice reaches the gNB",
                 smf::NoUpf::NotWorking => "it cannot use any that reaches the gNB",
                 smf::NoUpf::NoAddresses => "those that reach the gNB have no address left",
+                smf::NoUpf::Full => "those that reach the gNB have too much to do",
             };
             format!("has no UPF for session {session} of a phone, because {reason}")
         }

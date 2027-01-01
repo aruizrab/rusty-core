@@ -87,6 +87,8 @@ pub enum UpfReason {
     OnlyOneWorking,
     /// The others have no address left.
     OnlyOneWithAddresses,
+    /// The others have too much to do and asked for fewer sessions.
+    OnlyOneNotFull,
     /// The others are spares.
     OnlyOneNotSpare,
     /// It is the nearest.
@@ -105,16 +107,19 @@ pub enum NoUpf {
     NotWorking,
     /// Those that it can use have no address left.
     NoAddresses,
+    /// Those that it can use have too much to do and asked for fewer sessions.
+    Full,
 }
 
 impl DataNetwork {
     /// The UPF for a session of a phone at this gNB, by what is usual: whether it reaches the phone
     /// and works, how near it is and how much it has to do (TS 23.501 §6.3.3.3). `sessions` says how
-    /// many it has already, and each needs an address.
+    /// many it has already, and each needs an address. Those that are `full` do not get this one.
     pub(crate) fn anchor_for(
         &self,
         gnb: Option<GnbId>,
         is_usable: impl Fn(NodeId) -> bool,
+        full: &BTreeSet<NodeId>,
         sessions: impl Fn(NodeId) -> usize,
     ) -> Result<(&Anchor, UpfReason), NoUpf> {
         let in_reach = self.anchors.iter().filter(|anchor| match &anchor.gnbs {
@@ -142,6 +147,12 @@ impl DataNetwork {
         }
         keep(&mut left, UpfReason::OnlyOneWithAddresses, &|it| {
             (sessions(it.upf) as u64) < it.addresses.len()
+        });
+        if !left.is_empty() && left.iter().all(|it| full.contains(&it.upf)) {
+            return Err(NoUpf::Full);
+        }
+        keep(&mut left, UpfReason::OnlyOneNotFull, &|it| {
+            !full.contains(&it.upf)
         });
         let are_spares = left.iter().all(|anchor| anchor.weight == 0);
         if !are_spares {
@@ -176,8 +187,9 @@ impl DataNetwork {
         returns: impl Fn(NodeId) -> bool,
         sessions: impl Fn(NodeId) -> usize,
     ) -> bool {
-        self.anchor_for(gnb, works, &sessions).is_err()
-            && self.anchor_for(gnb, returns, &sessions).is_ok()
+        let nobody = BTreeSet::new();
+        self.anchor_for(gnb, works, &nobody, &sessions).is_err()
+            && self.anchor_for(gnb, returns, &nobody, &sessions).is_ok()
     }
 }
 
@@ -645,8 +657,34 @@ mod tests {
     ) -> Result<(u32, UpfReason), NoUpf> {
         let gnb = gnb.map(|gnb| GnbId::new(gnb, 24).unwrap());
         let sessions = |upf: NodeId| sessions.get(upf.index() as usize - 1).map_or(0, |&it| it);
-        let anchor = network.anchor_for(gnb, |upf| !down.contains(&upf.index()), sessions);
+        let is_usable = |upf: NodeId| !down.contains(&upf.index());
+        let anchor = network.anchor_for(gnb, is_usable, &BTreeSet::new(), sessions);
         anchor.map(|(anchor, reason)| (anchor.upf.index(), reason))
+    }
+
+    /// A UPF that has too much to do gets nothing while another one can take it, be it farther away or a spare.
+    #[test]
+    fn a_full_upf_gets_no_session() {
+        let anchors = [
+            anchor(1, Some(&[1]), 1),
+            anchor(2, None, 1),
+            anchor(3, None, 0),
+        ];
+        let network = network(UpfChoice::Nearest, &anchors);
+        for (gnb, full, expected) in [
+            (1, &[][..], Ok((1, UpfReason::Nearest))),
+            (1, &[2], Ok((1, UpfReason::OnlyOneNotSpare))),
+            (1, &[1], Ok((2, UpfReason::OnlyOneNotSpare))),
+            (1, &[1, 2], Ok((3, UpfReason::OnlyOneNotFull))),
+            (1, &[1, 2, 3], Err(NoUpf::Full)),
+            (2, &[2, 3], Err(NoUpf::Full)),
+        ] {
+            let full = full.iter().map(|&number| NodeId::new(5, number)).collect();
+            let gnb = Some(GnbId::new(gnb, 24).unwrap());
+            let found = network.anchor_for(gnb, |_| true, &full, |_| 0);
+            let found = found.map(|(anchor, reason)| (anchor.upf.index(), reason));
+            assert_eq!(found, expected, "at gNB {gnb:?} with {full:?}");
+        }
     }
 
     /// The nearest UPF is the one with the fewest gNBs.

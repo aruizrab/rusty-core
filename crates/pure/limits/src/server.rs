@@ -86,6 +86,18 @@ impl Busy {
             takes.as_nanos().saturating_mul(WHOLE.get().into()) / u128::from(self.parts.get());
         Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX))
     }
+
+    /// After how long waiting something is full, if that is so long when all are there.
+    ///
+    /// With a hundredth of them, each waits a hundred times as long behind another one, so chance alone makes waits
+    /// longer. But if too many come, they wait as long as before. In between is the square root, ten times as long,
+    /// because chance grows with the square root of a number.
+    #[must_use]
+    pub fn full_after(self, time: Duration) -> Duration {
+        let square = time.as_nanos().saturating_mul(time.as_nanos());
+        let square = square.saturating_mul(WHOLE.get().into()) / u128::from(self.parts.get());
+        Duration::from_nanos(u64::try_from(square.isqrt()).unwrap_or(u64::MAX))
+    }
 }
 
 impl Default for Busy {
@@ -327,6 +339,15 @@ mod tests {
             all.push((millis, done.item, done.waited.as_millis()));
         }
         all
+    }
+
+    #[test]
+    fn is_full_later_if_few_are_there() {
+        let time = Duration::from_millis(100);
+        assert_eq!(Busy::ONCE.full_after(time), time);
+        let of = |parts| Busy::new(NonZeroU32::new(parts).unwrap()).full_after(time);
+        assert_eq!(of(1_000), Duration::from_secs(1));
+        assert_eq!(of(5_000).as_millis(), 447);
     }
 
     #[test]

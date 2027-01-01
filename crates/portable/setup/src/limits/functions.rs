@@ -121,7 +121,7 @@ impl Functions {
             let messages = function.messages.get_or_insert_with(|| Messages {
                 server: Server::new(limits.at_once),
                 fullness: Fullness::default(),
-                full_after,
+                full_after: self.busy.full_after(full_after),
                 freed: None,
                 news: None,
             });

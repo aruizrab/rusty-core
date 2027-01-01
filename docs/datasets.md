@@ -320,6 +320,7 @@ node, and `reason` is what left only this one after all the steps above it:
 | `OnlyOneInReach` | No other UPF reaches the gNB of the phone and a server, and serves the slice |
 | `OnlyOneWorking` | The SMF cannot use the others, for example because they do not answer |
 | `OnlyOneWithAddresses` | The others have no address left for a phone |
+| `OnlyOneNotFull` | The others have too much to do, and [asked for fewer sessions](scenarios.md#functions-that-ask-others-to-hold-back) |
 | `OnlyOneNotSpare` | The others have `weight: 0` |
 | `Nearest` | It reaches fewer gNBs than the others |
 | `FewestSessions` | Counted with this one, it has the fewest open data sessions of the slice for its `weight`, or as few as others with a later name |
@@ -331,6 +332,7 @@ node, and `reason` is what left only this one after all the steps above it:
 | `OutOfReach` | No UPF reaches the gNB of the phone and a server, and serves the slice |
 | `NotWorking` | Some do, but the SMF cannot use any of them, for example because they do not answer |
 | `NoAddresses` | Those that it can use have no address left for a phone |
+| `Full` | Those that it can use have too much to do, and [asked for fewer sessions](scenarios.md#functions-that-ask-others-to-hold-back) |
 
 A phone that leaves and one that vanishes differ:
 

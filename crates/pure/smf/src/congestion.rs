@@ -16,6 +16,7 @@ use rusty_core_codec::{
     sbi::nsmf,
 };
 use rusty_core_node::{Ctx, NodeId};
+use rusty_core_types::{Gather as _, collections::BTreeSet};
 
 use crate::{Smf, policy::Refusal};
 
@@ -34,11 +35,19 @@ impl Smf {
         Some(Self::congested(most, ctx))
     }
 
-    /// How to refuse a new session in this UPF, if it has too much to do.
-    pub(crate) fn congestion_of(&self, upf: NodeId, ctx: &mut Ctx<'_, Self>) -> Option<Refusal> {
-        let most = self.config.back_off?;
-        self.holds_back([upf], ctx)
-            .then(|| Self::congested(most, ctx))
+    /// The UPFs that do not get a new session now, because they have too much to do. Another one can take it, because
+    /// the SMF considers their load (TS 23.501 §6.3.3.3).
+    pub(crate) fn full_upfs(&self, ctx: &mut Ctx<'_, Self>) -> BTreeSet<NodeId> {
+        if self.config.back_off.is_none() {
+            return BTreeSet::new();
+        }
+        let upfs = self.config.upfs.iter().copied();
+        upfs.filter(|&upf| self.holds_back([upf], ctx)).gather()
+    }
+
+    /// How to refuse a new session that no UPF takes, because all have too much to do.
+    pub(crate) fn no_upf_takes_it(&self, ctx: &mut Ctx<'_, Self>) -> Refusal {
+        Self::congested(self.config.back_off.unwrap_or(BACK_OFF), ctx)
     }
 
     /// Whether not to ask these for something new now.

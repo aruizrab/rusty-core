@@ -531,3 +531,50 @@ fn every_function_can_ask_others_to_hold_back() {
         assert!(refused < most, "{name}: {refused}");
     }
 }
+
+/// The UPFs that are free take what a busy one does not get, so nobody is turned away (TS 23.501 §6.3.3.3).
+#[test]
+fn others_take_the_sessions_of_a_busy_upf() {
+    let upfs = "slices: [\"1\"], upfs: {busy: {servers: [internet]}, idle: {servers: [internet]}}";
+    let yaml = CROWD
+        .replacen("slices: [\"1\"]", upfs, 1)
+        .replacen("amf: {time: 5ms}", "busy: {time: 30ms}", 1)
+        .replacen("gnbs: [town]", "gnbs: [town], open_session_after: 1s", 1);
+    let mut simulation = simulation(&yaml);
+    let mut told = Told::default();
+    let end = Time::from_nanos(60_000_000_000);
+    simulation.sim.run_until(end, &mut told);
+    assert_eq!(told.by, BTreeMap::from([(node(&simulation, "busy"), 99)]));
+    assert_eq!(told.refused, 0);
+    let phones = simulation.sim.nodes().filter_map(|(_, node)| match node {
+        AnyNode::Phone(phone) => Some(phone.data_sessions().count()),
+        _ => None,
+    });
+    assert_eq!(phones.sum::<usize>(), 600);
+}
+
+/// With a tenth of the phones, an AMF turns away as large a share of them as with all.
+#[test]
+fn few_phones_do_not_fill_a_function_by_chance() {
+    let registered = |scale: &str, count: usize, over: &str| {
+        let yaml = CROWD
+            .replacen("limits: {", &format!("limits: {{scale: {scale}, "), 1)
+            .replacen("count: 600", &format!("count: {count}"), 1)
+            .replacen("over: 4s", over, 1);
+        let mut simulation = simulation(&yaml);
+        let end = Time::from_nanos(200_000_000_000);
+        simulation.sim.run_until(end, &mut ());
+        let phones = simulation
+            .sim
+            .nodes()
+            .filter(|(_, node)| matches!(node, AnyNode::Phone(phone) if phone.is_registered()));
+        phones.count() * 100 / count
+    };
+    // It can serve about 14 phones in a second.
+    for (over, expected) in [("over: 100s", 98..=100), ("over: 30s", 60..=80)] {
+        for (scale, count) in [("100%", 1000), ("10%", 100)] {
+            let percent = registered(scale, count, over);
+            assert!(expected.contains(&percent), "{scale}, {over}: {percent}");
+        }
+    }
+}

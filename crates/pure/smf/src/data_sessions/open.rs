@@ -317,7 +317,9 @@ impl Smf {
             SmCause::InsufficientSliceAndDnnResources,
         );
         let (network, sessions) = self.network_of(session).ok_or(failure)?;
-        let chosen = network.anchor_for(session.gnb, |upf| self.is_associated(upf), sessions);
+        let full = self.full_upfs(ctx);
+        let works = |upf| self.is_associated(upf);
+        let chosen = network.anchor_for(session.gnb, works, &full, sessions);
         // Otherwise there is nothing to choose.
         if self.config.upfs.len() > 1 {
             let session = number;
@@ -338,10 +340,8 @@ impl Smf {
         let (&Anchor { upf, addresses, .. }, _) = chosen.map_err(|why| match why {
             NoUpf::OutOfReach | NoUpf::NotWorking => no_upf,
             NoUpf::NoAddresses => no_address,
+            NoUpf::Full => self.no_upf_takes_it(ctx),
         })?;
-        if let Some(refusal) = self.congestion_of(upf, ctx) {
-            return Err(refusal);
-        }
 
         let first_place = self.data_sessions.first_place;
         let pools = self.data_sessions.pools.entry(slice).or_default();
