@@ -9,7 +9,7 @@ did() { # script and its arguments. Prints what it changed on GitHub, or why it 
   local calls
   calls=$(run "$@" | { grep -E '^(pr (create|edit|close)|workflow) |^failed$' || true; } |
     sed -E 's,^workflow run release.yml --ref refs/heads/main --field tag=,build ,; s, --comment .*,,; s,^(pr .*) --title .*,\1,')
-  if [[ $calls == *failed ]]; then grep -oE '(::error::|error: ).*' "$work/log" | tail -n 1 | sed -E 's/^(::error::|error: )//'; else paste -sd ';' <<<"$calls"; fi
+  if [[ $calls == *failed ]]; then { grep -oE '(::error::|error: ).*' "$work/log" || echo "failed: $(tail -n 1 "$work/log")"; } | tail -n 1 | sed -E 's/^(::error::|error: )//'; else paste -sd ';' <<<"$calls"; fi
 }
 change() { # file, title. Lands on main.
   echo "$2" >>"$1"
