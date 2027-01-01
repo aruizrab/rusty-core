@@ -1825,8 +1825,8 @@ timeline:
   its habits. It goes on in the same way while the phone is off, and no step, fault or other phone changes it.
 - **A step wins while it lasts.** During [`change_traffic`](#other-traffic-during-a-run), the habits go on without being
   seen. Afterwards the phone does what it would do at that moment without the step.
-- **What a phone does by habit is never part of a [fault](#faults)**, also if it begins during one. The events get no label,
-  apart from attacks.
+- **What a phone does by habit is never part of a [fault](#faults)**, also if it begins during one, or late because of one.
+  The events get no label, apart from attacks. Only messages that the fault itself loses, delays or repeats get one.
 
 The [event tables](datasets.md#what-phones-do-by-themselves) say what each phone did when.
 

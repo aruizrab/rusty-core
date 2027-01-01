@@ -81,6 +81,13 @@ struct Doing {
     ends: Option<TimerId>,
     /// Its open data sessions, and since when.
     open: Vec<(PduSessionId, Duration)>,
+    /// Goes off at once when a session has opened or an attack can begin, so that what the phone does from then on is no
+    /// part of a fault that had delayed that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    begins: Option<TimerId>,
+    /// Whether it also goes on then with the streams that a change had hidden.
+    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+    returns: bool,
     /// Whether it misbehaves in some turns.
     #[serde(default, skip_serializing_if = "core::ops::Not::not")]
     misbehaves: bool,
@@ -287,6 +294,8 @@ impl Doing {
             habits,
             ends: None,
             open: Vec::new(),
+            begins: None,
+            returns: false,
         }
     }
 
@@ -780,8 +789,28 @@ impl Ordered {
     }
 }
 
+impl Doing {
+    fn begin_soon(&mut self, ctx: &mut Ctx<'_>) {
+        if self.begins.is_none() {
+            self.begins = Some(ctx.set_own_timer(Duration::ZERO, Timer::Begin));
+        }
+    }
+}
+
 /// What the phone does by its habits.
 impl OwnTraffic {
+    /// Lets the phone follow its turns from now on if it does not do that yet, and attack if that is what it does now.
+    fn begin_if_needed(&mut self, ctx: &mut Ctx<'_>) {
+        let attacks = self.misbehavior().is_some();
+        let follows = self.follows_habits();
+        let Some(doing) = self.doing.as_mut().filter(|_| follows) else {
+            return;
+        };
+        if attacks || doing.ends.is_none() && doing.turn.ends < Duration::MAX {
+            doing.begin_soon(ctx);
+        }
+    }
+
     /// Follows the turns as long as they show. If the phone misbehaves in some of them, they also do without a
     /// data session while it `is_there`. Returns whether another one shows now.
     fn show_turn(&mut self, is_there: bool, ctx: &mut Ctx<'_>) -> bool {
@@ -846,18 +875,36 @@ impl Phone {
         if let Some(doing) = self.traffic.as_mut().and_then(|own| own.doing.as_mut()) {
             doing.ends = None;
         }
-        self.follow_sessions(ctx);
+        self.follow(true, ctx);
+    }
+
+    /// Begins what had to wait, without what made it wait as the cause.
+    pub(crate) fn begin_by_itself(&mut self, ctx: &mut Ctx<'_>) {
+        if let Some(own) = &mut self.traffic
+            && let Some(doing) = &mut own.doing
+        {
+            doing.begins = None;
+            if core::mem::take(&mut doing.returns) {
+                own.say_behavior(ctx);
+                self.go_on_with_all(ctx);
+            }
+        }
+        self.follow(true, ctx);
     }
 
     /// Misbehaves if its habits say so. When that is over, it registers and opens its data sessions again. That takes no data session, but it
-    /// begins only while the phone is registered. Returns whether another turn shows now.
-    fn follow_misbehavior(&mut self, ctx: &mut Ctx<'_>) -> bool {
+    /// begins only while the phone is registered, and `by_itself`. Returns whether another turn shows now.
+    fn follow_misbehavior(&mut self, by_itself: bool, ctx: &mut Ctx<'_>) -> bool {
         let before = self.misbehaves_in();
         let is_there = before.is_some() || self.is_registered() && !self.was_told_to_misbehave();
         let Some(own) = &mut self.traffic else {
             return false;
         };
         if !is_there || !own.doing.as_ref().is_some_and(|doing| doing.misbehaves) {
+            return false;
+        }
+        if before.is_none() && !by_itself {
+            own.begin_if_needed(ctx);
             return false;
         }
         let is_next = own.follows_habits() && own.show_turn(true, ctx);
@@ -878,28 +925,41 @@ impl Phone {
 
     /// Starts the streams whose data session is open by now, and stops those that have none any more.
     pub(crate) fn follow_sessions(&mut self, ctx: &mut Ctx<'_>) {
+        self.follow(false, ctx);
+    }
+
+    /// The same. With habits, it only begins something `by_itself`.
+    fn follow(&mut self, by_itself: bool, ctx: &mut Ctx<'_>) {
         let now = ctx.now().since(Time::ZERO);
         let own = self.traffic.as_ref().filter(|own| own.follows_habits());
         let doing = own.and_then(|own| own.doing.as_ref());
         if doing.is_some_and(|doing| doing.turn.ends <= now) {
             self.leave_what_waits(ctx);
         }
-        let was_next = self.follow_misbehavior(ctx);
+        let was_next = self.follow_misbehavior(by_itself, ctx);
         let is_there = self.misbehaves_in().is_some() || self.is_registered();
         let Some(own) = &mut self.traffic else { return };
         let sessions = match &self.state {
             State::Registered(registered) => Some(&registered.sessions),
             State::Deregistered(_) | State::Registering(_) | State::Leaving(_) => None,
         };
-        let is_open = |session: PduSessionId| {
+        let is_there_now = |session: PduSessionId| {
             sessions.is_some_and(|sessions| sessions.open().any(|(id, _)| id == session))
         };
+        let known = own.doing.as_ref().filter(|_| !by_itself);
+        let known: Option<Vec<_>> =
+            known.map(|doing| doing.open.iter().map(|(session, _)| *session).collect());
+        // A new one only counts when the phone goes on by itself.
+        let is_known = |session| known.as_ref().is_none_or(|known| known.contains(&session));
+        let is_open = |session| is_there_now(session) && is_known(session);
         let mut is_first = false;
         if let Some(doing) = &mut own.doing {
             is_first = doing.open.is_empty();
             doing.open.retain(|(session, _)| is_open(*session));
             for (session, _) in sessions.iter().flat_map(|sessions| sessions.open()) {
-                if !doing.open.iter().any(|(other, _)| *other == session) {
+                if !is_known(session) {
+                    doing.begin_soon(ctx);
+                } else if !doing.open.iter().any(|(other, _)| *other == session) {
                     doing.open.push((session, now));
                 }
             }
@@ -910,6 +970,8 @@ impl Phone {
         if is_first || is_next || was_next {
             own.say_behavior(ctx);
         }
+        // Then its streams start with those that go on.
+        let waits = own.doing.as_ref().is_some_and(|doing| doing.returns);
         let mut started = Vec::new();
         let hidden = own.changes.len();
         let layers = own.changes.iter_mut().map(|(_, layer)| layer);
@@ -919,6 +981,7 @@ impl Phone {
                 (0..).zip(layer.traffic.apps.iter().zip(layer.progress.iter_mut()))
             {
                 match (progress.runs, is_open(app.session)) {
+                    (false, true) if waits => {}
                     (false, true) => {
                         progress.runs = true;
                         let doing = own.doing.as_ref().filter(|_| place == 0);
@@ -1093,12 +1156,28 @@ impl Phone {
                 .map(|app| Arc::clone(&app.name))
                 .collect(),
         });
-        own.say_behavior(ctx);
-        for (stream, _) in (0..=u8::MAX).zip(0..own.layer().progress.len()) {
-            self.go_on(stream, ctx);
+        let is_habit = own.follows_habits();
+        if let Some(doing) = &mut own.doing {
+            doing.returns = is_habit;
+            if is_habit {
+                // The end of a change is not the cause of them.
+                doing.begin_soon(ctx);
+            }
+        }
+        if !is_habit {
+            own.say_behavior(ctx);
+            self.go_on_with_all(ctx);
         }
         // Those that just opened start here, and ends are sent.
         self.follow_sessions(ctx);
+    }
+
+    /// Goes on with all streams that are shown.
+    fn go_on_with_all(&mut self, ctx: &mut Ctx<'_>) {
+        let count = self.traffic.as_ref().map(|own| own.layer().progress.len());
+        for (stream, _) in (0..=u8::MAX).zip(0..count.unwrap_or(0)) {
+            self.go_on(stream, ctx);
+        }
     }
 
     /// Goes on with a stream that was hidden, as soon as it is known where.
@@ -1343,6 +1422,7 @@ impl Phone {
     ) {
         let Some(own) = &mut self.traffic else { return };
         let first_number = own.first_number();
+        let is_habit = own.follows_habits();
         let layer = own.changes.last_mut();
         let layer = layer.map_or(&mut own.own, |(_, layer)| layer);
         let (Some(app), Some(progress)) = (
@@ -1369,6 +1449,7 @@ impl Phone {
             number: first_number.saturating_add(line.wanted),
             burst: progress.place.burst,
             revision: progress.revision,
+            is_habit,
         };
         if schedule.count(schedule.beginning()).0 == Amount::default() {
             return;

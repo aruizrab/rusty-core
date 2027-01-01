@@ -226,6 +226,7 @@ fn order(phone: Ipv4Addr) -> Order {
             number: 100,
             burst: 0,
             revision: 0,
+            is_habit: false,
         },
     }
 }

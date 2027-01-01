@@ -874,6 +874,7 @@ impl Phone {
             Timer::Burst(stream) => return self.burst_is_due(stream, ctx),
             Timer::Count(stream) => return self.count_on(stream, ctx),
             Timer::Turn => return self.turn_is_over(ctx),
+            Timer::Begin => return self.begin_by_itself(ctx),
             Timer::GoOn(stream) => return self.go_on(stream, ctx),
             Timer::OrderAgain(stream) => return self.order_again(stream, ctx),
             Timer::Release => return self.not_released(ctx),

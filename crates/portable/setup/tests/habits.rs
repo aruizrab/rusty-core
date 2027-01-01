@@ -188,7 +188,7 @@ groups:
     behaviors:
       rest: {lasts: 2min}
       chat: {lasts: 1min, traffic: {app: {every: {each_time: {average: 15s}}, uplink: {packets: 1, octets: 90}, downlink: {packets: 2, octets: 200}}}}
-      watch: {lasts: 1min, traffic: {tv: {every: 10s, downlink: {rate: 1Mbps}}}}
+      watch: {lasts: 1min, traffic: {tv: {every: 10s, downlink: {rate: 50kbps}}}}
     habits: {always: {spend: {rest: "40%", chat: "40%", watch: "20%"}}}
 stop: {at: 30min}
 "#;
