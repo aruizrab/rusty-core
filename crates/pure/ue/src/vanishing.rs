@@ -63,6 +63,9 @@ impl Phone {
         let was_registered = self.is_registered() || self.will_register(&self.state);
         self.behave(ctx);
         self.unsent.clear();
+        if let Some(own) = &mut self.traffic {
+            own.forget_left();
+        }
         self.pings.forget(ctx);
         self.stop_measuring(ctx);
         self.stop_resting(ctx);
