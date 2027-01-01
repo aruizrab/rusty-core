@@ -56,6 +56,7 @@ Start with what the change is about, and take what fits:
 - **Faults:** lose, delay or repeat each message that the change needs, with steps of the timeline. Restart a node halfway. To hit
   one message, take its time from a run without faults, and write `at: 10400ms, for: 1ms` and `interface`, `from` and
   `to` in `who`. gNBs and the core do not repeat or reorder messages on N2 by themselves, so say so if a problem needs that.
+- **At the worst moment:** `scripts/random-scenarios.py "$core" --first 90000 --count 3000`, with the new step as `--step`.
 - **Together:** the change with groups, traffic, moving phones and misbehaving phones, as in
   `scenarios/first-dataset.yaml` and `scenarios/moving-phones.yaml`. A step can name
   a group or one of its phones, such as `meters-3`.

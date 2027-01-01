@@ -22,9 +22,11 @@ be joined into all the others, and their checks and reviews run again.
 - **Work that is built already, but is not next in its lane,** waits on its branch without a pull request. It joins `main`
   once, when its turn comes, and not after every change before it.
 - **Have the plan of a hard feature checked before you write code.** Hard means the core, a protocol, or several crates.
-  Write the plan on the issue. An agent that is new to it, on the model that [docs/review.md](review.md) names, gets the
-  number of the issue and nothing else. It looks for what is wrong or missing in the plan and answers on the issue. The
-  review of the code stays as it is.
+  Write the plan on the issue, with a list of what has to hold in which situation: go through [where the bugs
+  were](#where-the-bugs-were) for each message, order and timer that the feature adds or changes. An agent that is new to it,
+  on the model that [docs/review.md](review.md) names, gets the number of the issue and nothing else. It looks for what is
+  wrong or missing in the plan and the list, and answers on the issue. Each line of the list then becomes a test. The review
+  of the code stays as it is.
 - **A new agent builds each feature.** It starts from the issue and this page. So when a feature lands, write on its issue
   what state it is in, and on the issue of the next one what that one needs to know.
 - **Write to another agent only if it has to act**, and put what you can into one message. What is merely good to know
@@ -38,6 +40,7 @@ be joined into all the others, and their checks and reviews run again.
 | An event of a node | Give it words in `crates/native/rusty-core/src/describe.rs`. Its name and that of a `DropReason` go into the event tables, so a new name for an old one changes datasets |
 | An event of a node, a message or a kind of node | Add its name to `crates/portable/scenario/src/events.rs`, or no step of a scenario can wait for it. Generate `docs/scenario.schema.json` again for a new interface. Two branches can merge cleanly and miss this, and then a test fails |
 | A kind of step | Add an example to the tests with `each_step_later` in `crates/portable/playback/tests/changes.rs`: a step that is added to a live run has to do the same as one that was in the file. What follows from several steps has to be worked out again when one is added |
+| An order that phones carry out | Add it to `ORDERS` in [`random-scenarios.py`](../scripts/random-scenarios.py), so that it meets everything else there |
 | A kind of node | Add it to `NodeKind` in `control.proto` and to `crates/portable/control/src/nodes.rs` |
 | A way for a data session to end | It goes through `forget` in the SMF. Add it to `crates/portable/setup/tests/data_sessions.rs`, which looks for sessions and addresses that are left over |
 | A way for a registration to end | It goes through `clean_up` in the AMF. `crates/portable/setup/tests/deregistration.rs` lets phones leave after every step of a run |
@@ -64,7 +67,11 @@ Most bugs that tests missed and reviewers or testers found were of these kinds. 
 
 These find them:
 
-- **Random scenarios**, with faults on each interface, moving phones and restarts, and many seeds. Compare at the end what the phone, the
+- **[`scripts/random-scenarios.py`](../scripts/random-scenarios.py)**, after a change to what phones, gNBs or the core do, or
+  to what a run expects. It gives orders at the moments when something else goes on, and shows small scenarios that fail. CI
+  runs 500 of them. Run more with `--first 500 --count 5000`, and a new step with `--step`. Improve the script if it cannot
+  reach your change, instead of writing another one.
+- **Random scenarios of your own**, for what it does not do: with faults on each interface, moving phones and restarts, and many seeds. Compare at the end what the phone, the
   gNB, the AMF, the SMF and the UPF believe.
 - **The random test of N4**, after a change to the SMF, the UPF or PFCP. It loses, delays and repeats messages. Give it more
   cases than CI does: `PROPTEST_CASES=2500 cargo test --release -p rusty-core-smf --test n4`.

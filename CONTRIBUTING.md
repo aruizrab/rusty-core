@@ -84,6 +84,7 @@ cargo test --workspace --all-features
 scripts/check-layers.sh
 scripts/check-specs.sh        # After changing a reference to a specification.
 cargo shear --deny-warnings    # Needs cargo-shear.
+scripts/random-scenarios.py target/debug/rusty-core # After changing what phones, gNBs or the core do. Needs Linux.
 scripts/check-layers-tests.sh # After changing a rule.
 scripts/install-tests.sh      # After changing install.sh. Also with other shells: dash "busybox sh".
 scripts/release-tests.sh      # After changing how versions and changelogs are made.
