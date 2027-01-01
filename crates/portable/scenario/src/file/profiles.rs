@@ -990,7 +990,9 @@ pub(super) fn without_time_of_day() -> String {
 /// `whose` says whether this is about a group or a phone, if that has profiles.
 pub(super) fn without_traffic(key: &str, whose: Option<&str>) -> String {
     if let Some(whose) = whose {
-        format!("`{key}` needs a profile with the key `traffic` in this {whose}")
+        format!(
+            "`{key}` needs a profile in this {whose} that has `traffic`, also in one of its `behaviors`"
+        )
     } else {
         format!("`{key}` needs the key `traffic`")
     }

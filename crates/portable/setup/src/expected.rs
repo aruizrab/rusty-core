@@ -514,6 +514,13 @@ impl Expected {
         }
     }
 
+    /// Whether the phone misbehaves at times without being told to. Then nobody can say what it can do, also after it was
+    /// told to register.
+    #[must_use]
+    pub fn misbehaves_by_itself(&self, phone: NodeId) -> bool {
+        self.misbehave.contains(&phone)
+    }
+
     /// Some phones misbehave now and then because of their habits, and register again afterwards.
     fn expect_misbehavior(&mut self, scenario: &Scenario) {
         for phone in scenario.misbehaving_phones().map(phone_node) {
