@@ -1,0 +1,40 @@
+kind: profile
+about: Plays an online game for about two hours a day
+values:
+  open_session_after: 1s
+  mobility: {model: random_waypoint, speed: 5km/h, pause: 30min}
+  behaviors:
+    sleep:
+      lasts: 1h
+      traffic:
+        apps: {every: {each_time: {average: 11min}}, first: every, uplink: {size: 1kB}, downlink: {size: 2kB}, session: 1}
+        push: {every: {each_time: {average: 11min}}, first: every, downlink: {size: 2kB}, session: 1}
+    idle:
+      lasts: 20min
+      traffic:
+        apps: {every: {each_time: {average: 6min}}, first: every, uplink: {size: 1kB}, downlink: {size: 2kB}, session: 1}
+        push: {every: {each_time: {average: 6min}}, first: every, downlink: {size: 2kB}, session: 1}
+    play:
+      lasts: 6min
+      traffic:
+        moves: {every: {from: 17ms, to: 43ms}, first: every, uplink: {packets: 1, octets: {from: 53, to: 80}}, session: 1}
+        world: {every: {from: 19ms, to: 50ms}, first: every, downlink: {packets: 1, octets: {from: 67, to: 196}}, session: 1}
+  habits:
+    night: {from: "00:00", spend: {sleep: "100%"}}
+    day: {from: "07:00", spend: {idle: "94%", play: "6%"}}
+    evening: {from: "18:00", spend: {idle: "75%", play: "25%"}}
+  early_or_late: 1h
+sources:
+  open_session_after: {kind: assumption}
+  mobility: {kind: assumption, note: "a walk now and then, whatever the phone does"}
+  behaviors.idle: {kind: assumption, note: "what goes on in the background, half of it begun by a server"}
+  behaviors.idle.traffic.apps.every: {kind: measured, from: "https://arxiv.org/abs/2212.13248 §3.2", note: "as everyday_phone, which comes about as often by day as phones did there, 26 times an hour. This one only comes about 20 times, because it does less besides"}
+  behaviors.idle.traffic.push.every: {kind: measured, from: "https://arxiv.org/abs/2212.13248 §3.2", note: "as for apps"}
+  behaviors.sleep: {kind: assumption, note: "as idle"}
+  behaviors.sleep.traffic.apps.every: {kind: measured, from: "https://arxiv.org/abs/2212.13248 §3.2", note: "as everyday_phone, which comes about as often by night as phones did there, 12 times an hour. This one only comes 10 or 11 times, because it does less besides"}
+  behaviors.sleep.traffic.push.every: {kind: measured, from: "https://arxiv.org/abs/2212.13248 §3.2", note: "as for apps"}
+  behaviors.play.lasts: {kind: measured, from: "Mobile Gaming QoE Dataset, https://doi.org/10.5281/zenodo.24051689", note: "the average of the same 9 matches"}
+  behaviors.play.traffic.moves: {kind: measured, from: "Mobile Gaming QoE Dataset, https://doi.org/10.5281/zenodo.24051689", note: "the averages of 9 matches of three shooters. Each phone keeps one value"}
+  behaviors.play.traffic.world: {kind: measured, from: "Mobile Gaming QoE Dataset, https://doi.org/10.5281/zenodo.24051689", note: "as for moves"}
+  habits: {kind: assumption, note: "far more than the average phone"}
+  early_or_late: {kind: assumption}

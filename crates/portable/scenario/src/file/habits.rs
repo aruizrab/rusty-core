@@ -29,8 +29,14 @@ pub(super) const MAX_PARTS: usize = 48;
 /// The least average length of a turn. This is our choice. With shorter ones, a run would mostly have
 /// phones that change what they do.
 const MIN_LASTS: Duration = Duration::from_secs(1);
+const DAY: Duration = Duration::from_hours(24);
 /// How much earlier or later a phone can begin its day. With more, some would be nearer to the next one.
 const MAX_SHIFT: Duration = Duration::from_hours(12);
+
+/// With `early_or_late`, hints look at so many phones that are spread evenly over that time. This is our choice.
+const SHIFTS: u32 = 16;
+/// All phones, for the share that sends something.
+const WHOLE: u128 = 10_000;
 
 /// A time of day, from "00:00" to "23:59".
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, JsonSchema)]
@@ -134,6 +140,59 @@ struct Behavior {
     lasts: Option<Value>,
     traffic: Option<(Location, TrafficFile)>,
     misbehave: Option<Misbehavior>,
+}
+
+impl Behavior {
+    /// About which part of the [`WHOLE`] sends or gets something in it, if it has these shares in percent of these
+    /// times, one after another.
+    fn sends_within(&self, shares: impl Iterator<Item = (u8, Duration)>) -> u128 {
+        let Some((_, traffic)) = &self.traffic else {
+            return 0;
+        };
+        // How many are in such a turn when one of the times begins, how long all are in one, and in how much time.
+        let (mut first, mut spent, mut time) = (0_u128, 0_u128, 0_u128);
+        for (share, lasts) in shares.filter(|(share, lasts)| *share > 0 && !lasts.is_zero()) {
+            let share = u128::from(share) * WHOLE / 100;
+            first += share;
+            spent += share * lasts.as_nanos();
+            time += lasts.as_nanos();
+        }
+        if first == 0 {
+            return 0;
+        }
+        // With those that come to one until the end.
+        let there = |lasts: u64| (first + spent / u128::from(lasts.max(1))).min(WHOLE);
+        let lasts = self.lasts.as_ref();
+        let there = lasts.map_or(first.min(WHOLE), |lasts| lasts.average_of(there));
+        let time = u64::try_from(time).unwrap_or(u64::MAX);
+        let begins = traffic.each();
+        let begins = begins.map(|(_, stream)| u128::from(stream.begins_within(time)));
+        there * begins.sum::<u128>().min(100) / 100
+    }
+}
+
+/// How much of the `time` after this time of day is in each part of the day. They are in order.
+fn times_in<T>(parts: &[(Duration, T)], from: Duration, time: Duration) -> Vec<Duration> {
+    let days = u32::try_from(time.as_nanos() / DAY.as_nanos()).unwrap_or(u32::MAX);
+    let rest = time.saturating_sub(DAY.saturating_mul(days));
+    let until = from.saturating_add(rest);
+    let nexts = parts.iter().skip(1).map(|(next, _)| *next);
+    let first = parts.first().map_or(Duration::ZERO, |(first, _)| *first);
+    let nexts = nexts.chain([first.saturating_add(DAY)]);
+    let times = parts.iter().zip(nexts).map(|((begins, _), ends)| {
+        // The last part can go on after midnight, and the rest of the time too.
+        let within =
+            |begins: Duration, ends: Duration| ends.min(until).saturating_sub(begins.max(from));
+        let today = within(*begins, ends);
+        let before = within(begins.saturating_sub(DAY), ends.saturating_sub(DAY));
+        let after = within(begins.saturating_add(DAY), ends.saturating_add(DAY));
+        let whole = ends.saturating_sub(*begins).saturating_mul(days);
+        whole
+            .saturating_add(today)
+            .saturating_add(before)
+            .saturating_add(after)
+    });
+    times.collect()
 }
 
 /// The behaviors of a profile by name.
@@ -492,6 +551,60 @@ impl ProfileFile {
             parts,
             early_or_late: (self.early_or_late.as_ref()).map_or(Duration::ZERO, |it| it.value.0),
         })
+    }
+
+    /// The data sessions that their behaviors use. None if they misbehave in some, because then they do not rest.
+    pub(super) fn sessions_of_habits(&self) -> impl Iterator<Item = PduSessionId> {
+        let behaviors = self.behaviors.iter().map(|behaviors| &behaviors.value);
+        let honest = behaviors.filter(|it| it.all.values().all(|one| one.misbehave.is_none()));
+        honest.flat_map(|it| it.sessions().map(|(_, session)| session))
+    }
+
+    /// Whether what they do depends on the time of day.
+    pub(super) fn follows_day(&self) -> bool {
+        let habits = self.habits.as_ref();
+        habits.is_some_and(|habits| habits.value.parts.len() > 1)
+    }
+
+    /// About how many percent of the phones send or get something by habit if they have so much time from this time of
+    /// day on. It is rather too many than too few.
+    pub(super) fn sends_within(&self, from: Duration, time: Duration) -> u8 {
+        let Some(behaviors) = &self.behaviors else {
+            return 0;
+        };
+        let parts = self.habits.iter().flat_map(|habits| &habits.value.parts);
+        let begins = |part: &Part| part.from.map_or(Duration::ZERO, |(_, from)| from);
+        let mut parts: Vec<_> = parts
+            .map(|part| (begins(part), Some(&part.spend)))
+            .collect();
+        parts.sort_unstable_by_key(|(begins, _)| *begins);
+        if parts.is_empty() {
+            parts.push((Duration::ZERO, None));
+        }
+        // Of each behavior, its share of a part of the day.
+        let share = |name: &Name, spend: Option<&Vec<(Location, Name, u8)>>| {
+            let Some(spend) = spend else { return 100 };
+            let found = spend.iter().find(|(_, it, _)| it == name);
+            found.map_or(0, |(.., share)| *share)
+        };
+        let shift = self.early_or_late.as_ref();
+        let shift = shift.map_or(Duration::ZERO, |it| it.value.0);
+        let count = if shift.is_zero() { 1 } else { SHIFTS };
+        let chances = (0..count).map(|number| {
+            // The middle of each of the equal parts of what `early_or_late` allows.
+            let later = shift.saturating_mul(2 * number + 1) / count;
+            let from = from.saturating_add(DAY).saturating_add(later);
+            let from = from.saturating_sub(shift);
+            let from = Duration::from_nanos_u128(from.as_nanos() % DAY.as_nanos());
+            let times = times_in(&parts, from, time);
+            let all = behaviors.value.all.iter().map(|(name, behavior)| {
+                let shares = parts.iter().zip(&times);
+                behavior.sends_within(shares.map(|((_, spend), time)| (share(name, *spend), *time)))
+            });
+            all.sum::<u128>().min(WHOLE)
+        });
+        let percent = chances.sum::<u128>() / u128::from(count) / (WHOLE / 100);
+        u8::try_from(percent).unwrap_or(100)
     }
 
     /// The streams that their turns are mostly too short for, each with its behavior.

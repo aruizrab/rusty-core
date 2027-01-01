@@ -14,14 +14,26 @@ use crate::yaml::{Entry, Map, Node, Wrong, Yaml, write_map};
 pub(crate) const EXAMPLE: &str = "simple_phone/1";
 
 /// The file of each preset. All versions of one follow each other, the newest last.
-const FILES: [(&str, &str); 8] = [
+const FILES: [(&str, &str); 13] = [
     (
         "camera_drone/1",
         include_str!("../presets/camera_drone-1.yaml"),
     ),
     (
+        "connected_car/1",
+        include_str!("../presets/connected_car-1.yaml"),
+    ),
+    (
+        "everyday_phone/1",
+        include_str!("../presets/everyday_phone-1.yaml"),
+    ),
+    (
         "factory_sensor/1",
         include_str!("../presets/factory_sensor-1.yaml"),
+    ),
+    (
+        "gaming_phone/1",
+        include_str!("../presets/gaming_phone-1.yaml"),
     ),
     (
         "simple_camera/1",
@@ -38,6 +50,14 @@ const FILES: [(&str, &str); 8] = [
     (
         "smart_meter/1",
         include_str!("../presets/smart_meter-1.yaml"),
+    ),
+    (
+        "smart_watch/1",
+        include_str!("../presets/smart_watch-1.yaml"),
+    ),
+    (
+        "streaming_phone/1",
+        include_str!("../presets/streaming_phone-1.yaml"),
     ),
     (
         "traffic_camera/1",
