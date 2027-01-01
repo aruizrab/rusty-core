@@ -69,8 +69,13 @@ impl Amf {
         let AfterUpdate {
             allowed: allowed_slices,
             default,
-            refused: refused_slices,
+            refused: mut refused_slices,
         } = self.slices_after_update(id, &registration, &requested, &available);
+        if update.kind == RegistrationKind::PeriodicUpdate {
+            // It is not refused anew what it waits for. Another reason would end its time to wait.
+            let full = self.full_for(id);
+            refused_slices.retain(|refused| !full.contains(&refused.slice));
+        }
         let mut request = Request {
             capability,
             old_key_set: Some(key_set),

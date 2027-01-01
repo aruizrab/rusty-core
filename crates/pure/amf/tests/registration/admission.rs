@@ -125,6 +125,15 @@ fn update(network: &Network, texts: &[&str]) -> RegistrationRequest {
     }
 }
 
+fn periodic_update(network: &Network) -> RegistrationRequest {
+    RegistrationRequest {
+        kind: RegistrationKind::PeriodicUpdate,
+        security_capability: None,
+        requested_slices: None,
+        ..update(network, &[])
+    }
+}
+
 #[test]
 fn a_phone_gets_the_slices_that_have_room() {
     let (mut network, mut phone, log) = asked(&["2", "3", "4"], &["1", "2", "3"], false);
@@ -296,12 +305,7 @@ fn a_phone_that_waits_does_not_get_the_slice_earlier() {
 #[test]
 fn a_periodic_update_does_not_ask_again() {
     let (mut network, mut phone) = registered(&["2"], &["2"], &[]);
-    let request = RegistrationRequest {
-        kind: RegistrationKind::PeriodicUpdate,
-        security_capability: None,
-        requested_slices: None,
-        ..update(&network, &[])
-    };
+    let request = periodic_update(&network);
     let log = network.uplink(protected(&mut phone, request));
     assert_eq!(log.nsacf, []);
     let accept = updated(&mut phone, &log);
@@ -312,12 +316,7 @@ fn a_periodic_update_does_not_ask_again() {
 #[test]
 fn a_periodic_update_does_not_ask_for_a_full_slice() {
     let (mut network, mut phone) = registered(&["2"], &["2"], &["2"]);
-    let request = RegistrationRequest {
-        kind: RegistrationKind::PeriodicUpdate,
-        security_capability: None,
-        requested_slices: None,
-        ..update(&network, &[])
-    };
+    let request = periodic_update(&network);
     let log = network.uplink(protected(&mut phone, request));
     assert_eq!(log.nsacf, []);
     let accept = updated(&mut phone, &log);
@@ -375,7 +374,6 @@ fn a_counted_default_slice_of_the_nssf_is_not_for_a_phone_that_does_not_ask() {
     assert_eq!(phone.open(log.nas()), Ok(reject.into()));
 }
 
-/// The NSSF takes a slice away and brings it back. By then, others may have the place.
 /// A phone that lost slice 2, which has now come back. The question for room is in the log.
 fn back() -> (Network, SecurityContext, Log) {
     let mut network = Network::with_config(Config {
@@ -419,6 +417,50 @@ fn a_phone_gets_a_slice_back_if_the_nsacf_does_not_answer() {
     assert_eq!(command.allowed_slices, Some(slices(&["1", "2"])));
 }
 
+/// The phone would take another reason for the end of its time to wait, and not ask any more.
+#[test]
+fn a_phone_goes_on_to_wait_while_the_slice_is_away() {
+    let (mut network, mut phone, log) = back();
+    let log = answer(&mut network, &log, &["2"]);
+    phone.open(log.nas()).unwrap();
+    network.uplink(protected(&mut phone, nas::ConfigurationUpdateComplete));
+    network.notify_with(5, network.subscription, there(&[(1, &["1"])]));
+
+    let request = periodic_update(&network);
+    let log = network.uplink(protected(&mut phone, request));
+    assert_eq!(updated(&mut phone, &log).refused_slices, []);
+    network.uplink(protected(&mut phone, RegistrationComplete));
+    let log = network.notify_with(6, network.subscription, there(&[(1, &["1", "2"])]));
+    assert_eq!((log.n2, log.nsacf), (vec![], vec![]));
+
+    let request = update(&network, &["1", "2"]);
+    let log = network.uplink(protected(&mut phone, request));
+    assert_eq!(told(&log), all(Change::Enter, &["2"]));
+}
+
+/// It would never ask for it otherwise.
+#[test]
+fn a_phone_that_may_not_have_heard_that_a_slice_is_full_hears_it_again() {
+    let (mut network, mut phone, log) = back();
+    let log = answer(&mut network, &log, &["2"]);
+    assert_eq!(log.n2.len(), 1);
+    let log = network.wait(Duration::from_secs(30));
+    assert!(
+        log.reported
+            .contains(&Event::SlicesNotConfirmed(network.id))
+    );
+
+    let request = periodic_update(&network);
+    let log = network.uplink(protected(&mut phone, request));
+    updated(&mut phone, &log);
+    let log = network.uplink(protected(&mut phone, RegistrationComplete));
+    let command = phone.open(log.nas());
+    let Ok(nas::Message::ConfigurationUpdateCommand(command)) = command else {
+        panic!("unexpected {command:?}");
+    };
+    assert_eq!(refused(&command.refused_slices), slices(&["2"]));
+}
+
 /// One answer counts, and then nobody waits for another.
 #[test]
 fn an_answer_to_a_repeated_question_counts() {
@@ -441,6 +483,7 @@ fn a_phone_does_not_count_in_a_slice_that_went_away_again() {
     assert_eq!((later.nsacf, later.reported), (vec![], vec![]));
 }
 
+/// The NSSF takes a slice away and brings it back. By then, others may have the place.
 #[test]
 fn a_slice_that_comes_back_needs_room_too() {
     for is_full in [false, true] {

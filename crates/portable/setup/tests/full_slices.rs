@@ -179,6 +179,31 @@ stop: {{at: 200s}}
     }
 }
 
+/// The second phone waits for the slice while that is away, and says now and then that it is still there.
+#[test]
+fn a_phone_that_waits_asks_again_after_the_slice_was_away() {
+    for periodic_update in ["10s", "20s", "10min"] {
+        let (log, wrong) = run(&format!(
+            r#"format: 2
+seed: 1
+network: {{plmn: 999-70, slices: ["1", "2"], nssf: {{}}, periodic_update: {periodic_update}, nsacf: {{slices: {{"2": {{phones: 1}}}}}}}}
+gnbs: {{west: {{id: 000001/24, tracking_area: "000001", inactivity_timer: 2s}}}}
+phones: {{}}
+groups:
+  g: {{count: 2, first_supi: imsi-999700000000001, gnbs: [west], requested_slices: ["2"]}}
+timeline:
+  join: {{at: 1s, who: g, do: register, gap: 1s}}
+  away: {{at: 10s, for: 20s, who: nssf, do: withdraw_slice, slice: "2"}}
+  leave: {{at: 15s, who: g-1, do: deregister}}
+capture: {{interfaces: []}}
+stop: {{at: 120s}}
+"#
+        ));
+        assert_eq!(wrong, Vec::<String>::new());
+        assert_eq!(log.admitted.len(), 2, "{periodic_update}");
+    }
+}
+
 #[test]
 fn nobody_is_counted_without_limits() {
     let without = EXAMPLE.replace(LIMITS, "");

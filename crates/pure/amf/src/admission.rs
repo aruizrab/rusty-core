@@ -128,13 +128,11 @@ impl Seats {
         }
     }
 
-    /// The phone hears that these slices are full.
-    fn told(&mut self, supi: Supi, full: &[Snssai]) {
+    /// The phone hears that these slices are full, or may not have heard it after all.
+    fn tell(&mut self, supi: Supi, full: &[Snssai], is_told: bool) {
         let seats = self.of_phones.get_mut(&supi).into_iter().flatten();
-        for (_, seat) in seats.filter(|(slice, _)| full.contains(slice)) {
-            if *seat == Seat::Untold {
-                *seat = Seat::None;
-            }
+        for (_, seat) in seats.filter(|(slice, seat)| seat.is_full() && full.contains(slice)) {
+            *seat = if is_told { Seat::None } else { Seat::Untold };
         }
     }
 }
@@ -289,7 +287,7 @@ impl Amf {
         } = &mut admission;
         allowed.retain(|slice| !full.contains(slice));
         if !asked_for.is_empty() {
-            self.seats.told(supi, &asked_for);
+            self.seats.tell(supi, &asked_for, true);
             let reason = if request.reads_extended_refusals {
                 let back_off = Some(back_off(ctx));
                 SliceRefusal::TooManyPhones { back_off }
@@ -365,10 +363,10 @@ impl Amf {
         seats.into_iter().flatten()
     }
 
-    /// The phone hears now that these slices are full.
-    pub(crate) fn told_of_full(&mut self, id: AmfUeNgapId, full: &[Snssai]) {
+    /// The phone hears now that these slices are full, or did not confirm that it did.
+    pub(crate) fn tell_of_full(&mut self, id: AmfUeNgapId, full: &[Snssai], is_told: bool) {
         if let Some(supi) = self.phones.supi(id) {
-            self.seats.told(supi, full);
+            self.seats.tell(supi, full, is_told);
         }
     }
 

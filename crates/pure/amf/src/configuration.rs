@@ -92,17 +92,20 @@ pub(crate) struct SliceChange {
 }
 
 impl NewSlices {
-    /// Says how long the phone has to wait for the slices that are full, and returns these.
-    fn wait_for_room(&mut self, ctx: &mut Ctx<'_, Amf>) -> Vec<Snssai> {
-        let mut full = Vec::new();
+    /// Says how long the phone has to wait for the slices that are full.
+    fn wait_for_room(&mut self, ctx: &mut Ctx<'_, Amf>) {
         let mut time = None;
         for refused in &mut self.refused {
             if let SliceRefusal::TooManyPhones { back_off } = &mut refused.reason {
                 *back_off = Some(*time.get_or_insert_with(|| admission::back_off(ctx)));
-                full.push(refused.slice);
             }
         }
-        full
+    }
+
+    fn full(&self) -> Vec<Snssai> {
+        let refused = self.refused.iter();
+        let full = refused.filter(|it| matches!(it.reason, SliceRefusal::TooManyPhones { .. }));
+        full.map(|it| it.slice).collect()
     }
 
     fn command(&self) -> ConfigurationUpdateCommand {
@@ -155,13 +158,13 @@ impl Amf {
             // This happens again after the answer.
             return;
         }
-        let full = slices.wait_for_room(ctx);
+        slices.wait_for_room(ctx);
         self.send_with_slices(id, slices.command(), &slices.allowed, ctx);
         // Without a count for that, the connection ends.
         if self.phones.is_released(id) {
             return;
         }
-        self.told_of_full(id, &full);
+        self.tell_of_full(id, &slices.full(), true);
         if let Some(change) = self.phones.slice_change(id) {
             *change = Some(Box::new(SliceChange {
                 slices,
@@ -250,6 +253,7 @@ impl Amf {
             if let Some(entitlement) = self.phones.entitlement(id) {
                 entitlement.is_in_doubt = true;
             }
+            self.tell_of_full(id, &change.slices.full(), false);
             ctx.emit(|| Event::SlicesNotConfirmed(id));
             return self.take_lost_slices(id, &change.slices.allowed, ctx);
         }
@@ -295,6 +299,7 @@ impl Amf {
     pub(crate) fn stop_slice_change(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
         if let Some(change) = self.phones.slice_change(id).and_then(Option::take) {
             ctx.cancel_timer(change.timer);
+            self.tell_of_full(id, &change.slices.full(), false);
             if let Some(entitlement) = self.phones.entitlement(id) {
                 entitlement.is_in_doubt = true;
             }
