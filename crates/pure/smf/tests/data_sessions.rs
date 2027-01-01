@@ -58,6 +58,10 @@ use rusty_core_smf::{
 use rusty_core_types::{Dnn, GnbId, PduSessionId, Qfi, Supi, Teid, collections::BTreeMap};
 use rusty_core_upf as upf;
 
+/// The PCF wants flows for some packets of a session.
+#[path = "data_sessions/flows.rs"]
+mod flows;
+
 /// The PCF decides what a session may do, and changes that.
 #[path = "data_sessions/policy.rs"]
 mod policy;
@@ -878,6 +882,7 @@ fn a_phone_gets_an_ipv4_session_after_local_policy() {
         supi: supi(1),
         session: number(),
         address: FIRST,
+        flows: vec![],
     };
     assert_eq!(core.reported(), [opened]);
 }

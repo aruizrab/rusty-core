@@ -165,7 +165,7 @@
         },
         {
           "const": "change_policy",
-          "description": "The PCF lets the data sessions of a slice do more or less, or treats them in another way.\nNeeds `session_rate`, `five_qi` or both. Or it lets whole phones do more\nor less, with `phone_rate`.",
+          "description": "The PCF lets the data sessions of a slice do more or less, or treats them in another way.\nNeeds `session_rate`, `five_qi` or both. Or it lets whole phones do more\nor less, with `phone_rate`, or gives some streams flows of their own, with `flows`.",
           "type": "string"
         },
         {
@@ -709,6 +709,17 @@
           "$ref": "#/$defs/IncludedData",
           "description": "How much data it includes, and what comes then. If absent, nothing is counted."
         },
+        "flows": {
+          "additionalProperties": false,
+          "description": "Flows of their own for some streams of the phone, by name. If absent, everything is in the\nordinary flow of its data session. Needs `pcf` in `network`.",
+          "minProperties": 1,
+          "patternProperties": {
+            "^[a-z0-9-]{1,63}$": {
+              "$ref": "#/$defs/Flow"
+            }
+          },
+          "type": "object"
+        },
         "phone_rate": {
           "$ref": "#/$defs/Rates",
           "description": "The most that all data sessions of a phone may use together. If absent, 1 Gbit/s in each\ndirection."
@@ -1005,6 +1016,38 @@
       "maximum": 255,
       "minimum": 0,
       "type": "integer"
+    },
+    "Flow": {
+      "additionalProperties": false,
+      "description": "A part of a data session that is treated in another way than the rest: some streams of the phone's\n`traffic`. It is there as long as the data session.",
+      "properties": {
+        "five_qi": {
+          "$ref": "#/$defs/KnownFiveQi",
+          "description": "The number that says how it is treated (5QI, TS 23.501 table 5.7.4-1), such as 1 for calls."
+        },
+        "guaranteed": {
+          "$ref": "#/$defs/Rates",
+          "description": "What it gets even if there is not enough for all, in both directions. Only for a 5QI with a\nguaranteed rate, which needs it."
+        },
+        "highest": {
+          "$ref": "#/$defs/Rates",
+          "description": "The most that it may use, in both directions. Only for a 5QI with a guaranteed rate, which\nneeds it. Other flows share the rate of their data session."
+        },
+        "streams": {
+          "description": "The names of the streams that it carries. It is in each data session that one of them uses, and\na phone without any of them does not get it.",
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "streams",
+        "five_qi"
+      ],
+      "type": "object"
     },
     "FunctionLimits": {
       "additionalProperties": false,
@@ -1480,6 +1523,47 @@
           "type": "string"
         }
       ]
+    },
+    "KnownFiveQi": {
+      "description": "One of the numbers in TS 23.501 table 5.7.4-1.",
+      "enum": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        65,
+        66,
+        67,
+        69,
+        70,
+        71,
+        72,
+        73,
+        74,
+        75,
+        76,
+        79,
+        80,
+        82,
+        83,
+        84,
+        85,
+        86,
+        87,
+        88,
+        89,
+        90
+      ],
+      "format": "uint8",
+      "maximum": 255,
+      "minimum": 0,
+      "type": "integer"
     },
     "Limits": {
       "additionalProperties": false,
@@ -2950,6 +3034,17 @@
         "five_qi": {
           "$ref": "#/$defs/FiveQiNumber",
           "description": "The number that says how `change_policy` lets traffic be treated (5QI). As before if\nabsent."
+        },
+        "flows": {
+          "additionalProperties": false,
+          "description": "Flows of their own for some streams after `change_policy`, by name. They are added to those of the\ncontracts, or replace those with the same name. For the data sessions of the `slice`, or for all\nwithout it.",
+          "minProperties": 1,
+          "patternProperties": {
+            "^[a-z0-9-]{1,63}$": {
+              "$ref": "#/$defs/Flow"
+            }
+          },
+          "type": "object"
         },
         "for": {
           "$ref": "#/$defs/TimeOrRange",

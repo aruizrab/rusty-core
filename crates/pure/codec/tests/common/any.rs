@@ -382,7 +382,14 @@ pub(crate) fn modify_request_transfer() -> impl Strategy<Value = ngap::ModifyReq
         1 => Just(Vec::new()),
         3 => setup_request_transfer().prop_map(|transfer| transfer.flows),
     ];
-    (of(ngap_ambr()), flows).prop_map(|(ambr, flows)| ngap::ModifyRequestTransfer { ambr, flows })
+    let released = vec((flow(0), cause()), 0..=64);
+    (of(ngap_ambr()), flows, released).prop_map(|(ambr, flows, released)| {
+        ngap::ModifyRequestTransfer {
+            ambr,
+            flows,
+            released,
+        }
+    })
 }
 
 pub(crate) fn modify_response_transfer() -> impl Strategy<Value = ngap::ModifyResponseTransfer> {
@@ -1743,6 +1750,22 @@ fn ssc_mode() -> impl Strategy<Value = SscMode> {
     select(&[SscMode::Mode1, SscMode::Mode2, SscMode::Mode3])
 }
 
+/// Some of the rules are deleted, and the others are new.
+fn rule_changes() -> impl Strategy<Value = Vec<sm::RuleChange>> {
+    let change = |(rule, is_new): (sm::QosRule, bool)| {
+        if is_new {
+            sm::RuleChange::Create(rule)
+        } else {
+            sm::RuleChange::Delete(rule.id)
+        }
+    };
+    (qos_rules(), any::<u16>()).prop_map(move |(rules, new)| {
+        let rules = rules.into_iter().enumerate();
+        let changes = rules.map(|(place, rule)| change((rule, new >> (place % 16) & 1 == 1)));
+        changes.collect()
+    })
+}
+
 fn flow_change() -> impl Strategy<Value = sm::FlowChange> {
     let rate = || of(nas_rate().prop_map(|rate| BitRate::new(rate).unwrap()));
     let parameters = (of(five_qi()), rate(), rate(), rate(), rate());
@@ -1798,8 +1821,17 @@ pub(crate) fn sm_message() -> impl Strategy<Value = sm::Message> {
             }
             .into()
         }),
-        2 => (of(cause()), of(nas_ambr()), vec(flow_change(), 0..=8))
-            .prop_map(|(cause, ambr, flows)| sm::ModificationCommand { cause, ambr, flows }.into()),
+        2 => (of(cause()), of(nas_ambr()), rule_changes(), vec(flow_change(), 0..=8)).prop_map(
+            |(cause, ambr, rules, flows)| {
+                sm::ModificationCommand {
+                    cause,
+                    ambr,
+                    rules,
+                    flows,
+                }
+                .into()
+            }
+        ),
         1 => Just(sm::ModificationComplete.into()),
         1 => cause().prop_map(|cause| sm::ModificationCommandReject { cause }.into()),
         1 => of(cause()).prop_map(|cause| sm::ReleaseRequest { cause }.into()),

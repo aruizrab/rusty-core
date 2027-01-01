@@ -104,7 +104,7 @@ pub(super) enum NewTrafficFile {
     /// These, by name.
     Streams(
         #[schemars(
-            with = "BTreeMap<Name, StreamFile>",
+            with = "crate::file::SchemaMap<Name, StreamFile>",
             extend("minProperties" = 1, "maxProperties" = MAX_STREAMS)
         )]
         TrafficFile,
