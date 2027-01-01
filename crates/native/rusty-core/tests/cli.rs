@@ -2223,6 +2223,23 @@ fn who_asks_for_help_starts_nothing() {
 }
 
 #[test]
+fn a_file_above_a_new_directory_is_no_recording() {
+    let path = directory("above");
+    std::fs::write(path("file"), "").unwrap();
+    for (name, command) in [("one", "sim"), ("two", "play")] {
+        let place = path(&format!("file/{name}"));
+        let output = run(&[command, REGISTRATION, &place]);
+        assert_eq!(output.status.code(), Some(2), "{command}");
+        let error = String::from_utf8(output.stderr).unwrap();
+        let expected = format!(
+            "cannot record in {place}: {} is a file and no directory\n",
+            path("file")
+        );
+        assert!(error.ends_with(&expected), "{error}");
+    }
+}
+
+#[test]
 fn the_option_for_the_version_takes_nothing_else() {
     for args in [
         ["--version", "--help"],
