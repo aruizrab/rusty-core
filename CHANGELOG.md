@@ -17,18 +17,22 @@ guarantees [no more than it carries](docs/scenarios.md#who-gets-in-when-a-cell-i
 
 - **Scenario files** stay in `format: 2`. The same file can give another result than before, without a message, if it has one of these:
   - **Flows with a guaranteed rate** in a cell with a limit for `downlink` or `uplink`. They go first, up to that rate, and nothing switches
-    that off. If a cell has no room for the guaranteed rates of all flows, it refuses some of these flows or ends them, also if they send little.
-    Their streams then share the ordinary flow. Before, it let in all of them, but did not prefer them. Look for `FlowRefused`, `FlowEnded` and `RateNotKept` of
-    the gNB in the events.
+    that off. If a cell has no room for the guaranteed rates of all flows, it refuses some of these flows, also if they send little.
+    Their streams then share the ordinary flow. Before, it let in all of them, but did not prefer them. Look for `FlowRefused` of
+    the gNB in the events, and for `RateNotKept` if a step makes the cell smaller.
   - **Another `five_qi`** in a flow or a step `change_policy`, if packets have to wait in a cell. It says now what goes first. Before, it changed nothing
     there. To keep the old order for a flow without a guaranteed rate, or for such a step, write `serving_priority: 90` next to it, which is what the usual 5QI 9 has.
   - **Steps that wait for `kind: limit` without a `name`** in a cell with a limit of `phones`. They also count the new rows `Refused`, one
-    for each phone that the cell turns away, so with `nth` they can begin too early. Say which row you mean: with `limit: phones` and one
-    cell as `node`, `Full` and `Free` take turns, so `nth: 2` becomes `name: Free`, and `nth: 3` becomes `name: Full, nth: 2`.
+    each time that the cell turns a phone away, so they can begin too early. Say with `name` which row you mean. With `limit: phones` and one cell as
+    `node`, there were only `Full` and `Free`, which take turns. What matters is when the step starts to wait:
+    - **Before the cell is full,** such as from the start of the run: no `nth` becomes `name: Full`, `nth: 2` becomes `name: Free`, and `nth: 3`
+      becomes `name: Full, nth: 2`.
+    - **While the cell is full,** such as with `at`, `after` or `with`: no `nth` becomes `name: Free`, `nth: 2` becomes `name: Full`, and `nth: 3` becomes
+      `name: Free, nth: 2`.
 - **`validate` refuses** a step now that waits for the limit of a link between a UPF and a gNB or server that it does not reach. It never began.
-- **Events:** the columns stay the same, but runs with traffic have more rows of the kind `measured`, and runs with a limit of phones
-  the rows `Refused`, also with the same seed. Messages of the core about flows with a guaranteed rate say more in `data`.
-  All other rows are the same in the examples of 0.8.0.
+- **Events:** the columns stay the same, but there are more rows, also with the same seed: of the kind `measured` if phones send or get
+  user packets, `Refused` if a cell turns phones away, and `Carry` if a step changes `downlink` or `uplink` of a cell.
+  Messages of the core about flows with a guaranteed rate say more in `data`. All other rows are the same in the examples of 0.8.0.
 - **Snapshots** that 0.8.0 saved cannot be restored.
 
 Everything that is new or different:
