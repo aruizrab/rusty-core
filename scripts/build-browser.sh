@@ -6,6 +6,7 @@
 set -euo pipefail
 out=$(realpath -m "${1:?which directory should it go to?}")
 cd "$(dirname "$0")/.."
+command -v node >/dev/null || { echo "error: Node.js is missing, which packs the programs" >&2; exit 1; }
 
 target=$(cargo metadata --locked --no-deps --format-version 1 | jq -er .target_directory)
 programs=(rusty-core-browser rusty-core-browser-recorder rusty-core-unpack)
@@ -18,6 +19,7 @@ done
 cp crates/portable/browser/web/*.js "$out"
 # Servers such as GitHub Pages do not send Brotli, so the page gets the core packed and unpacks it
 # itself (unpack.js). The plain files stay for when that fails.
+# shellcheck disable=SC2016 # Those are for Node.js.
 node -e 'const fs = require("node:fs"), zlib = require("node:zlib");
 for (const file of process.argv.slice(1)) fs.writeFileSync(`${file}.brotli`, zlib.brotliCompressSync(fs.readFileSync(file)));
 ' "$out"/rusty_core_browser{,_recorder}_bg.wasm
