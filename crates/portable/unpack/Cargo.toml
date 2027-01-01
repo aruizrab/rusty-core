@@ -1,0 +1,21 @@
+[package]
+name = "rusty-core-unpack"
+description = "Unpacks the core in browsers that cannot unpack Brotli themselves"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Without `std`, which brings `alloc-stdlib`. That crate has no license text to pass on.
+alloc-no-stdlib = "3.0.0"
+brotli-decompressor = { version = "6.4.2", default-features = false }
+wasm-bindgen = "0.2.130"
+
+[lints]
+workspace = true
