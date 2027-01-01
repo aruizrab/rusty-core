@@ -35,9 +35,13 @@ where a vulnerability is fixed before anyone may know of it. Then:
 2. Clone the repository into a new temporary directory and check out that
    commit. Do not use an existing checkout, which may hold the author's work.
 3. Read AGENTS.md, CONTRIBUTING.md and any ADR that applies, from `main`.
-4. Read the whole diff, and enough of the code around it to judge it. If the last review allows a
-   [short one](https://github.com/aruizrab/rusty-core/blob/main/docs/review.md#after-the-review), read only what changed since then.
-   Check first that it does, and write "Short review since SHA" below the first lines of yours. In doubt, read everything.
+4. Read the whole diff, and enough of the code around it to judge it.
+
+   Only after `CHANGES NEEDED`, and only if [every condition for a short review](https://github.com/aruizrab/rusty-core/blob/main/docs/review.md#after-the-review)
+   is true, which you check yourself: read what changed since the commit on the `Commit:` line of the last review. "The change"
+   in step 5, in "Check" and in "Report" then means only that. Still run the tests that it touches, do step 6 in
+   full, and check that the description and the issue fit it. Write "Short review since SHA" below the first lines of your
+   review, and why it may be short. In doubt, or if you come across something wrong in the rest, read everything.
 5. For a pull request in a private fork, the rules above take the place of this step. If
    the head branch is in this repository and Dependabot did not open the pull
    request, run the tests. Try inputs the author did not test, and reproduce a
