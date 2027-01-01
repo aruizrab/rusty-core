@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::{Ctx, DataSession, Event, Message, Phone, SendFailure, State, Timer, Uplink};
 
 /// How long the phone waits for an answer. This is our choice.
-const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
+pub const PING_TIMEOUT: Duration = Duration::from_secs(10);
 /// What a ping carries, as many octets as is usual.
 const DATA: [u8; 56] = [0xA5; 56];
 
@@ -42,6 +42,10 @@ struct Waiting {
 impl Pings {
     pub(crate) const fn answered(&self) -> u64 {
         self.answered
+    }
+
+    pub(crate) fn waiting(&self) -> usize {
+        self.waiting.len()
     }
 
     /// The phone does not wait for any answer more.
@@ -153,7 +157,7 @@ impl Phone {
             from,
             to,
             asked,
-            answer_due: ctx.set_timer(ANSWER_TIMEOUT, Timer::PingAnswer(number)),
+            answer_due: ctx.set_timer(PING_TIMEOUT, Timer::PingAnswer(number)),
         };
         // After 65,536 pings, the numbers start again.
         if let Some(old) = self.pings.waiting.insert(number, waiting) {

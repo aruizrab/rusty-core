@@ -948,6 +948,7 @@ impl<'a> Row<'a> {
         names: &'a BTreeMap<NodeId, String>,
     ) -> io::Result<()> {
         let mut more = ("", Value::Null);
+        let mut also = Vec::new();
         let name = match effect {
             FaultEffect::Dropped => "Dropped",
             FaultEffect::Delayed { by } => {
@@ -965,6 +966,10 @@ impl<'a> Row<'a> {
             FaultEffect::Restarted => "Restarted",
             FaultEffect::Failed => "Failed",
             FaultEffect::Started => "Started",
+            FaultEffect::Weakened { by, over } => {
+                also = [("by", json!(by)), ("over_ns", nanoseconds(*over))].into();
+                "Weakened"
+            }
             FaultEffect::Disconnected { from } => {
                 self.peer = Some(node_name(names, *from));
                 "Disconnected"
@@ -987,7 +992,8 @@ impl<'a> Row<'a> {
             None => Map::new(),
         };
         let (name, value) = more;
-        for (name, value) in [("fault", fault), (name, value)] {
+        let all = [("fault", fault), (name, value)].into_iter().chain(also);
+        for (name, value) in all {
             if !value.is_null() {
                 data.insert(name.to_owned(), value);
             }
@@ -1660,6 +1666,11 @@ gnbs:";
             (
                 fault(FaultEffect::Started),
                 json!({ "name": "Started", "data": { "fault": "cut" } }),
+            ),
+            (
+                fault(FaultEffect::Weakened { by: 2000, over: by }),
+                json!({ "name": "Weakened",
+                    "data": { "fault": "cut", "by": 2000, "over_ns": 2_000_000 } }),
             ),
             (
                 fault(FaultEffect::Restarted),

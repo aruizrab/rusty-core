@@ -9,7 +9,7 @@ use std::{
 
 use rusty_core_codec::traffic::{Amount, Example, IpPacket};
 use rusty_core_gnb::{self as gnb, Downlink, Uplink};
-use rusty_core_limits::{Cell, Direction, Passed, Removed, Signal, delay_at};
+use rusty_core_limits::{Busy, Cell, Direction, Passed, Removed, Signal, delay_at};
 use rusty_core_node::{EventId, NodeId, Time};
 use rusty_core_radio::Level;
 use rusty_core_scenario::EventLimit;
@@ -161,6 +161,8 @@ pub struct NetworkLimits {
     pub of_pairs: BTreeMap<(NodeId, NodeId), LinkLimits>,
     /// The core functions.
     pub functions: BTreeMap<NodeId, FunctionLimits>,
+    /// For how long they are busy with each message, if only some of the phones of a real place are there.
+    pub busy: Busy,
 }
 
 /// Something that can get full.
@@ -327,9 +329,9 @@ pub(crate) struct Limits {
     left: VecDeque<(Time, Carried<Message>)>,
     /// The gNB and the phone if a connection to this gNB still waits.
     connecting: BTreeSet<(NodeId, NodeId)>,
-    /// The gNBs that have just told a phone that it has no connection, and since when. What the phone sends next
-    /// comes after that.
-    let_go: Vec<(Time, NodeId, NodeId)>,
+    /// The gNBs and phones without a connection to each other since this moment, and in which direction nothing more is
+    /// sent. What a phone sends next comes after that.
+    let_go: Vec<(Time, NodeId, NodeId, Direction)>,
     /// Which message brought each phone to the gNB where it is. An old copy of an earlier one moves nobody.
     arrived_with: BTreeMap<NodeId, EventId>,
     /// What each phone measured last.
@@ -395,7 +397,7 @@ impl Limits {
             cells: cells.gather(),
             usual_cells: limits.cells.clone(),
             links: Links::new(limits),
-            functions: Functions::new(&limits.functions),
+            functions: Functions::new(&limits.functions, limits.busy),
             full_after,
             varies,
             seed,
@@ -582,15 +584,24 @@ impl Limits {
         if ends && !self.connecting.contains(&(gnb, phone)) {
             let up = self.cells.get(&gnb).and_then(|cell| cell.up.as_ref());
             if up.is_some_and(|up| up.cell.has(phone)) {
-                self.let_go.push((now, gnb, phone));
+                self.let_go.push((now, gnb, phone, Direction::Up));
             }
         }
     }
 
-    /// Takes back what waits from phones that have just lost their connection.
+    /// A gNB has let a phone go that it had not heard for long. It cannot tell the phone, so nothing else says here that
+    /// what waits for the phone is not sent.
+    pub(crate) fn lost(&mut self, now: Time, gnb: NodeId, phone: NodeId) {
+        let down = self.cells.get(&gnb).and_then(|cell| cell.down.as_ref());
+        if down.is_some_and(|down| down.cell.has(phone)) {
+            self.let_go.push((now, gnb, phone, Direction::Down));
+        }
+    }
+
+    /// Takes back what waits from or for phones that have just lost their connection.
     fn take_back_from(&mut self, now: Time, reports: &mut Reports<'_, Event>) {
-        for (_, gnb, phone) in std::mem::take(&mut self.let_go) {
-            self.take_back(now, (gnb, phone, Direction::Up), reports);
+        for (_, gnb, phone, direction) in std::mem::take(&mut self.let_go) {
+            self.take_back(now, (gnb, phone, direction), reports);
         }
     }
 

@@ -818,6 +818,17 @@ fn each_failure_of_a_gnb_does_the_same_when_it_is_added_later() {
     assert_eq!(each_step_later(&yaml), 5);
 }
 
+#[test]
+fn each_weaker_gnb_does_the_same_when_it_is_added_later() {
+    let weaker = "timeline:
+  b-ice: {at: 12s, for: 8s, who: [west, middle], do: weaken, by: 30, ramp: 3s, gap: 2s}
+  c-more: {at: 15s, who: west, do: weaken, by: {from: 10, to: 60}, every: 4s, times: 2, for: 1s}
+";
+    let yaml = MOVING.replacen("timeline:\n", weaker, 1);
+    let yaml = yaml.replace("{at: 1s, who", "{at: 0s, who");
+    assert_eq!(each_step_later(&yaml), 3);
+}
+
 /// Some follow one another directly.
 #[test]
 fn each_change_of_policy_does_the_same_when_it_is_added_later() {

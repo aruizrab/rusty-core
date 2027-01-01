@@ -524,7 +524,9 @@ impl Measurements {
                     self.lost(node, *to, packets_in(datagram), now);
                 }
             }
-            FaultEffect::Disconnected { .. } | FaultEffect::Started => {}
+            FaultEffect::Disconnected { .. }
+            | FaultEffect::Started
+            | FaultEffect::Weakened { .. } => {}
         }
     }
 

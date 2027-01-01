@@ -154,6 +154,11 @@
           "type": "string"
         },
         {
+          "const": "weaken",
+          "description": "The gNB sends weaker by the number of dB in `by`, so that phones hear it less far. Needs the\nsection `radio`. With `for`, it is as strong as before after that time.",
+          "type": "string"
+        },
+        {
           "const": "withdraw_slice",
           "description": "The NSSF says that a slice is not there.",
           "type": "string"
@@ -260,6 +265,26 @@
         }
       },
       "type": "object"
+    },
+    "By": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Time",
+          "description": "A time, for `delay` and `duplicate`."
+        },
+        {
+          "description": "A number of dB, for `weaken`.",
+          "format": "uint16",
+          "maximum": 100,
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "$ref": "#/$defs/DecibelRange",
+          "description": "The same, drawn once for each round of the step."
+        }
+      ],
+      "description": "How much later, or how much weaker."
     },
     "CaptureFile": {
       "additionalProperties": false,
@@ -832,6 +857,31 @@
           "$ref": "#/$defs/NoLimit"
         }
       ]
+    },
+    "DecibelRange": {
+      "additionalProperties": false,
+      "description": "Two numbers of dB, of which the first is lower.",
+      "properties": {
+        "from": {
+          "description": "The least.",
+          "format": "uint16",
+          "maximum": 100,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "to": {
+          "description": "What is drawn is less than this.",
+          "format": "uint16",
+          "maximum": 100,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "type": "object"
     },
     "Delay": {
       "anyOf": [
@@ -1758,6 +1808,11 @@
         "links": {
           "$ref": "#/$defs/Links",
           "description": "What the links can carry that the messages between nodes use."
+        },
+        "scale": {
+          "$ref": "#/$defs/Scale",
+          "default": "100%",
+          "description": "How many of the phones of the real place this scenario has. All limits here, of gNBs and in steps are then written\nfor the real place, and each is made so much smaller."
         }
       },
       "type": "object"
@@ -2740,6 +2795,14 @@
           "$ref": "#/$defs/Handover",
           "description": "When a phone with a connection moves to another gNB."
         },
+        "lowest_level": {
+          "default": -126,
+          "description": "The level above which a phone can use a cell, in dBm (`Qrxlevmin`, TS 38.304 §5.2.3.2).",
+          "format": "int16",
+          "maximum": -44,
+          "minimum": -140,
+          "type": "integer"
+        },
         "measure_every": {
           "$ref": "#/$defs/Time",
           "default": "200ms",
@@ -2944,6 +3007,11 @@
         }
       },
       "type": "object"
+    },
+    "Scale": {
+      "description": "How many of the phones of a real place there are, in percent, with up to three digits after the point, such as 5% or\n0.25%.",
+      "pattern": "^(100(\\.0{1,3})?|[1-9][0-9]?(\\.[0-9]{1,3})?|0\\.(0{0,2}[1-9]|0?[1-9][0-9]|[1-9][0-9]{0,2}))%$",
+      "type": "string"
     },
     "SecondGnb": {
       "additionalProperties": false,
@@ -3302,8 +3370,8 @@
           "description": "Or one of the `behaviors` in the profiles of the phones, in place of `traffic`."
         },
         "by": {
-          "$ref": "#/$defs/Time",
-          "description": "How much later the message of `delay` or the copy of `duplicate` arrives. `delay` needs\nit. Without it, the copy arrives right after the original."
+          "$ref": "#/$defs/By",
+          "description": "How much later the message of `delay` or the copy of `duplicate` arrives. `delay` needs\nit. Without it, the copy arrives right after the original.\nFor `weaken`, how much weaker the gNB sends then, in whole dB. 0 is as usual. It can be a range."
         },
         "chance": {
           "$ref": "#/$defs/Percent",
@@ -3404,6 +3472,10 @@
         "queue": {
           "$ref": "#/$defs/ChangedRoom",
           "description": "How much can wait after `change_limits`, for a link or for each phone of a cell, or how many messages for a\nfunction. As before if absent."
+        },
+        "ramp": {
+          "$ref": "#/$defs/Time",
+          "description": "How long `weaken` takes to get there, in a straight line in dB. It goes back in the same way. At once if absent."
         },
         "rate": {
           "$ref": "#/$defs/ChangedRate",
