@@ -298,6 +298,11 @@ expect "with what was in it" "add d mend h mend g mend i mend c" "$(scripts/rele
 
 # A release from a branch of its own, while main goes on.
 git checkout -q main
+sed -i 's/^## \[Unreleased\]$/&\n\nThis release has k./' CHANGELOG.md
+echo '- Entry of 20.' >changelog/20.md
+echo '- Entry of 19.' >changelog/19.md
+git add .
+land 'docs: introduce the next release'
 git push -q origin main:refs/heads/release/0.3.0
 before=$(git rev-parse HEAD)
 change() { # file, title
@@ -469,11 +474,110 @@ git tag v0.3.0 "$release"
 expect "it can be checked again once it has its tag" pass "$(released v0.3.0 "$release")"
 expect "until it came back to main, main cannot be released" "$(git rev-parse main) was made before v0.3.0 came to main" \
   "$(released v0.4.0-rc.1 "$(prepare main 0.4.0-rc.1)" | sed "s/^[0-9a-f]*/$(git rev-parse main)/")"
-git show "$release:CHANGELOG.md" >CHANGELOG.md
-sed -i 's/^version = .*/version = "0.3.0"/' Cargo.toml
+
+# The way back of that release, after other changes landed.
+expect_back() { # name, what it says instead of bringing it back
+  expect "$1" "$2" "$(bring_back 0.3.0)"
+}
+bring_back() { # arguments. Prints a commit on top of main, or the last line of why there is none.
+  if PATH=$work/bin:$PATH scripts/bring-back.sh "$@" >/dev/null 2>"$work/log"; then
+    git add .
+    git commit -q -m "chore: bring $1 back"
+    git rev-parse HEAD
+    git reset -q --hard origin/main
+  else
+    git reset -q --hard
+    tail -n 1 "$work/log" | sed 's/^error: //'
+  fi
+}
+brought_back() { # commit
+  if PATH=$work/bin:$PATH scripts/check-brought-back.sh "$1" >/dev/null 2>"$work/log"; then echo pass; else
+    sed -n '$s/^error: //p' "$work/log" | sed "s/^${1:0:12} /it /"
+  fi
+}
+changed() { # commit to change, and a command that does
+  git checkout -q --detach "$1"
+  "${@:2}"
+  git add .
+  git commit -q --amend --no-edit
+  git rev-parse HEAD
+  git checkout -q main
+}
+git tag --delete v0.3.0 >/dev/null
+git branch v0.3.0
+expect_back "a version without a tag does not come back, even if a branch is called like it" "there is no tag v0.3.0"
+git branch --quiet -D v0.3.0
+official "$before" 0.3.0 only_hide >/dev/null
+hidden=$(<"$work/release")
+git tag v0.3.0 "$hidden"
+expect_back "nor one that hides something" "${hidden:0:12} is not what scripts/prepare-release.sh makes of its parent"
+expect "and nothing of it ran" no "$([[ -e $work/ran ]] && echo yes || echo no)"
+git tag --force v0.3.0 "$release" >/dev/null
+git push -q --force origin "$release:refs/heads/release/0.3.0"
+merged "$release" 28
+expect "nor a candidate" "'0.3.0-rc.1' is not the version of a release" "$(bring_back 0.3.0-rc.1)"
+echo '- Entry of 50.' >changelog/50.md
+sed -i 's/Entry of 9/Entry of nine/' CHANGELOG.md
 git add .
-land 'chore: bring 0.3.0 back (#23)'
+land 'docs: tell more (#50)'
+back=$(bring_back 0.3.0)
+expect "a release comes back to main" pass "$(brought_back "$back")"
+expect "with its section as it is in the tag, and the rest as it is on main" \
+  "$(git show v0.3.0:CHANGELOG.md | sed 's/Entry of 9/Entry of nine/')" "$(git show "$back:CHANGELOG.md")"
+expect "it has the text and the entries of the release" "This release has k. Entry of 19. Entry of 20. Entry of nine." \
+  "$(git show "$back:CHANGELOG.md" | grep -oE 'This release.*|Entry of (19|20|50|nine)\.' | paste -sd ' ')"
+expect "entries that landed meanwhile wait for the next one" "changelog/50.md changelog/README.md" \
+  "$(git ls-tree -r --name-only "$back" changelog/ | paste -sd ' ')"
+expect "it changes nothing else" "CHANGELOG.md Cargo.lock Cargo.toml README.md changelog deploy docs fuzz site skills" \
+  "$(git diff --name-only main "$back" | cut -d / -f 1 | sort -u | LC_ALL=C sort | paste -sd ' ')"
+expect "the version and the pages are those of the tag" "" \
+  "$(git diff --name-only "$back" v0.3.0 -- Cargo.toml Cargo.lock fuzz README.md docs site deploy)"
+expect "so is the skill" "$(git rev-parse v0.3.0:skills/rusty-core)" "$(git rev-parse "$back:skills/rusty-core")"
+echo "$release" >"$CALLS.failed"
+expect_back "CI has to have passed" "the check 'ci' of $release has to pass first. It says: failure"
+expect "only pull requests cannot ask that" pass "$(brought_back "$back")"
+rm "$CALLS.failed"
+merged "$release" 28 '.merged = false'
+expect "they ask the rest" "$release did not come through a pull request into release/0.3.0" "$(brought_back "$back")"
+merged "$release" 28
+differs="it is not what scripts/bring-back.sh makes of its parent"
+expect "more than that is refused" "$differs" "$(brought_back "$(changed "$back" mend)")"
+expect "also in the changelog" "$differs" "$(brought_back "$(changed "$back" sed -i 's/has k/has no k/' CHANGELOG.md)")"
+expect "less is too" "$differs" "$(brought_back "$(changed "$back" git checkout -q main -- Cargo.toml)")"
+expect "and what brings no version" "it has to add one version to the changelog, not: none" \
+  "$(brought_back "$(changed "$back" git checkout -q main -- CHANGELOG.md)")"
+expect "and a merge" "it needs exactly one parent" \
+  "$(brought_back "$(git commit-tree -p main -p "$release" -m 'chore: bring 0.3.0 back' "$back^{tree}")")"
+
+# What main changed meanwhile, and the release used.
+on_main() { # a command that changes main for one try
+  "$@"
+  git add .
+  git commit -q -m 'docs: change what was released'
+  bring_back 0.3.0
+  git reset -q --hard origin/main
+}
+expect "another text under Unreleased stops it" \
+  "the text under Unreleased is not what v0.3.0 was made from. Move what is new into a file in changelog/" \
+  "$(on_main sed -i 's/has k/has k and more/' CHANGELOG.md)"
+expect "so does another entry that was released" \
+  "changelog/20.md was changed after v0.3.0 was made from it. Take it back, and write what is new into another file" \
+  "$(on_main sed -i 's/20/21/' changelog/20.md)"
+expect "one that is gone does not" "chore: bring 0.3.0 back" "$(git show --no-patch --format=%s "$(on_main rm changelog/20.md)")"
+expect "what the skill no longer has goes" "$(git rev-parse v0.3.0:skills/rusty-core)" \
+  "$(git rev-parse "$(on_main touch skills/rusty-core/references/old.md):skills/rusty-core")"
+versions_after() { # version that main chose
+  local back
+  back=$(on_main sed -i "s/^version = .*/version = \"$1\"/" Cargo.toml)
+  echo "$(git show "$back:Cargo.toml" | versions) $(git show "$back:docs/quick-start.md")"
+}
+expect "a higher version that main chose stays" "1.0.0-dev tag=v0.3.0" "$(versions_after 1.0.0-dev)"
+expect "the same one is done" "0.3.0 tag=v0.3.0" "$(versions_after 0.3.0-dev)"
+git reset -q --hard "$back"
+git commit -q --amend -m 'chore: bring 0.3.0 back (#23)'
+git push -q origin main
 back=$(git rev-parse HEAD)
+expect_back "it comes back once" "the changelog already has 0.3.0"
 expect "the next release knows the last one" 0.3.0 "$(scripts/release-commits.sh --last)"
 git tag --delete v0.3.0 >/dev/null
 expect "but not one without a tag" 0.2.0 "$(scripts/release-commits.sh --last)"

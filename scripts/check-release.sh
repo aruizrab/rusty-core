@@ -3,7 +3,7 @@
 # candidate made from there, it is newer than all releases, scripts/prepare-release.sh made it, and CI
 # passed. Whoever can push may have made the commit, so nothing of it runs before it is known to come from main.
 # Needs the full history and the gh CLI.
-# Usage: scripts/check-release.sh <tag> [commit]
+# Usage: scripts/check-release.sh <tag> [commit] [--without-ci], which leaves out CI. Nothing may be signed after that
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -47,6 +47,7 @@ trap 'rm -f "$changelog"' EXIT
 git show "$commit:CHANGELOG.md" >"$changelog"
 scripts/release-notes.sh "$version" "$changelog" >/dev/null
 
+[[ ${3:-} != --without-ci ]] || exit 0
 results=$(gh api "repos/aruizrab/rusty-core/commits/$tested/check-runs?check_name=ci" \
   --jq '[.check_runs[] | select(.app.slug == "github-actions") | .conclusion // .status] | unique | join(" ")')
 [[ $results == success ]] || fail "the check 'ci' of $tested has to pass first. It says: ${results:-nothing}"
