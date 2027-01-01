@@ -308,12 +308,18 @@ impl File {
                            the first gNB of a phone never guarantees that";
             hints.add(at, message.to_owned());
         }
+        let sent = self.streams_by_contract();
         for step in self.timeline.values() {
             let slices = step
                 .slice()
                 .map_or_else(|| slices.clone(), |slice| [slice].into());
             let flows = step.flows().into_iter();
             let flows = flows.flat_map(|flows| flows.value.values());
+            // Those that a phone with this contract gets.
+            let flows = flows.filter(|flow| {
+                let mut streams = flow.value.streams();
+                streams.any(|stream| sent.contains(&(name.clone(), stream.clone())))
+            });
             for (at, rates) in flows.filter_map(|flow| flow.value.guaranteed()) {
                 if has_no_room(contract, &slices, &[rates]) {
                     let message = format!(

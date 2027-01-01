@@ -507,7 +507,9 @@ impl Gnb {
                 twice.insert(wanted.session);
             }
         }
-        sessions.sort_by_key(|wanted| Self::importance(&wanted.flows));
+        if self.can_be_full() {
+            sessions.sort_by_key(|wanted| Self::importance(&wanted.flows));
+        }
         for wanted in sessions {
             let session = wanted.session;
             let outcome = if twice.contains(&session) {
