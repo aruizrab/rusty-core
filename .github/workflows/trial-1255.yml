@@ -1,0 +1,48 @@
+name: Trial of release branches
+
+# A throwaway for #1255, never merged. Shows what a workflow may do with release/* under the ruleset.
+on:
+  push:
+    branches: [claude/trial-1255]
+
+permissions: {}
+
+jobs:
+  trial:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh auth setup-git
+          git config user.name trial
+          git config user.email trial@example.org
+          try() { # what, git push arguments
+            local what=$1; shift
+            echo "=== $what"
+            if git push origin "$@" 2>&1; then echo "RESULT allowed: $what"; else echo "RESULT refused: $what"; fi
+          }
+          old=10925222 # Before 1de66ed6, which changed a workflow file.
+          b=refs/heads/release/0.0.0-trial
+          git checkout -q --detach "$old"
+          echo trial >>CHANGELOG.md
+          git commit -qam 'chore: trial'
+          new=$(git rev-parse HEAD)
+          old=$(git rev-parse "$old")
+          try "create a release branch at an older commit of main" "$old:$b"
+          try "push a commit on top as a tag" "$new:refs/tags/trial-1255"
+          try "push a commit on top as the branch of a pull request" "$new:refs/heads/automation/release-0.0.0-trial"
+          try "push a commit to the release branch directly" "$new:$b"
+          try "move the release branch back" "+$old^:$b"
+          try "create a release branch with a commit that is not on main" "$new:refs/heads/release/0.0.1-trial"
+          for ref in "$b" refs/heads/release/0.0.1-trial refs/heads/automation/release-0.0.0-trial refs/tags/trial-1255; do
+            [[ -z $(git ls-remote origin "$ref") ]] || try "delete $ref" ":$ref"
+          done
+          git ls-remote origin | grep -i trial
