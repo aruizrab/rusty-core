@@ -12,6 +12,9 @@ access to your conversation must be able to continue from the issue alone.
   It also says which security risks do not matter here.
 - Before starting, read the issue and its comments, set `status:in-progress` and
   comment with your approach. If no issue exists, create one.
+- Work that changes the same code is done one after another, and at most three features at once. Before you
+  start one, read [how](docs/working.md#before-you-start-a-feature) and find your place in
+  [#938](https://github.com/aruizrab/rusty-core/issues/938).
 - Comment when the plan changes, when you are blocked, and before you stop with
   work unfinished. Push the branch first.
 - [Nothing may exist only elsewhere](docs/tracking.md#nothing-only-elsewhere): no code, decision, order or lesson only in
