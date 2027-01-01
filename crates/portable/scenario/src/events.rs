@@ -79,6 +79,8 @@ pub enum EventLimit {
     PhoneRate,
     /// The highest rate of a flow of its own.
     FlowRate,
+    /// The rate of all data sessions of a phone in a slice together.
+    SliceRate,
     /// The data that the contract of a phone includes, if the phone is stopped once it is used up.
     IncludedData,
 }
@@ -256,7 +258,7 @@ const LOSES: &[&str] = &["Dropped", "Full", "Free"];
 const CHANGES: &[&str] = &["Full", "Free"];
 
 /// Only a gNB knows whose packets they are.
-const RATES: [LimitRows; 7] = [
+const RATES: [LimitRows; 8] = [
     rows(EventLimit::SessionRate, Kind::Phone, None, &["Dropped"]),
     rows(EventLimit::SessionRate, Kind::Upf, None, &["Dropped"]),
     rows(EventLimit::IncludedData, Kind::Upf, None, &["Dropped"]),
@@ -268,6 +270,12 @@ const RATES: [LimitRows; 7] = [
     ),
     rows(
         EventLimit::PhoneRate,
+        Kind::Gnb,
+        Some(Kind::Phone),
+        &["Dropped"],
+    ),
+    rows(
+        EventLimit::SliceRate,
         Kind::Gnb,
         Some(Kind::Phone),
         &["Dropped"],

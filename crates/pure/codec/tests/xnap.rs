@@ -179,9 +179,26 @@ fn an_offer_to_forward_packets_is_read() {
     expected.context.sessions[0].flows[1].notifies = false;
     expected.context.sessions[0].flows[1].priority = None;
     expected.context.sessions[0].forwarding = vec![Qfi::new(1).unwrap()];
+    expected.context.slice_rates = None;
     let received = Message::decode(&octets).unwrap();
     assert_eq!(received.message, expected.into());
     assert_eq!(received.ignored, None);
+}
+
+/// By hand from the ASN.1 of §9.3.5: the only extension of the context, with the number 358 and the criticality
+/// ignore. Its value is encoded as in NGAP, which another library checks.
+#[test]
+fn the_rates_of_slices_are_an_extension() {
+    let extension =
+        octets("0000 0166 40 19 2001 303B9ACA00 2007A120 101000ABCD 303B9ACA00 2007A120");
+    let request = Message::from(handover_request()).encode().unwrap();
+    let is_there = |octets: &[u8]| octets.windows(extension.len()).any(|it| it == extension);
+    assert!(is_there(&request));
+    let mut without = handover_request();
+    without.context.slice_rates = None;
+    let without = Message::from(without).encode().unwrap();
+    assert!(!is_there(&without));
+    assert_eq!(without.len() + extension.len(), request.len());
 }
 
 /// Tunnels for what the phone sent and for a bearer answer offers that were not made, so the old gNB

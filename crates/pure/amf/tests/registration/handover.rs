@@ -151,6 +151,7 @@ pub(crate) fn prepare(network: &mut Network) -> HandoverRequest {
     let [ngap::Message::HandoverRequest(request)] = &log.n2[..] else {
         panic!("unexpected {:?}", log.n2);
     };
+    assert_eq!(request.slice_rates, slice_rates());
     request.clone()
 }
 

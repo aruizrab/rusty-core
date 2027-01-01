@@ -725,6 +725,18 @@
         "session_rate": {
           "$ref": "#/$defs/Rates",
           "description": "The most that each data session may use. If absent, 50 Mbit/s up and 100 Mbit/s down."
+        },
+        "slice_rate": {
+          "additionalProperties": false,
+          "description": "The most that all data sessions of a phone in one slice may use together, by slice. Unlike the other two, it\nincludes flows with a guaranteed rate. At most eight slices. If absent, there is no such limit.",
+          "maxProperties": 8,
+          "minProperties": 1,
+          "patternProperties": {
+            "^[0-9]{1,3}(-[0-9A-Fa-f]{6})?$": {
+              "$ref": "#/$defs/Rates"
+            }
+          },
+          "type": "object"
         }
       },
       "type": "object"
@@ -994,6 +1006,11 @@
         {
           "const": "flow_rate",
           "description": "The highest rate of a flow of its own.",
+          "type": "string"
+        },
+        {
+          "const": "slice_rate",
+          "description": "The rate of all data sessions of a phone in a slice together.",
           "type": "string"
         },
         {
