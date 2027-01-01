@@ -11,14 +11,15 @@ use rusty_core_gnb::{self as gnb, Downlink};
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{
-    AnyNode, Between, Event, LinkKind, LinkLimits, Message, NetworkLimits, Simulation, StepEvent,
-    Timer,
+    AnyNode, Between, Event, Limit, LimitEvent, LinkKind, LinkLimits, Message, NetworkLimits,
+    Simulation, StepEvent, Timer,
 };
 use rusty_core_sim::Sim;
 use rusty_core_types::{
     Random,
     collections::{BTreeMap, BTreeSet},
 };
+use rusty_core_upf as upf;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/crowded-cell.yaml");
 /// Its end.
@@ -518,6 +519,206 @@ fn a_step_waits_for_what_a_cell_gives_back() {
     let log = run(&yaml);
     assert!(log.given_back.is_some());
     assert_eq!(log.waited_for, log.given_back);
+}
+
+/// It begins in the moment of the row, also if the run was saved before.
+#[test]
+fn a_step_waits_until_something_is_full() {
+    for (event, wanted) in [
+        (
+            "limit: downlink, node: village, name: Full",
+            Limit::Downlink,
+        ),
+        (
+            "limit: downlink, peer: villagers, name: Dropped",
+            Limit::Downlink,
+        ),
+    ] {
+        let step = format!("when: {{kind: limit, {event}}}, who: udm, do: restart");
+        let narrow = "at: 2s, who: village, do: change_limits, downlink: 1Mbps";
+        let yaml = with(&[narrow, &step]);
+        let is_it = |event: &LimitEvent| match event {
+            LimitEvent::Full { limit, .. } | LimitEvent::Dropped { limit, .. } => *limit == wanted,
+            _ => false,
+        };
+        let (mut simulation, mut before) = simulation(&yaml);
+        simulation.sim.run_until(seconds(1), &mut before);
+        let saved = serde_json::to_string(&simulation.sim).unwrap();
+        let mut restored: Sim<AnyNode, Between> = serde_json::from_str(&saved).unwrap();
+        let logs = [&mut simulation.sim, &mut restored].map(|sim| {
+            let mut log = Reaction::default();
+            sim.run_until(END, &mut log);
+            log
+        });
+        for log in &logs {
+            let (began, cause) = log
+                .began
+                .unwrap_or_else(|| panic!("{event} {}", log.limits.len()));
+            let mut rows = log.limits.iter().filter(|(_, id, _)| Some(*id) == cause);
+            let (time, _, event) = rows.next().expect("the row that it waited for");
+            assert!(*time == began && is_it(event), "{event:?}");
+        }
+        assert_eq!(logs[0].began, logs[1].began);
+    }
+}
+
+/// The phones that a gNB takes are a limit too.
+#[test]
+fn a_step_waits_until_no_phone_finds_room() {
+    let step = "when: {kind: limit, limit: phones, name: Full}, who: udm, do: restart";
+    let (mut simulation, _) = simulation(&with(&[step]));
+    let mut log = Reaction::default();
+    simulation.sim.run_until(END, &mut log);
+    assert_eq!(log.began.map(|(_, cause)| cause), log.phones_full.map(Some));
+}
+
+/// So are the rates that the core sets. A phone and a UPF don't name another end, but a gNB does.
+#[test]
+fn a_step_waits_until_a_rate_is_too_low() {
+    for (rate, event, node) in [
+        (
+            "slice: \"1\", session_rate: {uplink: 10kbps}",
+            "limit: session_rate, node: PHONES",
+            "phone",
+        ),
+        (
+            "slice: \"1\", session_rate: {downlink: 10kbps}",
+            "limit: session_rate, node: upf",
+            "upf",
+        ),
+        (
+            "phone_rate: {downlink: 10kbps}",
+            "limit: phone_rate, peer: PHONES, name: Dropped",
+            "gnb",
+        ),
+    ] {
+        let change = format!("at: 2s, who: pcf, do: change_policy, {rate}");
+        let step = format!("when: {{kind: limit, {event}}}, who: udm, do: restart");
+        let step = step.replace("PHONES", "villagers");
+        let yaml = with(&[&change, &step]);
+        let yaml = yaml.replacen("\nnetwork:\n", "\nnetwork:\n  pcf: {}\n", 1);
+        let (mut simulation, _) = simulation(&yaml);
+        let names = &simulation.names;
+        let mut log = Reaction::default();
+        simulation.sim.run_until(END, &mut log);
+        let (_, cause) = log.began.unwrap_or_else(|| panic!("{event}"));
+        let mut dropped = log.above_rates.iter().filter(|(_, kind, phone)| {
+            let phone = phone.map(|phone| &names[&phone]);
+            *kind == node && phone.is_none_or(|phone| phone.starts_with("villagers"))
+        });
+        assert_eq!(dropped.next().map(|(id, ..)| *id), cause, "{event}");
+    }
+}
+
+/// And that of a flow of its own. The gNB drops what is more from the phones, and the UPF what is more for them.
+#[test]
+fn a_step_waits_until_the_rate_of_a_flow_is_too_low() {
+    let example = include_str!("../../../../scenarios/calls.yaml");
+    let example = example.replace(
+        "highest: {uplink: 2Mbps, downlink: 2Mbps}",
+        "highest: {uplink: 1kbps, downlink: 1kbps}",
+    );
+    let example = example.replace(
+        "guaranteed: {uplink: 1Mbps, downlink: 1Mbps}",
+        "guaranteed: {uplink: 1kbps, downlink: 1kbps}",
+    );
+    for (event, node) in [("node: upf", "upf"), ("peer: people", "gnb")] {
+        let step = format!(
+            "\ntimeline:\n  react: {{when: {{kind: limit, limit: flow_rate, {event}}}, who: udm, do: restart}}\n"
+        );
+        let (mut simulation, _) = simulation(&example.replacen("\ntimeline:\n", &step, 1));
+        let mut log = Reaction::default();
+        simulation.sim.run_until(seconds(5), &mut log);
+        let (_, cause) = log.began.unwrap_or_else(|| panic!("{event}"));
+        let mut dropped = log.of_flows.iter().filter(|(_, kind)| *kind == node);
+        assert_eq!(dropped.next().map(|(id, _)| *id), cause, "{event}");
+    }
+}
+
+/// And what a phone may use in a slice.
+#[test]
+fn a_step_waits_until_the_rate_of_a_slice_is_too_low() {
+    let example = include_str!("../../../../scenarios/calls.yaml");
+    let example = example.replacen(
+        "  plain:\n",
+        "  plain:\n    slice_rate: {\"1\": {uplink: 1kbps, downlink: 1kbps}}\n",
+        1,
+    );
+    let step = "\ntimeline:\n  react: {when: {kind: limit, limit: slice_rate, peer: people}, who: udm, do: restart}\n";
+    let (mut simulation, _) = simulation(&example.replacen("\ntimeline:\n", step, 1));
+    let mut log = Reaction::default();
+    simulation.sim.run_until(seconds(5), &mut log);
+    let (_, cause) = log.began.expect("the rate is too low");
+    let mut dropped = log.above_rates.iter().filter(|(_, kind, _)| *kind == "gnb");
+    assert_eq!(dropped.next().map(|(id, ..)| *id), cause);
+}
+
+/// The data of a contract is one too, if it stops the phone.
+#[test]
+fn a_step_waits_until_the_data_of_a_contract_is_used_up() {
+    let step = "\ntimeline:\n  react: {when: {kind: limit, limit: included_data, node: upf, name: \
+                Dropped}, who: udm, do: restart}\n";
+    let example = include_str!("../../../../scenarios/included-data.yaml");
+    let (mut simulation, _) = simulation(&example.replacen("\ntimeline:\n", step, 1));
+    let mut log = Reaction::default();
+    simulation.sim.run_until(seconds(40), &mut log);
+    let (_, cause) = log.began.expect("the data is used up");
+    let stopped = log
+        .above_rates
+        .iter()
+        .find(|(_, kind, _)| *kind == "stopped");
+    assert_eq!(stopped.map(|(id, ..)| *id), cause);
+}
+
+/// What a step waited for.
+#[derive(Default)]
+struct Reaction {
+    /// When the step began that restarts the UDM, and because of what.
+    began: Option<(Time, Option<EventId>)>,
+    limits: Vec<(Time, EventId, LimitEvent)>,
+    phones_full: Option<EventId>,
+    /// The packets above a rate, with the kind of node that dropped them, and the phone if it says so.
+    above_rates: Vec<(EventId, &'static str, Option<NodeId>)>,
+    /// Those above the rate of their flow.
+    of_flows: Vec<(EventId, &'static str)>,
+}
+
+impl Observer<AnyNode> for Reaction {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        match event.kind {
+            EventKind::Reported(Event::Limit(limit)) => {
+                self.limits.push((event.time, event.id, limit.clone()));
+            }
+            EventKind::Reported(Event::Gnb(gnb::Event::Full)) => {
+                self.phones_full.get_or_insert(event.id);
+            }
+            EventKind::Reported(report) if report.is_above_rate() => {
+                match report {
+                    Event::Upf(upf::Event::AboveRate { flow: Some(_), .. }) => {
+                        self.of_flows.push((event.id, "upf"));
+                    }
+                    Event::Gnb(gnb::Event::AboveRate {
+                        rate: gnb::Rate::Flow(_),
+                        ..
+                    }) => self.of_flows.push((event.id, "gnb")),
+                    _ => {}
+                }
+                let (node, phone) = match report {
+                    Event::Phone(_) => ("phone", Some(event.node)),
+                    Event::Gnb(gnb::Event::AboveRate { phone, .. }) => ("gnb", Some(*phone)),
+                    Event::Upf(upf::Event::Stopped { .. }) => ("stopped", None),
+                    _ => ("upf", None),
+                };
+                self.above_rates.push((event.id, node, phone));
+            }
+            EventKind::Reported(Event::Step(StepEvent::Began { event: seen, .. }))
+                if seen.is_some() =>
+            {
+                self.began.get_or_insert((event.time, *seen));
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Also while a step holds, and while messages wait.

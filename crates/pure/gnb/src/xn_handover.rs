@@ -492,7 +492,7 @@ impl Gnb {
     pub(crate) fn take_sessions(
         &mut self,
         ran_ue_id: RanUeNgapId,
-        sessions: Vec<SessionToSetUp>,
+        mut sessions: Vec<SessionToSetUp>,
         needs_all: bool,
         ctx: &mut Ctx<'_>,
     ) -> (
@@ -507,6 +507,7 @@ impl Gnb {
                 twice.insert(wanted.session);
             }
         }
+        sessions.sort_by_key(|wanted| Self::importance(&wanted.flows));
         for wanted in sessions {
             let session = wanted.session;
             let outcome = if twice.contains(&session) {

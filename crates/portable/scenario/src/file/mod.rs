@@ -28,6 +28,7 @@ use crate::{
 
 mod admission;
 mod by_slice;
+mod can_fill;
 mod changes;
 mod contracts;
 mod data;

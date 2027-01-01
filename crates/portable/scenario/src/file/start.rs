@@ -1,5 +1,6 @@
 //! When a step begins, as written.
 
+use std::cell::OnceCell;
 use std::fmt;
 use std::time::Duration;
 
@@ -10,11 +11,13 @@ use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_saphyr::Location;
 
+use super::can_fill::CanFill;
 use super::timeline::{ActionWord, StepFile};
 use super::{File, Problems, Time, Word, present, without_default};
 use crate::{
-    Anchor, CellLimits, EventInterface, EventPattern, Name, SeenKind, Span, Start, When,
-    events::{ENCRYPTED, EXCHANGES, Exchange, Kind, NOT_SENT, REPORTS, TIMELINE},
+    Anchor, CellLimits, EventInterface, EventLimit, EventPattern, Name, SeenKind, Span, Start,
+    When,
+    events::{ENCRYPTED, EXCHANGES, Exchange, Kind, NOT_SENT, REPORTS, TIMELINE, limit_rows},
     spanned::Spanned,
     start::in_order,
 };
@@ -103,6 +106,10 @@ pub(super) struct WhenFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "EventInterface", transform = without_default)]
     interface: Option<Spanned<Word<EventInterface>>>,
+    /// Which limit it is, for a row of the kind `limit`.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "EventLimit", transform = without_default)]
+    limit: Option<Spanned<Word<EventLimit>>>,
     /// How often it has to happen before the step begins. Once if absent.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "u32", range(min = 1), extend("default" = 1))]
@@ -300,7 +307,39 @@ impl StepFile {
     }
 }
 
+fn is_of_limit(name: &str) -> bool {
+    limit_rows().any(|rows| rows.names.contains(&name))
+}
+
 impl WhenFile {
+    /// Reports keys that this kind of event does not have.
+    fn check_keys(&self, problems: &mut Problems) {
+        let kind = self.kind.value.0;
+        let peer = self.peer.as_ref().map(|peer| peer.referenced);
+        let interface = self
+            .interface
+            .as_ref()
+            .map(|interface| interface.referenced);
+        let limit = self.limit.as_ref().map(|limit| limit.referenced);
+        let no_report = |key| format!("a report has no `{key}`, only a message has one");
+        let wrong = match kind {
+            SeenKind::Reported => [
+                peer.map(|at| (at, no_report("peer"))),
+                interface.map(|at| (at, no_report("interface"))),
+            ],
+            SeenKind::Limit => {
+                let message = "a limit has no `interface`, use `limit` instead";
+                [None, interface.map(|at| (at, message.to_owned()))]
+            }
+            SeenKind::Sent | SeenKind::Received => [None, None],
+        };
+        let limit = limit.filter(|_| kind != SeenKind::Limit);
+        let limit = limit.map(|at| (at, "only `kind: limit` has a `limit`".to_owned()));
+        for (at, message) in wrong.into_iter().chain([limit]).flatten() {
+            problems.add(at, message);
+        }
+    }
+
     fn event(&self) -> EventPattern {
         let name = |name: &Option<Spanned<Name>>| name.as_ref().map(|name| name.value.clone());
         EventPattern {
@@ -309,6 +348,7 @@ impl WhenFile {
             node: name(&self.node),
             peer: name(&self.peer),
             interface: self.interface.as_ref().map(|found| found.value.0),
+            limit: self.limit.as_ref().map(|limit| limit.value.0),
         }
     }
 }
@@ -424,6 +464,7 @@ impl File {
     pub(super) fn check_starts(&self, problems: &mut Problems) {
         let named = self.named_steps();
         let steps: Vec<_> = self.timeline.iter().collect();
+        let can_fill = OnceCell::new();
         for (_, step) in &steps {
             step.check_start(problems);
             if let Some(other) = step.named()
@@ -433,7 +474,8 @@ impl File {
                 problems.add(other.referenced, message);
             }
             if let Some(when) = &step.when {
-                self.check_event(&when.value, problems);
+                let can_fill = || can_fill.get_or_init(|| CanFill::of(self));
+                self.check_event(&when.value, can_fill, problems);
             }
             if let Some(other) = &step.each_after
                 && let Some(before) = self.timeline.get(&other.value)
@@ -523,7 +565,7 @@ impl File {
     }
 
     /// What kind of node an event with this name is about.
-    fn kind_of_event(&self, name: &Name) -> Option<Kind> {
+    pub(super) fn kind_of_event(&self, name: &Name) -> Option<Kind> {
         if self.groups.contains_key(name) {
             return Some(Kind::Phone);
         }
@@ -548,8 +590,77 @@ impl File {
         Some([shortest.saturating_sub(step.slack()), longest])
     }
 
+    /// What the rows of limits are called that fit. `None` if nothing sets such a limit, which it reports.
+    fn names_at_limits(
+        &self,
+        when: &WhenFile,
+        [node, peer]: [Option<Kind>; 2],
+        can_fill: &CanFill,
+        problems: &mut Problems,
+    ) -> Option<Vec<&'static [&'static str]>> {
+        let limit = when.limit.as_ref().map(|limit| limit.value.0);
+        let rows = limit_rows().filter(|rows| {
+            limit.is_none_or(|limit| limit == rows.limit)
+                && node.is_none_or(|node| node == rows.node)
+                && (peer.is_none() || peer == rows.peer)
+                && self.has(rows.node)
+                && rows.peer.is_none_or(|peer| self.has(peer))
+                && (rows.limit != EventLimit::Xn || self.has_xn())
+        });
+        let mut rows: Vec<_> = rows.collect();
+        let is_possible = !rows.is_empty();
+        let can_be_of_function = rows.iter().any(|rows| rows.limit == EventLimit::Function);
+        let ends = [&when.node, &when.peer].map(|end| end.as_ref().map(|end| &end.value));
+        rows.retain(|rows| can_fill.has(rows, ends));
+        if is_possible && rows.is_empty() {
+            let message = match limit {
+                Some(EventLimit::SessionRate | EventLimit::PhoneRate) => {
+                    "nobody keeps to rates here, because there is neither a contract nor a step \
+                     that sets a rate or gives `flows`"
+                }
+                Some(EventLimit::FlowRate) => {
+                    "no flow here has a rate of its own, neither in a contract nor in a step"
+                }
+                Some(EventLimit::SliceRate) => "no contract here has a `slice_rate`",
+                Some(EventLimit::IncludedData) => {
+                    "no contract here stops phones once their data is used up"
+                }
+                Some(EventLimit::Function) => {
+                    "messages never wait at a function without `time` or `times`, or with \
+                     `at_once: none`"
+                }
+                None if can_be_of_function => {
+                    "nothing sets a limit here that could do anything, neither `limits` nor a step. \
+                     At a function, messages only wait with \
+                     `time` or `times`, and without `at_once: none`"
+                }
+                _ => "nothing sets this limit, neither `limits` nor a step",
+            };
+            problems.add(when.kind.referenced, message.to_owned());
+            return None;
+        }
+        Some(rows.iter().map(|rows| rows.names).collect())
+    }
+
+    /// Whether both ends are the same node, and not two of one group.
+    fn is_alone(&self, when: &WhenFile) -> bool {
+        match (&when.node, &when.peer) {
+            (Some(node), Some(peer)) => {
+                node.value == peer.value
+                    && !self.is_group(&node.value)
+                    && !self.gnb_groups.contains_key(&node.value)
+            }
+            _ => false,
+        }
+    }
+
     /// Reports an event that no node in this file can have.
-    fn check_event(&self, when: &WhenFile, problems: &mut Problems) {
+    fn check_event<'a>(
+        &self,
+        when: &WhenFile,
+        can_fill: impl FnOnce() -> &'a CanFill,
+        problems: &mut Problems,
+    ) {
         if let Some(nth) = when.nth.as_ref().filter(|nth| nth.value == 0) {
             let message = "`nth` has to be more than zero".to_owned();
             problems.add(nth.referenced, message);
@@ -566,16 +677,14 @@ impl File {
         }
         let [node, peer] = kinds;
         let is_kind = |wanted: Option<Kind>, kind| wanted.is_none_or(|wanted| wanted == kind);
-        let known: Vec<_> = if when.kind.value.0 == SeenKind::Reported {
-            for (key, place) in [
-                ("peer", when.peer.as_ref().map(|peer| peer.referenced)),
-                ("interface", when.interface.as_ref().map(|it| it.referenced)),
-            ] {
-                if let Some(at) = place {
-                    let message = format!("a report has no `{key}`, only a message has one");
-                    problems.add(at, message);
-                }
-            }
+        let seen = when.kind.value.0;
+        when.check_keys(problems);
+        let known: Vec<_> = if seen == SeenKind::Limit {
+            let Some(known) = self.names_at_limits(when, kinds, can_fill(), problems) else {
+                return;
+            };
+            known
+        } else if seen == SeenKind::Reported {
             let reports = REPORTS.iter();
             let reports =
                 reports.filter(|reports| is_kind(node, reports.node) && self.has(reports.node));
@@ -583,7 +692,7 @@ impl File {
         } else {
             let interface = when.interface.as_ref().map(|found| found.value.0);
             let fits = |exchange: &&Exchange| {
-                let [one, other] = if when.kind.value.0 == SeenKind::Sent {
+                let [one, other] = if seen == SeenKind::Sent {
                     [exchange.from, exchange.to]
                 } else {
                     [exchange.to, exchange.from]
@@ -601,22 +710,14 @@ impl File {
                 .map(|exchange| exchange.names)
                 .collect()
         };
-        let is_alone = match (&when.node, &when.peer) {
-            (Some(node), Some(peer)) => {
-                node.value == peer.value
-                    && !self.is_group(&node.value)
-                    && !self.gnb_groups.contains_key(&node.value)
-            }
-            _ => false,
-        };
-        if known.is_empty() || is_alone {
+        if known.is_empty() || self.is_alone(when) {
             let message = "no such event can happen between these nodes in this scenario";
             problems.add(when.kind.referenced, message.to_owned());
             return;
         }
         let Some(name) = &when.name else { return };
         let mut names: Vec<_> = known.concat();
-        if when.kind.value.0 == SeenKind::Sent || !self.can_limit_cells() {
+        if seen == SeenKind::Sent || !self.can_limit_cells() {
             names.retain(|name| *name != NOT_SENT);
         }
         if names.contains(&name.value.as_str()) {
@@ -624,7 +725,7 @@ impl File {
         }
         names.sort_unstable();
         names.dedup();
-        let is_message = when.kind.value.0 != SeenKind::Reported;
+        let is_message = matches!(seen, SeenKind::Sent | SeenKind::Received);
         let interface = when.interface.as_ref().map(|found| found.value.0);
         let is_encrypted = is_message
             && interface.is_none_or(|interface| interface == EventInterface::N1)
@@ -638,6 +739,11 @@ impl File {
             format!(
                 "{} is always encrypted, so its row in the event tables has no name. Wait for a \
                  report instead, such as `{{kind: reported, name: Registered}}`",
+                name.value
+            )
+        } else if seen == SeenKind::Reported && is_of_limit(&name.value) {
+            format!(
+                "{} is about a limit, so wait for it with `kind: limit`",
                 name.value
             )
         } else if names.is_empty() {

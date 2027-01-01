@@ -120,10 +120,7 @@ impl Hook<AnyNode> for Between {
     }
 
     fn observe(&mut self, event: &RunEvent<'_, Message, Timer, Event>) -> bool {
-        // No step can wait for what a limit does yet.
-        if !matches!(event.kind, EventKind::Reported(Event::Limit(_))) {
-            self.timeline.observe(event);
-        }
+        self.timeline.observe(event);
         let is_excused = self.expected.observe(event);
         match &event.kind {
             EventKind::Reported(Event::Phone(ue::Event::Measured { sinr, second, .. })) => {

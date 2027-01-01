@@ -626,9 +626,11 @@ pub enum Event {
         /// How important the other one is.
         other: ArpPriority,
     },
-    /// The cell carries less than before, and the gNB can no longer keep the guaranteed rate of a flow. It
-    /// treats it as one without.
+    /// The cell carries less than before, or a data session came back from the second gNB of its phone, and the gNB
+    /// cannot keep the guaranteed rate of a flow. It treats it as one without.
     RateNotKept {
+        /// Where there is no room for it.
+        full: Room,
         /// The phone.
         phone: NodeId,
         /// The data session.

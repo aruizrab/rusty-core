@@ -2,14 +2,16 @@
 
 use std::time::Duration;
 
+use rusty_core_gnb as gnb;
 use rusty_core_node::{EventId, EventKind, Input, NodeId, Observed, RunEvent, Time};
 use rusty_core_scenario::{
-    Anchor, EventInterface, EventPattern, Name, Scenario, SeenKind, Span, Step, When,
+    Anchor, EventInterface, EventLimit, EventPattern, Name, Scenario, SeenKind, Span, Step, When,
 };
 use rusty_core_types::collections::BTreeMap;
+use rusty_core_upf as upf;
 use serde::{Deserialize, Serialize};
 
-use crate::{Event, Message, SetupError, Timer, timeline::Row};
+use crate::{Event, LimitEvent, Message, SetupError, Timer, timeline::Row};
 
 /// The steps that have not begun yet, and what they wait for. It is saved with the run.
 ///
@@ -537,6 +539,7 @@ impl Watch {
             && is_one(self.node, Some(seen.node))
             && is_one(self.peer, seen.peer)
             && (self.event.interface.is_none() || self.event.interface == seen.interface)
+            && (self.event.limit.is_none() || self.event.limit == seen.limit)
             && (self.event.name.is_none() || self.event.name.as_deref() == seen.name())
     }
 }
@@ -547,6 +550,7 @@ struct Seen<'a> {
     node: NodeId,
     peer: Option<NodeId>,
     interface: Option<EventInterface>,
+    limit: Option<EventLimit>,
     what: What<'a>,
 }
 
@@ -564,12 +568,43 @@ impl<'a> Seen<'a> {
             EventKind::Input(Input::Message { from, message }) => {
                 (SeenKind::Received, from, message)
             }
+            // The arrival says how long a message waited.
+            EventKind::Reported(Event::Limit(LimitEvent::Waited { .. })) => return None,
             EventKind::Reported(report) => {
+                let (kind, peer, limit) = match report {
+                    Event::Limit(event) => {
+                        (SeenKind::Limit, event.peer(), event.limit().in_words())
+                    }
+                    Event::Gnb(gnb::Event::Full | gnb::Event::Free) => {
+                        (SeenKind::Limit, None, Some(EventLimit::Phones))
+                    }
+                    // Only a gNB says whose packets they are.
+                    Event::Gnb(gnb::Event::AboveRate { phone, rate, .. }) => {
+                        let limit = match rate {
+                            gnb::Rate::Phone => EventLimit::PhoneRate,
+                            gnb::Rate::Sessions => EventLimit::SessionRate,
+                            gnb::Rate::Flow(_) => EventLimit::FlowRate,
+                            gnb::Rate::Slice => EventLimit::SliceRate,
+                        };
+                        (SeenKind::Limit, Some(*phone), Some(limit))
+                    }
+                    Event::Upf(upf::Event::AboveRate { flow: Some(_), .. }) => {
+                        (SeenKind::Limit, None, Some(EventLimit::FlowRate))
+                    }
+                    Event::Upf(upf::Event::Stopped { .. }) => {
+                        (SeenKind::Limit, None, Some(EventLimit::IncludedData))
+                    }
+                    _ if report.is_above_rate() => {
+                        (SeenKind::Limit, None, Some(EventLimit::SessionRate))
+                    }
+                    _ => (SeenKind::Reported, None, None),
+                };
                 return Some(Self {
-                    kind: SeenKind::Reported,
+                    kind,
                     node: event.node,
-                    peer: None,
+                    peer,
                     interface: None,
+                    limit,
                     what: What::Named(Some(report.name()?)),
                 });
             }
@@ -580,6 +615,7 @@ impl<'a> Seen<'a> {
             node: event.node,
             peer: Some(peer),
             interface: Some(message.without_keys().interface()),
+            limit: None,
             what: What::Message(message),
         })
     }

@@ -46,7 +46,8 @@ pub use contracts::{
     Contract, ContractMix, Contracts, FirstRenewal, Flow, IncludedData, Rates, Then,
 };
 pub use events::{
-    EXCHANGES, EventInterface, EventPattern, Exchange, Kind, REPORTS, Reports, SeenKind,
+    EXCHANGES, EventInterface, EventLimit, EventPattern, Exchange, Kind, LimitRows, REPORTS,
+    Reports, SeenKind, limit_rows,
 };
 pub use faults::{FaultInterface, MessageEffect, MessageFault};
 pub use file::{Added, Growth, OpenScenario, duration};
