@@ -12,6 +12,9 @@ pub(crate) struct Absences {
     until: BTreeMap<NodeId, Option<Time>>,
     /// When those last registered without being told to shortly before.
     caught_up: BTreeMap<NodeId, Time>,
+    /// Those that may still lack what they were told to do meanwhile, with the moment in which they were told to register
+    /// while they heard a gNB. Then that is over, as soon as they have dropped everything.
+    behind: BTreeMap<NodeId, Option<Time>>,
     /// How many of their pings had no answer because of it.
     pings: BTreeMap<NodeId, u64>,
 }
@@ -19,11 +22,26 @@ pub(crate) struct Absences {
 impl Absences {
     pub(crate) fn begin(&mut self, phone: NodeId) {
         self.until.insert(phone, None);
+        self.behind.insert(phone, None);
     }
 
     /// Also if it only lost its connection, and may hear another gNB at once.
     pub(crate) fn end(&mut self, phone: NodeId, now: Time) {
         self.until.insert(phone, Some(now));
+        self.behind.insert(phone, None);
+    }
+
+    /// The phone is told to register, and hears a gNB.
+    pub(crate) fn starts_anew(&mut self, phone: NodeId, now: Time) {
+        if let Some(behind) = self.behind.get_mut(&phone) {
+            *behind = Some(now);
+        }
+    }
+
+    /// Whether one can be why the phone could not do what it was told.
+    pub(crate) fn is_behind(&self, phone: NodeId, now: Time) -> bool {
+        let behind = self.behind.get(&phone);
+        behind.is_some_and(|anew| anew.is_none_or(|anew| anew == now))
     }
 
     pub(crate) fn had_one(&self, phone: NodeId) -> bool {
@@ -46,8 +64,10 @@ impl Absences {
     }
 
     /// A ping of the phone had no answer, or could not be sent.
-    pub(crate) fn ping_failed(&mut self, phone: NodeId, now: Time) {
-        if self.touches_ping(phone, now) {
+    pub(crate) fn ping_failed(&mut self, phone: NodeId, is_sent: bool, now: Time) {
+        // Its data session can open long after the last one. Whether it is open at the end is checked.
+        let is_too_early = !is_sent && self.is_behind(phone, now);
+        if is_too_early || self.touches_ping(phone, now) {
             *self.pings.entry(phone).or_default() += 1;
         }
     }

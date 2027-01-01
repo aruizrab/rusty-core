@@ -1,5 +1,7 @@
 //! What stands between the nodes of a run.
 
+use rusty_core_codec::traffic::Departure;
+use rusty_core_gnb::{self as gnb, Uplink};
 use rusty_core_node::{EventKind, Input, NodeId, RunEvent, Time};
 use rusty_core_sim::{
     Action, Carried, Hook, Interference, Nodes, Released, Report, Reports, Sending, Tampering,
@@ -55,10 +57,11 @@ impl Hook<AnyNode> for Between {
         &mut self,
         now: Time,
         at: Time,
-        carried: Carried<Message>,
+        mut carried: Carried<Message>,
         nodes: &dyn Nodes<AnyNode>,
         reports: &mut Reports<'_, Event>,
     ) -> Option<(Time, Carried<Message>)> {
+        note_departure(now, carried.from, &mut carried.message);
         self.limits.leave(now, at, carried, nodes, reports)
     }
 
@@ -143,10 +146,17 @@ impl Hook<AnyNode> for Between {
                 self.expected.absences.end(event.node, event.time);
             }
             EventKind::Reported(Event::Phone(
-                ue::Event::PingNotAnswered { .. } | ue::Event::PingNotSent { .. },
+                report @ (ue::Event::PingNotAnswered { .. } | ue::Event::PingNotSent { .. }),
             )) => {
-                self.expected.absences.ping_failed(event.node, event.time);
+                let is_sent = matches!(report, ue::Event::PingNotAnswered { .. });
+                let absences = &mut self.expected.absences;
+                absences.ping_failed(event.node, is_sent, event.time);
             }
+            EventKind::Reported(Event::Gnb(gnb::Event::PhoneReleased {
+                phone,
+                reason: gnb::ReleaseReason::PhoneSilent,
+                ..
+            })) => self.limits.lost(event.time, event.node, *phone),
             EventKind::Reported(report) if report.is_above_rate() => {
                 self.expected.has_dropped = true;
             }
@@ -167,4 +177,17 @@ impl Hook<AnyNode> for Between {
     fn report(&mut self) -> Vec<Report<Event>> {
         self.measurements.report(&mut self.limits)
     }
+}
+
+/// Notes when user packets begin their way between a UPF and a phone, so that the measurements know how long it took.
+fn note_departure(now: Time, from: NodeId, message: &mut Message) {
+    let (departure, session, stands_for) = match message {
+        // One that a gNB or a UPF only passes on has set out before.
+        Message::N3(datagram) => (&mut datagram.departure, None, datagram.stands_for),
+        Message::Uplink(Uplink::Data {
+            session, packet, ..
+        }) => (&mut packet.departure, Some(*session), packet.stands_for),
+        _ => return,
+    };
+    departure.get_or_insert_with(|| Box::new(Departure::new(from, session, now, stands_for)));
 }

@@ -22,6 +22,7 @@ use super::moves::{Nowhere, ToFile};
 use super::radio::{AreaFile, MobilityFile, Points, PositionFile, Speed};
 use super::spread::{StageFile, check_more_than_zero};
 use super::start::{SpanFile, WhenFile, Window, Windows};
+use super::traffic::{self, NewTrafficFile, TrafficFile};
 use super::user_plane::{Gnbs, chosen_server};
 use super::values::{FiveQiNumber, Rate, ServingPriority, Size, TacText};
 use super::who::{Filter, Known, Link, Members, Names, WhoFile};
@@ -30,9 +31,9 @@ use super::{
     place, present, without_default,
 };
 use crate::{
-    Action, Decibels, FaultInterface, FlowChange, LimitChange, LinkLimits, MessageEffect,
-    MessageFault, Misbehavior, MisbehaviorKind, Name, OpenSession, PhoneRate, Ping, PolicyChange,
-    ProfileName, SessionType, Spread, Step, What, Who, Withdrawal,
+    Action, Decibels, FaultInterface, FlowChange, GroupTraffic, LimitChange, Limited, LinkLimits,
+    MessageEffect, MessageFault, Misbehavior, MisbehaviorKind, Name, OpenSession, PhoneRate, Ping,
+    PolicyChange, ProfileName, SessionType, Spread, Step, What, Who, Withdrawal,
     events::Kind,
     faults::{DATA_NETWORK, EIR, FUNCTIONS, NSSF, PCF, UPF},
     spanned::Spanned,
@@ -41,8 +42,8 @@ use crate::{
 /// The time between two messages of a phone that misbehaves only once does not matter.
 const ONLY_ONCE: Duration = Duration::from_millis(100);
 
-const ENDING: &str = "`vanish`, `fail`, `disconnect`, `weaken`, `drop`, `delay`, `change`, `duplicate`, \
-                      `withdraw_slice`, `change_policy` and `change_limits`";
+const ENDING: &str = "`vanish`, `change_traffic`, `fail`, `disconnect`, `weaken`, `drop`, `delay`, `change`, \
+                      `duplicate`, `withdraw_slice`, `change_policy` and `change_limits`";
 
 /// What the keys for many phones or gNBs belong to.
 const OF_MANY: &str = "what phones do, and to `restart`, `disconnect`, `fail` and `weaken`";
@@ -107,9 +108,9 @@ pub(super) struct StepFile {
     #[schemars(with = "ActionWord")]
     pub(super) action: Spanned<Word<ActionWord>>,
     /// After how long it is undone: messages are safe again, a slice comes back, a policy ends. Each
-    /// phone that vanished registers again, each gNB that failed starts again, and each that lost its
-    /// link to the AMF gets it back, counted from its own turn. It can be a
-    /// range. Until the end of the run if absent.
+    /// phone that vanished registers again or has the traffic of before, each gNB that failed starts
+    /// again, and each that lost its link to the AMF gets it back, counted from its own turn. It can
+    /// be a range. Until the end of the run if absent.
     #[serde(default, rename = "for", deserialize_with = "present")]
     #[schemars(with = "SpanFile", transform = without_default)]
     pub(super) lasts: Option<Spanned<SpanFile>>,
@@ -150,10 +151,15 @@ pub(super) struct StepFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "bool", extend("default" = false))]
     keeps_keys: Option<Spanned<bool>>,
-    /// The server that has to answer a `ping`, by its name in `servers`. If absent, `internet`.
+    /// The server that has to answer a `ping`, or with which phones exchange the traffic of
+    /// `change_traffic`, by its name in `servers`. If absent, `internet`.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Name", extend("default" = DATA_NETWORK))]
     server: Option<Spanned<Name>>,
+    /// What phones send and get after `change_traffic`: streams by name as in a group, or `none`.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "NewTrafficFile", transform = without_default)]
+    pub(super) traffic: Option<Spanned<NewTrafficFile>>,
     /// Where `move` sends the phones: a position or an area, in which each goes to a random place.
     /// They stay there. Or the gNB to which `hand_over` brings them.
     #[serde(default, deserialize_with = "present")]
@@ -347,6 +353,9 @@ impl<'de> Deserialize<'de> for ByFile {
             }
 
             fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<ByFile, E> {
+                if text.ends_with("dB") {
+                    return Err(E::custom("write dB without the unit, such as 20"));
+                }
                 let time = Time::try_from(text.to_owned()).map_err(E::custom)?;
                 Ok(ByFile::Later(time))
             }
@@ -432,6 +441,11 @@ pub(super) enum ActionWord {
     Ping,
     /// The phone moves in another way, or to another place. It starts from where it is.
     Move,
+    /// The phone has other traffic, or none, in place of its own. It stays so until `for` is over, or
+    /// until another `change_traffic` or `resume_habits`, also if it leaves and comes back.
+    ChangeTraffic,
+    /// The phone goes on with its own traffic, where that would be by now if no step had changed it.
+    ResumeHabits,
     /// The gNB of the phone hands it over to another one, whatever the phone hears (TS 23.502
     /// §4.9.1).
     HandOver,
@@ -526,6 +540,8 @@ impl ActionWord {
             | Self::NetworkCloseSession
             | Self::Ping
             | Self::Move
+            | Self::ChangeTraffic
+            | Self::ResumeHabits
             | Self::HandOver
             | Self::AddData
             | Self::UseUpData
@@ -569,7 +585,7 @@ impl ActionWord {
 
     /// Whether `for` can undo it.
     const fn can_end(self) -> bool {
-        matches!(self, Self::Vanish)
+        matches!(self, Self::Vanish | Self::ChangeTraffic)
             || matches!(
                 self.is_for(),
                 For::Links | For::Gnbs | For::Function(_) | For::Limits
@@ -672,8 +688,14 @@ impl StepFile {
             (
                 "server",
                 place(self.server.as_ref()),
-                word == ActionWord::Ping,
-                "`ping`, and to groups",
+                matches!(word, ActionWord::Ping | ActionWord::ChangeTraffic),
+                "`ping`, `change_traffic`, and the traffic of phones, groups and profiles",
+            ),
+            (
+                "traffic",
+                place(self.traffic.as_ref()),
+                word == ActionWord::ChangeTraffic,
+                "`change_traffic`, phones, groups and profiles",
             ),
             (
                 "session_type",
@@ -776,6 +798,9 @@ impl StepFile {
         if matches!(word, ActionWord::Delay | ActionWord::Weaken) && self.by.is_none() {
             problems.add(at, "this step needs the key `by`".to_owned());
         }
+        if word == ActionWord::ChangeTraffic {
+            self.check_new_traffic(problems);
+        }
         for rates in [&self.session_rate, &self.phone_rate].into_iter().flatten() {
             if changes && rates.value.uplink.is_none() && rates.value.downlink.is_none() {
                 let message = "this changes nothing, so add `uplink` or `downlink`";
@@ -816,6 +841,42 @@ impl StepFile {
                            `flows`";
             problems.add(at, message.to_owned());
         }
+    }
+
+    fn check_new_traffic(&self, problems: &mut Problems) {
+        let Some(traffic) = &self.traffic else {
+            let message = "this step needs the key `traffic`, with streams or `none`";
+            problems.add(self.action.referenced, message.to_owned());
+            return;
+        };
+        match (traffic.value.streams(), &self.server) {
+            (Some(streams), _) => traffic::check((traffic.referenced, streams), problems),
+            (None, Some(server)) => {
+                let message = "there is no traffic with a server, so leave this out".to_owned();
+                problems.add(server.referenced, message);
+            }
+            (None, None) => {}
+        }
+    }
+
+    /// Reports streams in data sessions that nobody ever opens.
+    fn check_new_sessions(&self, opened: &BTreeSet<PduSessionId>, problems: &mut Problems) {
+        let streams = self
+            .new_streams()
+            .filter(|_| self.word() == ActionWord::ChangeTraffic);
+        let sessions = streams
+            .into_iter()
+            .flat_map(|(_, it)| traffic::sessions(it));
+        for (at, session) in sessions.filter(|(_, session)| !opened.contains(session)) {
+            let message = format!("nobody opens data session {session}, so this sends nothing");
+            problems.add(at, message);
+        }
+    }
+
+    /// The streams that phones have after it, if there are any.
+    pub(super) fn new_streams(&self) -> Option<(Location, &TrafficFile)> {
+        let traffic = self.traffic.as_ref()?;
+        Some((traffic.referenced, traffic.value.streams()?))
     }
 
     /// Reports numbers with which the step, or the key itself, would never do anything.
@@ -919,6 +980,16 @@ impl StepFile {
             ActionWord::CloseSession => Action::CloseSession(self.session()),
             ActionWord::NetworkCloseSession => Action::NetworkCloseSession(self.session()),
             ActionWord::Move => Action::Move(self.movement()?),
+            ActionWord::ChangeTraffic => {
+                let streams = self.traffic.as_ref()?.value.streams();
+                Action::ChangeTraffic(streams.map(|streams| GroupTraffic {
+                    streams: traffic::streams(streams),
+                    // Each phone sends as much of it as of its own.
+                    real_percent: 100,
+                    server: chosen_server(self.server.clone()),
+                }))
+            }
+            ActionWord::ResumeHabits => Action::ResumeHabits,
             ActionWord::Ping => Action::Ping(Ping {
                 session: self.session(),
                 server: chosen_server(self.server.clone()),
@@ -1163,6 +1234,7 @@ impl File {
         let mut known = Ways::default();
         let mut nowhere = Nowhere::default();
         let mut waits = BTreeMap::new();
+        let opened = self.opened_sessions();
         for (name, step) in &self.timeline {
             let window = windows.get(name).copied();
             if let Some(message) = window.and_then(|window| window.misses(self.stop.at.0)) {
@@ -1185,6 +1257,7 @@ impl File {
             if let Some(window) = window {
                 self.check_spread(step, &window, problems);
                 self.check_ping(step, &mut known, problems);
+                step.check_new_sessions(&opened, problems);
                 self.check_waits(step, &window, &first_registrations, &mut waits, problems);
             }
         }
@@ -1192,13 +1265,27 @@ impl File {
         self.check_data_steps(problems);
     }
 
-    /// Reports a ping to a server to which there is no way. If the step is for some of many, that
-    /// is so only if none of them has one.
+    /// The data sessions that some step opens, or that some phones open by themselves.
+    fn opened_sessions(&self) -> BTreeSet<PduSessionId> {
+        let steps = self.timeline.values();
+        let by_steps = steps.filter(|step| step.word() == ActionWord::OpenSession);
+        let mut opened: BTreeSet<_> = by_steps.map(StepFile::session).gather();
+        let profiles = self.profiles.values().map(|profile| &profile.value);
+        let mut all = self.groups.values().map(|group| &group.own).chain(profiles);
+        if all.any(|keys| keys.open_session_after.is_some()) {
+            opened.insert(DEFAULT_SESSION);
+        }
+        opened
+    }
+
+    /// Reports a ping or traffic to a server to which there is no way. If the step is for some of many,
+    /// that is so only if none of them has one.
     ///
     /// Many steps can name the same large group, or be for the same phones, so `known` keeps what
     /// was found for the steps before.
     fn check_ping<'a>(&'a self, step: &'a StepFile, known: &mut Ways<'a>, problems: &mut Problems) {
-        if step.word() != ActionWord::Ping {
+        let is_traffic = step.word() == ActionWord::ChangeTraffic && step.new_streams().is_some();
+        if step.word() != ActionWord::Ping && !is_traffic {
             return;
         }
         let server = step.server.as_ref();
@@ -1495,6 +1582,8 @@ impl File {
         } = self.usual_limits();
         let is_function = |name: &Name| self.function(name).is_some();
         let none = LinkLimits::default();
+        // Many steps can be about the same links.
+        let mut user_plane = BTreeMap::new();
         let own: BTreeMap<_, _> = (self.gnbs.iter())
             .map(|(name, gnb)| (name, gnb.limits(&usual)))
             .gather();
@@ -1536,42 +1625,96 @@ impl File {
                     from,
                     to,
                 } => {
-                    let of_gnbs = match interface {
-                        FaultInterface::N2 | FaultInterface::N3 => [from, to],
-                        FaultInterface::Xn => [from, None],
-                        _ => {
-                            let usual = usual.links.get(&interface).unwrap_or(&none);
-                            limits.check_values(
-                                "this link",
-                                Usual::Link(usual),
-                                may_get_rate,
-                                problems,
-                            );
-                            [None; 2]
-                        }
-                    };
-                    let is_named = |name: &&Name| of_gnbs.contains(&Some(*name));
-                    let has_name = own.keys().any(&is_named);
-                    let has_gnb = matches!(
-                        interface,
-                        FaultInterface::N2 | FaultInterface::N3 | FaultInterface::Xn
-                    );
-                    for (name, own) in own.iter().filter(|_| has_gnb) {
-                        if has_name && !is_named(name) {
-                            continue;
-                        }
-                        let own = own.links.get(&interface).unwrap_or(&none);
+                    let ends = [from, to];
+                    let mut found = Problems::default();
+                    let mut check = |of: &dyn fmt::Display, usual: &LinkLimits| {
+                        limits.check_values(of, Usual::Link(usual), may_get_rate, &mut found);
                         // What is wrong for one is wrong for the step.
-                        let mut found = Problems::default();
-                        let of = format!("this link of {name}");
-                        limits.check_values(&of, Usual::Link(own), may_get_rate, &mut found);
-                        if !found.is_empty() {
-                            problems.append(found);
-                            break;
+                        found.is_empty()
+                    };
+                    match interface {
+                        FaultInterface::N2 | FaultInterface::Xn => {
+                            let senders = if interface == FaultInterface::Xn {
+                                &ends[..1]
+                            } else {
+                                &ends
+                            };
+                            for name in at_ends(own.keys().copied(), senders) {
+                                let own = own.get(name).and_then(|own| own.links.get(&interface));
+                                if !check(&format!("this link of {name}"), own.unwrap_or(&none)) {
+                                    break;
+                                }
+                            }
                         }
+                        FaultInterface::N3 | FaultInterface::N4 | FaultInterface::N6 => {
+                            // One that is wrong is enough.
+                            let links = (user_plane.entry((interface, ends)))
+                                .or_insert_with(|| self.user_plane_links(&usual, interface, &ends));
+                            let _ = links.iter().all(|(ends, usual)| check(ends, usual));
+                        }
+                        _ => {
+                            check(&"this link", usual.links.get(&interface).unwrap_or(&none));
+                        }
+                    }
+                    problems.append(found);
+                }
+            }
+        }
+    }
+
+    /// The links on this interface of UPFs that a step changes, with what they usually have, and between whom they are
+    /// if the file says which UPFs there are. There can be very many, so of those of which a step can say the same,
+    /// only one. If there is none between such nodes, as if each were connected to each.
+    fn user_plane_links<'a>(
+        &'a self,
+        usual: &Limited,
+        interface: FaultInterface,
+        ends: &[Option<&Name>],
+    ) -> Vec<(LinkEnds<'a>, LinkLimits)> {
+        let all: Vec<_> = self.upfs().into_iter().flatten().collect();
+        let changed = at_ends(all.iter().map(|(name, _)| *name), ends);
+        let changed: BTreeSet<_> = changed.into_iter().collect();
+        let of_upfs = all.into_iter().filter(|(name, _)| changed.contains(name));
+        let of_upfs = of_upfs.map(|(name, upf)| (Some(name), Some(&upf.value)));
+        let of_upfs = of_upfs.map(|(name, upf)| (name, Self::usual_link(usual, interface, upf)));
+        let mut upfs: Vec<_> = of_upfs.collect();
+        if upfs.is_empty() {
+            upfs.push((None, Self::usual_link(usual, interface, None)));
+        }
+        let gnbs = match interface {
+            FaultInterface::N3 => at_ends(self.gnbs.keys(), ends),
+            _ => Vec::new(),
+        };
+        let mut named = ends.iter().copied().flatten();
+        let server = named.find(|name| self.is_server(name.as_str()));
+        let links = |only_connected: bool| {
+            let is_connected = |upf: Option<&Name>, other: &Name| {
+                !only_connected || upf.is_none_or(|upf| self.is_connected(upf, other))
+            };
+            let mut links = Vec::new();
+            for &(upf, of_upf) in &upfs {
+                if interface != FaultInterface::N3 {
+                    if server.is_none_or(|server| is_connected(upf, server)) {
+                        add_unlike(&mut links, LinkEnds { gnb: None, upf }, of_upf);
+                    }
+                    continue;
+                }
+                for &name in &gnbs {
+                    if is_connected(upf, name) {
+                        let gnb = self.gnbs.get(name);
+                        let link = gnb.map_or(of_upf, |gnb| gnb.n3_limits(of_upf));
+                        let gnb = Some(name);
+                        add_unlike(&mut links, LinkEnds { gnb, upf }, link);
                     }
                 }
             }
+            links
+        };
+        let connected = links(true);
+        if connected.is_empty() {
+            links(false)
+        } else {
+            connected
         }
     }
 
@@ -1605,4 +1748,50 @@ impl File {
             |area, place| format!("tracking area {area} is already {place}"),
         );
     }
+}
+
+/// Between whom a link of the user plane is, as far as the file says so.
+struct LinkEnds<'a> {
+    gnb: Option<&'a Name>,
+    upf: Option<&'a Name>,
+}
+
+impl fmt::Display for LinkEnds<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match (self.gnb, self.upf) {
+            (Some(gnb), Some(upf)) => write!(f, "the link between {gnb} and {upf}"),
+            (Some(name), None) | (None, Some(name)) => write!(f, "this link of {name}"),
+            (None, None) => f.write_str("this link"),
+        }
+    }
+}
+
+/// Adds a link unless a step is right for it if it is right for one that is there. That only depends on which numbers
+/// there are, and on the shortest queue. So there are never more than eight.
+fn add_unlike<'a>(
+    links: &mut Vec<(LinkEnds<'a>, LinkLimits)>,
+    ends: LinkEnds<'a>,
+    limits: LinkLimits,
+) {
+    let has = |limits: &LinkLimits| {
+        let LinkLimits { rate, delay, queue } = limits;
+        (rate.is_some(), delay.is_some(), queue.is_some())
+    };
+    match links
+        .iter_mut()
+        .find(|(_, known)| has(known) == has(&limits))
+    {
+        Some(known) if limits.queue < known.1.queue => *known = (ends, limits),
+        Some(_) => {}
+        None => links.push((ends, limits)),
+    }
+}
+
+/// Those of these names that are at one of the ends, or all of them if none is.
+fn at_ends<'a>(names: impl Iterator<Item = &'a Name>, ends: &[Option<&Name>]) -> Vec<&'a Name> {
+    let all: Vec<_> = names.collect();
+    let found = all.iter().copied();
+    let found = found.filter(|name| ends.contains(&Some(name)));
+    let found: Vec<_> = found.collect();
+    if found.is_empty() { all } else { found }
 }

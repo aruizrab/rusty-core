@@ -160,6 +160,10 @@ fn rejects_wrong_details_of_a_weaker_gnb() {
             "`by` has to be a whole number of dB here, such as 20",
         ),
         (
+            "who: gnb-1, do: weaken, by: 20dB",
+            "write dB without the unit, such as 20",
+        ),
+        (
             "who: gnb-1, do: weaken, by: 101",
             "`by` can be at most 100 dB, which is more than enough to silence a gNB",
         ),
@@ -249,7 +253,7 @@ fn says_which_steps_show_themselves() {
 #[test]
 fn rejects_keys_that_are_missing_or_mean_nothing() {
     let links = "only belongs to `drop`, `delay`, `change` and `duplicate`";
-    let ending = "only belongs to `vanish`, `fail`, `disconnect`, `weaken`, `drop`, `delay`, `change`, `duplicate`, `withdraw_slice`, `change_policy` and `change_limits`";
+    let ending = "only belongs to `vanish`, `change_traffic`, `fail`, `disconnect`, `weaken`, `drop`, `delay`, `change`, `duplicate`, `withdraw_slice`, `change_policy` and `change_limits`";
     for (step, word, message) in [
         (
             "at: 1s, do: drop",

@@ -69,7 +69,7 @@ impl Load {
     /// The same for a rate.
     pub(super) fn traffic(self) -> Example {
         Example {
-            over_ns: u64::try_from(self.over.as_nanos()).unwrap_or(u64::MAX),
+            over_ns: u32::try_from(self.over.as_nanos()).unwrap_or(u32::MAX),
             ..self.amount.into()
         }
     }
@@ -101,7 +101,7 @@ const fn one(octets: u64) -> Amount {
 }
 
 fn over(stands_for: Option<Example>) -> Duration {
-    Duration::from_nanos(stands_for.map_or(0, |example| example.over_ns))
+    Duration::from_nanos(stands_for.map_or(0, |example| example.over_ns.into()))
 }
 
 /// The octets of each packet but the last, which can be smaller.
@@ -139,13 +139,14 @@ pub(super) fn cut(message: &mut Message, header: u64, before: u64, octets: u64) 
     } else {
         left
     };
+    let packets_before = u32::try_from(packets_before).unwrap_or(u32::MAX);
     example.before = example.before.saturating_add(packets_before);
 }
 
 /// The packets of a burst went through a limit over this time.
 pub(super) fn sent_over(message: &mut Message, over: Duration) {
     if let Some(example) = stands_for_mut(message).and_then(Option::as_mut) {
-        example.over_ns = u64::try_from(over.as_nanos()).unwrap_or(u64::MAX);
+        example.over_ns = u32::try_from(over.as_nanos()).unwrap_or(u32::MAX);
     }
 }
 
@@ -216,6 +217,7 @@ mod tests {
         Message::N6(IpPacket {
             octets: vec![0; 60],
             stands_for: Some(amount.into()),
+            departure: None,
         })
     }
 
@@ -235,7 +237,7 @@ mod tests {
                     let octets = part.min(load.octets() - before);
                     cut(&mut message, header, before, octets);
                     let example = stands_for(&message).unwrap();
-                    assert_eq!(example.before, sum.packets);
+                    assert_eq!(u64::from(example.before), sum.packets);
                     sum.packets += example.amount.packets;
                     sum.octets += example.amount.octets;
                     before += octets;

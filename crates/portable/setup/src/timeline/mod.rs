@@ -34,7 +34,7 @@ use crate::{
     AnyNode, Between, Event, Expected, Faults, Message, SetupError, Timer,
     changes::{Changes, Setting},
     core::AMF,
-    expected::Contact,
+    expected::{Contact, Reach},
     flows::PhoneKinds,
     limits::Limits,
     simulation::gnb_node,
@@ -442,6 +442,8 @@ enum Happens {
     Opens(NodeId, Option<EventId>),
     /// This phone or gNB comes back, or a link to the AMF, which the step with this number took away.
     Returns(NodeId, u32),
+    /// This phone has the traffic again that it had before the step with this number.
+    TrafficReturns(NodeId, u32),
     /// Phones notice which gNBs went off or on.
     Noticed,
     /// The AMF notices that this gNB is silent, which failed at that time.
@@ -651,6 +653,7 @@ impl Timeline {
                 | Happens::Ends(_)
                 | Happens::Opens(..)
                 | Happens::Returns(..)
+                | Happens::TrafficReturns(..)
                 | Happens::Noticed
                 | Happens::N2Silent(..)
                 | Happens::Stops => {}
@@ -677,6 +680,7 @@ impl Timeline {
             | Happens::Ends(_)
             | Happens::Opens(..)
             | Happens::Returns(..)
+            | Happens::TrafficReturns(..)
             | Happens::Noticed
             | Happens::N2Silent(..)
             | Happens::Stops => None,
@@ -762,6 +766,9 @@ impl Timeline {
                         self.opening.remove(&phone);
                         self.tell(phone, &habit(), cause, (nodes, expected));
                     }
+                }
+                Happens::TrafficReturns(phone, step) => {
+                    return self.end_traffic(phone, step, nodes);
                 }
                 Happens::Returns(node, step) => {
                     // Unless another step said meanwhile what the phone does, or changed the same.
@@ -1323,6 +1330,27 @@ impl Timeline {
         }
     }
 
+    /// The step does not change the traffic of this phone any more. Nothing is undone if another step has
+    /// already ended that.
+    fn end_traffic(
+        &mut self,
+        phone: NodeId,
+        number: u32,
+        nodes: &dyn Nodes<AnyNode>,
+    ) -> Option<Action<AnyNode>> {
+        let name = self.step(number)?.name.clone();
+        let holds = matches!(nodes.node(phone), Some(AnyNode::Phone(own)) if own.has_changed_traffic(number));
+        if !holds {
+            return None;
+        }
+        let command = Command::EndTraffic {
+            change: Some(number),
+        };
+        let times = vec![(self.now, phone)];
+        self.announce(number, None, times, vec![command.into()], None);
+        Some(self.say(number, phone, StepEvent::Undone(name)))
+    }
+
     /// The only cause is what added the step. It never names what it waited for, or what waits for
     /// a fault would count as a part of it.
     fn say(&self, step: u32, node: NodeId, event: StepEvent) -> Action<AnyNode> {
@@ -1409,6 +1437,13 @@ impl Timeline {
                 if let Some(end) = lasts.map(|lasts| self.now.after(lasts))
                     && end < self.stop
                 {
+                    let does = self.step(step).map(|step| &step.does);
+                    if let Some(Does::Tell(Order::ChangeTraffic { .. })) = does {
+                        // Rounds never overlap, so this is the end of this one.
+                        let returns = Happens::TrafficReturns(node, step);
+                        self.enqueue(end, Turn::Undone, self.rank(step), returns);
+                        return;
+                    }
                     let returns = Happens::Returns(node, step);
                     let number = self.enqueue(end, Turn::Undone, self.rank(step), returns);
                     self.returning(step).insert(node, number);
@@ -1762,10 +1797,15 @@ impl Timeline {
             Some(AnyNode::Phone(state)) => Some(state),
             _ => None,
         };
+        let reach = match state {
+            Some(state) if !state.is_in_reach() => Reach::Away,
+            Some(state) if !state.is_registered() => Reach::Near,
+            _ => Reach::Registered,
+        };
         let contact = Contact {
             asks_at_once: state.is_some_and(|state| state.asks_at_once()),
             has_to_be_called: state.is_none_or(|state| state.is_resting() || !state.asks_at_once()),
-            hears_gnb: state.is_none_or(|state| state.is_in_reach()),
+            reach,
         };
         expected.told((self.now, is_reaction), (phone, contact), order);
         if let Some(command) = order.for_phone() {
@@ -1854,6 +1894,7 @@ impl Timeline {
                 | Happens::Ends(_)
                 | Happens::Opens(..)
                 | Happens::Returns(..)
+                | Happens::TrafficReturns(..)
                 | Happens::Noticed
                 | Happens::N2Silent(..)
                 | Happens::Stops => false,

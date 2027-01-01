@@ -63,7 +63,11 @@ fn sends_uplink(upf: &mut Running, stands_for: Example) -> Vec<(NodeId, Message)
 fn sends_downlink(upf: &mut Running, stands_for: Example) -> Vec<(NodeId, Message)> {
     let octets = to_phone();
     let stands_for = Some(stands_for);
-    let message = Message::N6(IpPacket { octets, stands_for });
+    let message = Message::N6(IpPacket {
+        octets,
+        stands_for,
+        departure: None,
+    });
     let from = INTERNET;
     upf.bench.input(Input::Message { from, message })
 }

@@ -1,6 +1,6 @@
 //! What a phone exchanges with others and reports about itself.
 
-use alloc::{sync::Arc, vec::Vec};
+use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::{fmt, net::Ipv4Addr, ops::Not, time::Duration};
 
 use rusty_core_codec::{
@@ -52,6 +52,11 @@ impl HideKeys for Message {
                 | Command::CloseSession(_)
                 | Command::StopWanting(_)
                 | Command::Ping { session: _, to: _ }
+                | Command::ChangeTraffic {
+                    change: _,
+                    traffic: _,
+                }
+                | Command::EndTraffic { change: _ }
                 | Command::Move {
                     mobility: _,
                     key: _,
@@ -170,6 +175,21 @@ pub enum Command {
         session: PduSessionId,
         /// The host to ask.
         to: Ipv4Addr,
+    },
+    /// Have these streams, or none, in place of its own and of those of all changes before. They hold
+    /// until something [ends](Self::EndTraffic) them, also if the phone leaves and comes back.
+    ChangeTraffic {
+        /// The number of the change. Another one with the same number takes its place.
+        change: u32,
+        /// Its [key](Traffic::key) is always the same for a phone. That of each app is another one than
+        /// in its own traffic and in all other changes. If the phone has traffic of its own, that says
+        /// whether it is [real](Traffic::real).
+        traffic: Box<Traffic>,
+    },
+    /// Go on with the traffic of before a change, where that would be by now.
+    EndTraffic {
+        /// The number of the change. All of them if absent.
+        change: Option<u32>,
     },
     /// Move like this from now on, from where the phone is. That does not depend on what the phone
     /// does with the network, so it also moves while it is off.
@@ -505,6 +525,11 @@ pub enum Timer {
     Burst(u8),
     /// Time to count what a host sends next in the stream with this number.
     Count(u8),
+    /// Look further for the place where a stream that was hidden goes on.
+    GoOn(u8),
+    /// By now, something should have come of the stream with this number, which a host begins. If nothing did,
+    /// the host may not know of it.
+    OrderAgain(u8),
     /// Time for the next measurement of the cells around a phone that moves.
     Measurement,
     /// T304: the gNB to which the phone was handed over did not answer.
@@ -754,6 +779,11 @@ pub enum Event {
         stream: Arc<str>,
         /// Why.
         reason: SendFailure,
+    },
+    /// The phone was told to have other traffic, or to go on with that of before.
+    TrafficChanged {
+        /// The [names](App::name) of all streams that it has now.
+        streams: Vec<Arc<str>>,
     },
     /// The phone told a host to begin a stream.
     TrafficOrdered {

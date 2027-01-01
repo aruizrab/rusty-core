@@ -155,6 +155,10 @@ pub struct NetworkLimits {
     /// The links of single gNBs, instead of what holds for all of a kind: N2, N3, and what they send on Xn. A kind that
     /// is absent has no limits there.
     pub of_gnbs: BTreeMap<NodeId, BTreeMap<LinkKind, LinkLimits>>,
+    /// The links of single UPFs, in the same way: N3, N4 and N6. On N3, they count before those of gNBs.
+    pub of_upfs: BTreeMap<NodeId, BTreeMap<LinkKind, LinkLimits>>,
+    /// The links on N3 between a gNB and a UPF, where neither of the two says everything.
+    pub of_pairs: BTreeMap<(NodeId, NodeId), LinkLimits>,
     /// The core functions.
     pub functions: BTreeMap<NodeId, FunctionLimits>,
 }
@@ -323,9 +327,9 @@ pub(crate) struct Limits {
     left: VecDeque<(Time, Carried<Message>)>,
     /// The gNB and the phone if a connection to this gNB still waits.
     connecting: BTreeSet<(NodeId, NodeId)>,
-    /// The gNBs that have just told a phone that it has no connection, and since when. What the phone sends next
-    /// comes after that.
-    let_go: Vec<(Time, NodeId, NodeId)>,
+    /// The gNBs and phones without a connection to each other since this moment, and in which direction nothing more is
+    /// sent. What a phone sends next comes after that.
+    let_go: Vec<(Time, NodeId, NodeId, Direction)>,
     /// Which message brought each phone to the gNB where it is. An old copy of an earlier one moves nobody.
     arrived_with: BTreeMap<NodeId, EventId>,
     /// What each phone measured last.
@@ -377,7 +381,8 @@ const fn varies(delay: Random) -> bool {
 impl Limits {
     pub(crate) fn new(limits: &NetworkLimits, full_after: Duration, seed: u64) -> Self {
         let of_gnbs = limits.of_gnbs.values();
-        let mut links = of_gnbs.chain([&limits.links]).flat_map(BTreeMap::values);
+        let own = of_gnbs.chain(limits.of_upfs.values());
+        let mut links = own.chain([&limits.links]).flat_map(BTreeMap::values);
         let mut of_cells = limits.cells.values();
         let varies =
             links.any(|link| varies(link.delay)) || of_cells.any(|cell| varies(cell.delay));
@@ -577,15 +582,24 @@ impl Limits {
         if ends && !self.connecting.contains(&(gnb, phone)) {
             let up = self.cells.get(&gnb).and_then(|cell| cell.up.as_ref());
             if up.is_some_and(|up| up.cell.has(phone)) {
-                self.let_go.push((now, gnb, phone));
+                self.let_go.push((now, gnb, phone, Direction::Up));
             }
         }
     }
 
-    /// Takes back what waits from phones that have just lost their connection.
+    /// A gNB has let a phone go that it had not heard for long. It cannot tell the phone, so nothing else says here that
+    /// what waits for the phone is not sent.
+    pub(crate) fn lost(&mut self, now: Time, gnb: NodeId, phone: NodeId) {
+        let down = self.cells.get(&gnb).and_then(|cell| cell.down.as_ref());
+        if down.is_some_and(|down| down.cell.has(phone)) {
+            self.let_go.push((now, gnb, phone, Direction::Down));
+        }
+    }
+
+    /// Takes back what waits from or for phones that have just lost their connection.
     fn take_back_from(&mut self, now: Time, reports: &mut Reports<'_, Event>) {
-        for (_, gnb, phone) in std::mem::take(&mut self.let_go) {
-            self.take_back(now, (gnb, phone, Direction::Up), reports);
+        for (_, gnb, phone, direction) in std::mem::take(&mut self.let_go) {
+            self.take_back(now, (gnb, phone, direction), reports);
         }
     }
 
@@ -1246,6 +1260,7 @@ mod tests {
                     }
                     .into(),
                 ),
+                departure: None,
             },
         })
     }
@@ -1422,6 +1437,7 @@ mod tests {
             *packet = IpPacket {
                 octets: vec![0; 1001],
                 stands_for: None,
+                departure: None,
             };
         }
         let log = log(sim(), vec![(PHONES[0], whole)]);

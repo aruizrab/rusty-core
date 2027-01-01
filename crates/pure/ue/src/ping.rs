@@ -160,6 +160,7 @@ impl Phone {
         let packet = IpPacket {
             octets: ping.encode().expect("a ping is short"),
             stands_for: None,
+            departure: None,
         };
         let waiting = Waiting {
             session,
@@ -232,7 +233,9 @@ impl Phone {
             _ => None,
         };
         let Some(ping) = answered else {
-            if !self.receive_traffic(session, packet, ctx) {
+            let is_ours = self.receive_traffic(session, packet, ctx);
+            self.end_again(session, packet, is_ours, ctx);
+            if !is_ours {
                 ctx.emit(|| Event::PacketDropped { session });
             }
             return;
