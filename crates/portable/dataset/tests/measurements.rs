@@ -574,6 +574,20 @@ fn a_scaled_function_is_busy_for_phones_that_are_not_there() {
     assert!(busy.iter().all(|(_, percent)| *percent >= 50), "{busy:?}");
 }
 
+/// It has nothing to do any more after a restart.
+#[test]
+fn a_scaled_function_that_restarts_is_not_busy() {
+    let limits = "limits: {scale: 1%, functions: {amf: {time: 30ms}}}\n\ngnbs:\n";
+    let yaml = changed(PING, "gnbs:\n", limits);
+    let crash = "timeline:\n  crash: {at: 2s, who: amf, do: restart}\n";
+    let run = run(&changed(&yaml, "timeline:\n", crash));
+    let busy = run.values("Limit.Use");
+    // The first message of the phone takes its place for 3 s, from 1 s on. Then only a gNB comes back.
+    let after = busy.iter().find(|(end, _)| *end == 3);
+    assert!(busy.contains(&(2, 100)), "{busy:?}");
+    assert!(after.is_some_and(|(_, percent)| *percent < 10), "{busy:?}");
+}
+
 /// Also if nothing is sent any more that could notice it, or only much later.
 #[test]
 fn a_limit_has_no_rows_after_its_end() {

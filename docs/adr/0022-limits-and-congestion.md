@@ -92,6 +92,10 @@ phone in a cell stay. A message still takes a function its usual time, but keeps
 other phones had asked the same. One phone alone is then slower than in the real place, because the whole cell is
 smaller.
 
+Added with [#1213](https://github.com/aruizrab/rusty-core/issues/1213): messages about a gNB or a UPF itself, such as
+when it starts, take only their own time, because a scenario has all gNBs and UPFs of the place. Otherwise 40 gNBs
+would keep an AMF that needs 5 ms for each message busy for 20 s at 1%, before any phone could register.
+
 ## Cells
 
 A cell is a gNB, and its two directions do not disturb each other.

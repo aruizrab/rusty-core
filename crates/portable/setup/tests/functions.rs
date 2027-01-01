@@ -344,6 +344,47 @@ fn a_step_that_ends_counts_for_phones_that_are_not_there() {
     }
 }
 
+/// The same goes for the UPFs, with which the SMF makes an association before any phone comes.
+#[test]
+fn upfs_take_no_longer_if_few_phones_are_there() {
+    let upfs = "slices: [\"1\"], upfs: {u1: {}, u2: {}, u3: {}, u4: {}}";
+    let [whole, part] = ["100%", "1%"].map(|scale| {
+        let limits = format!("{{scale: {scale}, functions: {{smf: {{time: 20ms}}}}}}");
+        let yaml = CROWD.replacen("slices: [\"1\"]", upfs, 1).replacen(
+            "{functions: {amf: {time: 5ms}}}",
+            &limits,
+            1,
+        );
+        let mut simulation = simulation(&yaml);
+        let mut seen = Seen::default();
+        let second = Time::from_nanos(1_000_000_000);
+        simulation.sim.run_until(second, &mut seen);
+        seen.handled.remove(&node(&simulation, "smf")).unwrap()
+    });
+    assert!(whole.len() >= 4);
+    assert_eq!(whole, part);
+}
+
+/// A message that takes no time waits too while a function is busy for phones that are not there.
+#[test]
+fn nothing_passes_a_function_that_is_busy_for_others() {
+    let limits = "{scale: 1%, functions: {amf: {time: 0ms, times: {InitialUeMessage: 20ms}}}}";
+    let yaml = CROWD
+        .replacen("{functions: {amf: {time: 5ms}}}", limits, 1)
+        .replacen("count: 600", "count: 1", 1)
+        .replacen("over: 4s", "over: 1ms", 1);
+    let mut simulation = simulation(&yaml);
+    // It is busy from 1 s to 3 s with the first message of the phone.
+    for (millis, count) in [(2_990, 0), (3_100, 1)] {
+        let end = Time::from_nanos(millis * 1_000_000);
+        simulation.sim.run_until(end, &mut ());
+        let phones = simulation.sim.nodes();
+        let phones = phones
+            .filter(|(_, node)| matches!(node, AnyNode::Phone(phone) if phone.is_registered()));
+        assert_eq!(phones.count(), count, "after {millis} ms");
+    }
+}
+
 /// A small run has all gNBs of a place. So an AMF does not need longer for these.
 #[test]
 fn gnbs_take_no_longer_if_few_phones_are_there() {

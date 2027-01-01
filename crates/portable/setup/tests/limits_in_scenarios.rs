@@ -452,18 +452,34 @@ fn a_change_can_repeat() {
 /// With a small `scale`, a share of a queue can be less than that.
 #[test]
 fn the_longest_packet_fits_into_a_share_of_a_scaled_queue() {
-    let events = |share: &str| {
-        let step = format!("at: 5s, who: {{interface: n3}}, do: change_limits, queue: {share}");
-        let yaml = with(&[&step]).replacen("limits:\n", "limits:\n  scale: 1%\n", 1);
-        let (mut simulation, mut log) = simulation(&yaml);
-        log.events = Some(Vec::new());
-        simulation.sim.run_until(END, &mut log);
-        log.events.unwrap()
+    let of_n3 = ("interface: n3", "queue");
+    let of_upf = ("upf", "user_plane");
+    for (who, key) in [of_n3, of_upf] {
+        // Of 20 kB, these are 200 B and 2 kB.
+        let short = after_a_share(who, key, "1%");
+        let is_same = ["10%", "20%"].map(|share| after_a_share(who, key, share) == short);
+        assert_eq!(is_same, [true, false], "{who}");
+    }
+}
+
+/// What happens with 1% of the phones if the queue of this limit gets smaller.
+fn after_a_share(who: &str, key: &str, share: &str) -> Vec<String> {
+    let (limit, change) = match key {
+        "queue" => (
+            "",
+            format!("who: {{{who}}}, do: change_limits, queue: {share}"),
+        ),
+        _ => (
+            "  functions: {upf: {user_plane: {rate: 1Gbps, queue: 2MB}}}\n",
+            format!("who: {who}, do: change_limits, {key}: {{queue: {share}}}"),
+        ),
     };
-    // Of 20 kB, these are 200 B and 2 kB.
-    let short = events("1%");
-    let is_same = ["10%", "20%"].map(|share| events(share) == short);
-    assert_eq!(is_same, [true, false]);
+    let limits = format!("limits:\n  scale: 1%\n{limit}");
+    let yaml = with(&[&format!("at: 5s, {change}")]).replacen("limits:\n", &limits, 1);
+    let (mut simulation, mut log) = simulation(&yaml);
+    log.events = Some(Vec::new());
+    simulation.sim.run_until(END, &mut log);
+    log.events.unwrap()
 }
 
 /// Nobody has to leave when the number falls. A gNB that starts again takes as many as before.

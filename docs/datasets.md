@@ -666,7 +666,7 @@ TS 28.552 has nothing for queues, so these names are our own. Every cell, link a
 
 | `name` | Counts |
 |---|---|
-| `Limit.Use` | How much of what the link or function can do it did, in percent. For a function, that is how many messages it handled at once. A cell has `RRU.PrbTotDl` and `RRU.PrbTotUl` instead |
+| `Limit.Use` | How much of what the link or function can do it did, in percent. For a function, that is how many messages it handled at once. With [`scale`](scenarios.md#limits-of-the-network), those of the phones that are not in the run count too. A cell has `RRU.PrbTotDl` and `RRU.PrbTotUl` instead |
 | `Limit.QueueMean`, `Limit.QueueMax` | Octets that were there and not completely through, with those that were being sent. In a function, messages that waited |
 | `Limit.WaitMean`, `Limit.WaitMax` | Microseconds that a packet or message lost to others, without what it takes alone. In a cell, only user packets count |
 | `Limit.Dropped` | Packets or messages that found no room and were lost. Signaling on N2 and Xn never is, it has rows [`SentAgain`](#limits) |

@@ -441,6 +441,24 @@ mod tests {
         assert!(server.is_idle(at(38)));
     }
 
+    /// Those that had to wait for longer can now be the first that leave a place.
+    #[test]
+    fn a_change_can_turn_the_order_of_the_others() {
+        let tenth = Busy::new(NonZeroU32::new(10_000).unwrap());
+        let mut server = Server::new(TWO);
+        server.push(at(0), (millis(10), tenth), 'a');
+        server.push(at(0), (millis(20), tenth), 'b');
+        assert_eq!(server.pop(at(10), char::clone).unwrap().item, 'a');
+        assert_eq!(server.pop(at(20), char::clone).unwrap().item, 'b');
+        assert_eq!(server.next_time(), Some(at(100)));
+        let takes = |kind: &char| millis(if *kind == 'a' { 50 } else { 1 });
+        server.change(at(20), TWO, char::clone, takes);
+        // 9 like `b` are left, and 8 like `a`.
+        assert_eq!(server.next_time(), Some(at(29)));
+        assert_eq!((server.handles(at(29)), server.handles(at(419))), (1, 1));
+        assert!(server.is_idle(at(420)));
+    }
+
     /// Whatever a step does for a moment, what has begun is not split into pieces that later each take longer.
     #[test]
     fn a_change_for_a_moment_makes_nothing_later() {
