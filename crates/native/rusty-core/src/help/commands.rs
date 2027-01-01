@@ -9,9 +9,9 @@ gnbs:
   gnb-1: {id: 000001/24, tracking_area: \"000001\"}
 phones:                    # Or {}
   phone-1: {supi: imsi-999700000000001, gnb: gnb-1}
-groups:                    # Many phones alike: meters-1 to meters-20. Instead of
-                           # open_session_after and traffic, they can have a
-                           # preset, such as profile: smart_meter/1
+groups:                    # Many phones alike: meters-1 to meters-20.
+  # Instead of open_session_after and traffic, a group can have a preset, such
+  # as profile: smart_meter/1. See `rusty-core presets`.
   meters: {count: 20, first_supi: imsi-999700000001001, gnbs: [gnb-1],
            open_session_after: 1s, traffic: {readings: {every: 5s,
              uplink: {packets: 2, octets: 200}}}}
