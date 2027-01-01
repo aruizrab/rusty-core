@@ -81,15 +81,9 @@ impl Phone {
         }
         // The phone asks for the user plane in any case, for what comes later.
         let like_it = |other: &&Unsent| other.what.kind() == unsent.what.kind();
-        if self.unsent.iter().filter(like_it).count() < MAX_WAITING {
-            self.unsent.push(unsent);
-        } else if self.reach == Reach::None {
-            // Nobody knows for how long, so the newest ones count.
-            let mut may_go = self.unsent.iter().map(|other| !self.is_order(other));
-            if let Some(oldest) = may_go.position(|may_go| may_go) {
-                let oldest = self.unsent.remove(oldest);
-                self.not_sent(&oldest, SendFailure::NoCell, ctx);
-            }
+        let has_room = self.unsent.iter().filter(like_it).count() < MAX_WAITING;
+        // Without a gNB, older ones make room afterwards.
+        if has_room || self.reach == Reach::None {
             self.unsent.push(unsent);
         } else {
             self.send_or_fail(unsent, ctx);
@@ -124,12 +118,16 @@ impl Phone {
         self.limit_patience(ctx);
     }
 
-    /// Without a gNB, what waits gets too old at some time.
+    /// Without a gNB, nobody knows for how long something has to wait. So only the newest pings and bursts do, and they get
+    /// too old at some time.
     fn limit_patience(&mut self, ctx: &mut Ctx<'_>) {
-        let has_cell = self.reach != Reach::None;
-        let oldest = self.unsent.iter().find(|unsent| !self.is_order(unsent));
-        let oldest = oldest.map(|unsent| unsent.since);
-        match (oldest.filter(|_| !has_cell), self.patience) {
+        let mut oldest = None;
+        if self.reach == Reach::None {
+            let count = self.unsent.iter().filter(|it| !self.is_order(it)).count();
+            self.drop_first(count.saturating_sub(MAX_WAITING), ctx);
+            oldest = self.unsent.iter().find(|it| !self.is_order(it));
+        }
+        match (oldest.map(|unsent| unsent.since), self.patience) {
             (Some(oldest), None) => {
                 let left = PATIENCE.saturating_sub(ctx.now().since(oldest));
                 self.patience = Some(ctx.set_timer(left, Timer::Patience));
@@ -145,9 +143,18 @@ impl Phone {
     /// There is no gNB, so the phone drops what has waited for too long.
     pub(crate) fn drop_old(&mut self, ctx: &mut Ctx<'_>) {
         self.patience = None;
+        let is_old = |unsent: &&Unsent| ctx.now().since(unsent.since) >= PATIENCE;
+        let old = self.unsent.iter().filter(|it| !self.is_order(it));
+        let count = old.take_while(is_old).count();
+        self.drop_first(count, ctx);
+    }
+
+    /// Drops so many of the oldest pings and bursts.
+    fn drop_first(&mut self, count: usize, ctx: &mut Ctx<'_>) {
+        let mut left = count;
         for unsent in core::mem::take(&mut self.unsent) {
-            let is_old = ctx.now().since(unsent.since) >= PATIENCE;
-            if is_old && !self.is_order(&unsent) {
+            if left > 0 && !self.is_order(&unsent) {
+                left -= 1;
                 self.not_sent(&unsent, SendFailure::NoCell, ctx);
             } else {
                 self.unsent.push(unsent);

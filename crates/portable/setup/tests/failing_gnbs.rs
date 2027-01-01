@@ -316,6 +316,7 @@ timeline:
   join: {{at: 1s, who: phone-1, do: register}}
   open: {{at: 2s, who: phone-1, do: open_session}}
   gone: {{at: 10s, for: 10s, who: gnb-1, do: fail}}
+  old: {{at: 18400ms, who: phone-1, do: ping}}
   ping: {{at: 18950ms, who: phone-1, do: ping}}
   change: {{at: {at}, who: phone-1, do: change_traffic, traffic: {{{traffic}}}}}
 "#
@@ -329,6 +330,64 @@ timeline:
         let is_answered = totals.contains("1 pings answered");
         assert_eq!(is_answered, !traffic.contains("fast"), "{totals}");
     }
+}
+
+/// What a change of traffic leaves waiting counts with the rest, and hosts take no place from it.
+#[test]
+fn only_the_newest_wait_whatever_changes() {
+    let head = r#"
+format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1"]}
+gnbs:
+  gnb-1: {id: 000001/24, tracking_area: "000001"}
+phones:
+  phone-1: {supi: imsi-999700000000001, gnbs: [gnb-1]}
+capture: {interfaces: []}
+stop: {at: 30s}
+timeline:
+  join: {at: 1s, who: phone-1, do: register}
+  open: {at: 2s, who: phone-1, do: open_session}
+  gone: {at: 10s, for: 10s, who: gnb-1, do: fail}
+"#;
+    let run = |steps: &str| {
+        let mut simulation = ready(&format!("{head}{steps}"));
+        let mut bursts = Bursts::default();
+        let end = Time::ZERO.after(Duration::from_secs(30));
+        // It asserts that each was dropped because there was no gNB.
+        simulation.sim.run_until(end, &mut bursts);
+        (bursts, simulation.outcome().0.to_string())
+    };
+    let change = |name: &str, at: &str| {
+        let traffic = format!("{{{name}: {{every: 10ms, uplink: {{packets: 1, octets: 100}}}}}}");
+        format!("  {name}: {{at: {at}, who: phone-1, do: change_traffic, traffic: {traffic}}}\n")
+    };
+    for last in ["19500ms", "19900ms"] {
+        let steps = [
+            change("one", "18s"),
+            change("two", "19s"),
+            change("three", last),
+        ];
+        let (bursts, _) = run(&steps.concat());
+        let first = *bursts.sent.first().unwrap();
+        assert_eq!(first, 20_000);
+        let at_once = bursts.sent.iter().filter(|at| **at == first).count();
+        // One more may begin at that moment.
+        assert!((32..=33).contains(&at_once), "{last}: {at_once}");
+        // Each new one takes the place of an older one, so this goes on until the end.
+        assert!(bursts.dropped.last().unwrap() >= &19_980);
+    }
+    let stream =
+        |number| format!("s{number}: {{every: 1s, downlink: {{packets: 1, octets: 100}}}}");
+    let streams: Vec<_> = (1..=32).map(stream).collect();
+    let steps = format!(
+        "  many: {{at: 15s, who: phone-1, do: change_traffic, traffic: {{{}}}}}
+  pings: {{at: 19500ms, who: phone-1, do: ping, every: 100ms, times: 5}}\n",
+        streams.join(", ")
+    );
+    let (bursts, totals) = run(&steps);
+    assert_eq!(bursts.ordered, [20_000; 32]);
+    assert!(totals.contains(", 5 pings answered"), "{totals}");
 }
 
 /// However much else waits, the host still hears that it need not send any more, as soon as there is a gNB.
