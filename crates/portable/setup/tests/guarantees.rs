@@ -418,3 +418,15 @@ fn a_flow_that_goes_for_another_one_of_its_session_confuses_nobody() {
     assert_eq!(with_steps(&large, &[&step(1)]), ["5 west ended"]);
     assert_eq!(with_steps(&large, &[&step(15)]), ["5 west no room"]);
 }
+
+/// It starts without its state, and with the rates that count then.
+#[test]
+fn a_gnb_that_was_off_learns_what_its_cell_carries() {
+    let yaml = TWO_GNBS.replace("at: 0s, who: callers", "at: 6s, who: callers");
+    let broken = "at: 1s, for: 3s, who: west, do: fail";
+    let small = "at: 2s, who: west, do: change_limits, downlink: 500kbps";
+    let short = "at: 2s, for: 1s, who: west, do: change_limits, downlink: 500kbps";
+    let news = with_steps(&yaml, &[broken, small]);
+    assert!(news.iter().any(|it| it == "6 west no room"), "{news:?}");
+    assert_eq!(with_steps(&yaml, &[broken, short]), [""; 0]);
+}
