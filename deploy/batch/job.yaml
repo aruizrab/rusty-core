@@ -43,7 +43,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: rusty-core
-          image: ghcr.io/aruizrab/rusty-core:v0.8.0
+          image: ghcr.io/aruizrab/rusty-core:v0.9.0
           args: # `$(JOB_COMPLETION_INDEX)` is the number of the pod.
             - batch
             - --part
