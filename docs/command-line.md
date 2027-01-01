@@ -404,10 +404,10 @@ Output:
                    phones.parquet, a pcapng file for each interface in `capture`
                    of the scenario, metrics.txt, scenario.yaml, host.json,
                    start.json if the recording began later than the run,
-                   snapshot.json if the run went on after the recording or
-                   somebody changed the run, manifest.json with the checksums,
-                   and validation.json, whose `valid` says whether the recording
-                   is valid. One that a limit ended is not
+                   snapshot.json if it has only a part of the run or somebody
+                   changed the run, manifest.json with the checksums, and
+                   validation.json, whose `valid` says whether the recording is
+                   valid. One that a limit ended is not
 
 Example:
   printf 'to 1.5\nsave saved.json\nend\n' | rusty-core play my.yaml
@@ -495,10 +495,10 @@ Output:
                    phones.parquet, a pcapng file for each interface in `capture`
                    of the scenario, metrics.txt, scenario.yaml, host.json,
                    start.json if the recording began later than the run,
-                   snapshot.json if the run went on after the recording or
-                   somebody changed the run, manifest.json with the checksums,
-                   and validation.json, whose `valid` says whether the recording
-                   is valid. One that a limit ended is not
+                   snapshot.json if it has only a part of the run or somebody
+                   changed the run, manifest.json with the checksums, and
+                   validation.json, whose `valid` says whether the recording is
+                   valid. One that a limit ended is not
 
 Example:
   echo end | rusty-core restore saved.json runs/restored
@@ -584,10 +584,10 @@ Output:
                    phones.parquet, a pcapng file for each interface in `capture`
                    of the scenario, metrics.txt, scenario.yaml, host.json,
                    start.json if the recording began later than the run,
-                   snapshot.json if the run went on after the recording or
-                   somebody changed the run, manifest.json with the checksums,
-                   and validation.json, whose `valid` says whether the recording
-                   is valid. One that a limit ended is not
+                   snapshot.json if it has only a part of the run or somebody
+                   changed the run, manifest.json with the checksums, and
+                   validation.json, whose `valid` says whether the recording is
+                   valid. One that a limit ended is not
 
 Example:
   echo end | rusty-core fork saved.json runs/forked
@@ -633,7 +633,7 @@ Output:
                    in <file>`, and where recordings go
   standard error   What is wrong, and notes
   recordings       A directory for each recording, `recording-1` and so on, with
-                   the same files as with `sim`
+                   the same files as with `play`
 
 A configuration:
   format: 1

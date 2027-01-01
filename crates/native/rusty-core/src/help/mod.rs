@@ -78,7 +78,9 @@ pub(crate) fn asked(args: &[OsString]) -> Option<Result<String, String>> {
     let is_help = |arg: &OsString| arg == "--help" || arg == "-h";
     let (first, others) = args.split_first()?;
     if first == "help" || is_help(first) {
-        let mut others = others.iter().filter(|arg| !is_help(arg) && *arg != "--version");
+        let mut others = others
+            .iter()
+            .filter(|arg| !is_help(arg) && *arg != "--version");
         let Some(name) = others.next() else {
             return Some(Ok(format!("{USAGE}\n")));
         };
