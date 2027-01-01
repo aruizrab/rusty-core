@@ -73,11 +73,12 @@ impl Hook<Echo> for Counter {
         true
     }
 
-    fn observe(&mut self, event: &RunEvent<'_, Number, (), Said>) {
+    fn observe(&mut self, event: &RunEvent<'_, Number, (), Said>) -> bool {
         if let EventKind::Reported(Said::Got(_)) = event.kind {
             self.count += 1;
             self.last = Some(event.id);
         }
+        false
     }
 
     fn next_report(&self) -> Option<Time> {

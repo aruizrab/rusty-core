@@ -298,6 +298,19 @@ fn nothing_overtakes_where_only_one_gnb_has_delays_that_vary() {
 }
 
 #[test]
+fn nothing_overtakes_where_only_a_step_makes_a_delay_vary() {
+    let yaml = with_delays("0s");
+    let step = "  jitter: {at: 0s, for: 20s, who: {interface: n3}, do: change_limits, delay: ";
+    let capture = yaml.find("capture:").unwrap();
+    let (start, end) = yaml.split_at(capture);
+    let log = run(&with_many_packets(&format!(
+        "{start}{step}{LONG_TAIL}}}\n{end}"
+    )));
+    log.assert_order("n3", ["", "upf"]);
+    log.assert_order("n3", ["upf", ""]);
+}
+
+#[test]
 fn the_seed_decides_the_delays() {
     let words = |yaml: &str| {
         let (mut simulation, mut log) = simulation(yaml);
