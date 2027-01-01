@@ -161,12 +161,14 @@ impl Planned {
                 uplink,
                 downlink,
                 five_qi,
+                serving_priority,
                 ..
             }) => {
                 let change = pcf::Change {
                     uplink: *uplink,
                     downlink: *downlink,
                     five_qi: *five_qi,
+                    priority: *serving_priority,
                 };
                 (
                     Choice::only(PCF),

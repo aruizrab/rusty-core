@@ -10,7 +10,7 @@ use std::fmt::Write;
 use std::time::Duration;
 
 use rusty_core_gnb as gnb;
-use rusty_core_node::{EventId, EventKind, FaultEffect, NodeId, Observer, RunEvent, Time};
+use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{
     AnyNode, Between, Event, LimitEvent, Message, Simulation, StepEvent, Timer,
@@ -77,6 +77,11 @@ impl Observer<AnyNode> for Log {
             )) => Some("called"),
             EventKind::Reported(Event::Step(StepEvent::Undone(_))) => Some("undone"),
             EventKind::Reported(Event::Limit(LimitEvent::SentAgain { .. })) => Some("sent again"),
+            EventKind::Input(Input::Message { message, .. })
+                if matches!(message.with_keys(), Message::Command(ue::Command::Register)) =>
+            {
+                Some("told to register")
+            }
             _ => None,
         };
         let what = what.map(str::to_owned);
@@ -279,6 +284,22 @@ fn a_gnb_fails_and_starts_again() {
         ("started", "cell found"),
     ] {
         assert!(log.all_follow(from, what), "{what}");
+    }
+}
+
+/// Such a step has nothing to tell the gNB when it ends.
+#[test]
+fn a_step_that_changes_only_the_delay_does_not_start_a_gnb() {
+    for change in ["delay: 20ms", "downlink: 50Mbps", "queue: 9kB"] {
+        let slow = format!("slow: {{at: 20s, for: 5s, who: gnb-1, do: change_limits, {change}}}");
+        let larger = "larger: {at: 21s, who: gnb-1, do: change_limits, downlink: 60Mbps}";
+        let (_, log) = run(&[FAIL, &slow, larger]);
+        assert_eq!(log.times("gnb-1", "started"), [40_000], "{change}");
+        // No step tells it to register, as it would tell a phone that comes back.
+        let (_, log) = run(&[&slow, larger]);
+        assert_eq!(log.times("gnb-1", "started"), [0; 0], "{change}");
+        assert_eq!(log.times("phone-1", "told to register"), [1000]);
+        assert_eq!(log.times("gnb-1", "told to register"), [0; 0], "{change}");
     }
 }
 

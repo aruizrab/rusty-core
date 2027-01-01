@@ -64,6 +64,10 @@ pub(crate) struct DataSessions {
     by_phone: BTreeMap<RanUeNgapId, SmallMap<PduSessionId, DataSession>>,
     /// The session of each tunnel.
     tunnels: BTreeMap<Teid, (RanUeNgapId, PduSessionId)>,
+    /// Whether there are other sessions or flows than after the last input, or maybe.
+    pub(crate) has_changed: bool,
+    /// Whether the cell carries something else than after the last input.
+    pub(crate) has_other_room: bool,
 }
 
 impl DataSession {
@@ -139,6 +143,13 @@ impl DataSessions {
         })
     }
 
+    pub(crate) fn all(&self) -> impl Iterator<Item = (RanUeNgapId, PduSessionId, &DataSession)> {
+        self.by_phone.iter().flat_map(|(phone, sessions)| {
+            let sessions = sessions.iter();
+            sessions.map(|(id, session)| (*phone, *id, session))
+        })
+    }
+
     pub(crate) fn get(&self, phone: RanUeNgapId, id: PduSessionId) -> Option<&DataSession> {
         self.by_phone.get(&phone)?.get(&id)
     }
@@ -148,10 +159,22 @@ impl DataSessions {
         phone: RanUeNgapId,
         id: PduSessionId,
     ) -> Option<&mut DataSession> {
+        self.has_changed = true;
         self.by_phone.get_mut(&phone)?.get_mut(&id)
     }
 
+    /// What the flows of a session used so far, with the flows.
+    pub(crate) fn more_flows(
+        &mut self,
+        phone: RanUeNgapId,
+        id: PduSessionId,
+    ) -> Option<(&[QosFlow], &mut Option<Box<MoreFlows>>)> {
+        let session = self.by_phone.get_mut(&phone)?.get_mut(&id)?;
+        Some((&session.flows, &mut session.more))
+    }
+
     fn insert(&mut self, phone: RanUeNgapId, id: PduSessionId, session: DataSession) {
+        self.has_changed = true;
         self.tunnels.insert(session.downlink, (phone, id));
         self.by_phone.entry(phone).or_default().insert(id, session);
     }
@@ -180,6 +203,7 @@ impl DataSessions {
             return false;
         };
         let removed = sessions.remove(&id);
+        self.has_changed = true;
         if sessions.is_empty() {
             self.by_phone.remove(&phone);
         }
@@ -192,6 +216,7 @@ impl DataSessions {
     /// Removes all sessions of a phone, and returns which it had.
     pub(crate) fn remove_all(&mut self, phone: RanUeNgapId) -> Vec<PduSessionId> {
         let sessions = self.by_phone.remove(&phone).unwrap_or_default();
+        self.has_changed = true;
         for session in sessions.values() {
             self.tunnels.remove(&session.downlink);
         }
@@ -388,7 +413,8 @@ impl Gnb {
         ctx: &mut Ctx<'_>,
     ) -> Result<SetupResponseTransfer, SetupFailureTransfer> {
         let session = wanted.session;
-        let admitted = self.admit_transfer(ran_ue_id, session, wanted.slice, &wanted.transfer)?;
+        let admitted =
+            self.admit_transfer(ran_ue_id, session, wanted.slice, &wanted.transfer, ctx)?;
         self.tell_set_up(phone, ran_ue_id, session, ctx);
         let downlink = (wanted.nas).map_or(Downlink::SessionReady { session }, Downlink::Nas);
         ctx.send(phone, Message::Downlink(downlink));
@@ -424,10 +450,11 @@ impl Gnb {
         session: PduSessionId,
         slice: Snssai,
         transfer: &Transfer,
+        ctx: &mut Ctx<'_>,
     ) -> Result<Admitted, SetupFailureTransfer> {
         let request = SetupRequestTransfer::decode(&transfer.0);
         let request = request.map_err(|error| error.setup_failure())?;
-        self.admit(ran_ue_id, session, slice, request)
+        self.admit((ran_ue_id, session, slice), request, false, ctx)
     }
 
     /// The end of a tunnel in this gNB.
@@ -438,18 +465,19 @@ impl Gnb {
         }
     }
 
-    /// Sets up a session that the phone does not have here, if the gNB can do what the SMF asks.
+    /// Sets up a session that the phone does not have here, if the gNB can do what the SMF asks. If it
+    /// `needs_all`, that includes room for each of its flows.
     pub(crate) fn admit(
         &mut self,
-        ran_ue_id: RanUeNgapId,
-        session: PduSessionId,
-        slice: Snssai,
+        (ran_ue_id, session, slice): (RanUeNgapId, PduSessionId, Snssai),
         wanted: SetupRequestTransfer,
+        needs_all: bool,
+        ctx: &mut Ctx<'_>,
     ) -> Result<Admitted, SetupFailureTransfer> {
         let Accepted {
             request,
-            flows,
-            failed_flows,
+            mut flows,
+            mut failed_flows,
         } = check(wanted)?;
         self.upf_at(request.uplink.address).ok_or_else(no_way)?;
         let security = request.security.map(|policy| {
@@ -457,6 +485,12 @@ impl Gnb {
             Ok((policy, protected))
         });
         let security = security.transpose()?;
+        let place = (ran_ue_id, session, slice, request.uplink);
+        let no_room = self.find_room(place, &mut flows, &[], needs_all, ctx);
+        failed_flows.extend(no_room);
+        if flows.is_empty() {
+            return Err(failure(CauseRadioNetwork::RadioResourcesNotAvailable));
+        }
         let downlink = self.sessions.new_tunnel(&self.forwards);
         let data = DataSession {
             slice,
@@ -503,6 +537,7 @@ impl Gnb {
                 let notify = PduSessionResourceNotify {
                     amf_ue_id,
                     ran_ue_id: connection.ran_id,
+                    notified: None,
                     released: listed([SessionItem { session, transfer }].into()),
                     location: Some(self.config.location()),
                 };

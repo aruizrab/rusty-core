@@ -1,0 +1,98 @@
+# yaml-language-server: $schema=../docs/scenario.schema.json
+#
+# A stadium cell with far more traffic than it can carry. Everybody loads the same pages. Those with the contract
+# "premium" have a serving priority, so their packets go first, and those with "basic" share what is left. A few people
+# have a call beside their pages, in a flow of its own with a guaranteed rate, which goes before both.
+# After 20 s, the operator lets the slice of the staff go first for 10 s, also before "premium".
+# The format is described in docs/scenarios.md.
+format: 2
+seed: 1
+
+network:
+  plmn: 999-70 # Country code 999 is for internal use, so it matches no operator.
+  slices: ["1", "2"]
+  pcf: {}
+
+limits:
+  cell: {downlink: 40Mbps, uplink: 10Mbps, queue: 500kB}
+
+gnbs:
+  stadium:
+    id: 000001/24
+    tracking_area: "000001"
+
+contracts:
+  basic: {}
+  premium:
+    serving_priority: 20
+  caller:
+    flows:
+      call:
+        streams: [call]
+        five_qi: 1 # Calls (TS 23.501 table 5.7.4-1).
+        guaranteed: {uplink: 100kbps, downlink: 100kbps}
+        highest: {uplink: 200kbps, downlink: 200kbps}
+
+phones: {}
+
+profiles:
+  fan:
+    open_session_after: 500ms
+    traffic:
+      pages:
+        every: {each_time: {from: 0s, to: 2s}}
+        uplink: {packets: 10, octets: 200}
+        downlink: {packets: 300, octets: 1300}
+  talker:
+    open_session_after: 500ms
+    traffic:
+      pages:
+        every: {each_time: {from: 0s, to: 2s}}
+        uplink: {packets: 10, octets: 200}
+        downlink: {packets: 300, octets: 1300}
+      call:
+        every: 20ms
+        uplink: {packets: 1, octets: 160}
+        downlink: {packets: 1, octets: 160}
+
+groups:
+  fans:
+    count: 16
+    first_supi: imsi-999700000000001
+    gnbs: [stadium]
+    real_packets: "10%"
+    profile: fan
+    contract: {basic: "75%", premium: "25%"}
+    requested_slices: ["1"]
+  talkers:
+    count: 2
+    first_supi: imsi-999700000001001
+    gnbs: [stadium]
+    real_packets: "10%"
+    profile: talker
+    contract: caller
+    requested_slices: ["1"]
+  staff:
+    count: 4
+    first_supi: imsi-999700000002001
+    gnbs: [stadium]
+    real_packets: "10%"
+    profile: fan
+    contract: basic
+    requested_slices: ["2"]
+
+timeline:
+  join: {at: 0s, who: [fans, talkers, staff], do: register, gap: 20ms}
+  incident:
+    at: 20s
+    for: 10s
+    who: pcf
+    do: change_policy
+    slice: "2"
+    serving_priority: 5
+
+capture:
+  interfaces: [n1, n2]
+
+stop:
+  at: 40s

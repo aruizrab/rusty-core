@@ -54,16 +54,11 @@ impl Aper for FlowToAdd {
     fn read(from: &mut Decoder<'_>) -> Read<Self> {
         from.sequence(|from, [has_offer]| {
             let id = Aper::read(from)?;
-            let (five_qi, arp, rates) = read_treatment(from, PRIORITIES)?;
+            let treatment = read_treatment(from, PRIORITIES)?;
             if has_offer {
                 return Err(Unreadable::NotUnderstood);
             }
-            Ok(Self(QosFlow {
-                id,
-                five_qi,
-                rates,
-                arp,
-            }))
+            Ok(Self(treatment.of(id)))
         })
     }
 
@@ -387,8 +382,7 @@ impl Aper for PhoneChange {
 /// How a session changes at the second gNB (`PDUSessionsToBeModified-SNModRequest-Item`, with
 /// §9.2.1.9).
 ///
-/// Flows that come or go count as not understood, because every session has the same flows all the
-/// time (#600). The part of the network that the UPF is in is dropped.
+/// New flows count as not understood: a session that gets one goes back to the first gNB. The part of the network that the UPF is in is dropped.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionToChange {
     /// The session.
@@ -399,6 +393,8 @@ pub struct SessionToChange {
     pub uplink: Option<Tunnel>,
     /// Flows that are treated in another way, at most 64.
     pub flows: Vec<QosFlow>,
+    /// Flows that end, at most 64. Why is dropped.
+    pub released: Vec<Qfi>,
 }
 
 /// `QoSFlowsToBeSetup-List-Modified-SNterminated-Item`.
@@ -411,13 +407,8 @@ impl Aper for FlowToChange {
             if !has_treatment || has_offer || has_mapping {
                 return Err(Unreadable::NotUnderstood);
             }
-            let (five_qi, arp, rates) = read_treatment(from, PRIORITIES)?;
-            Ok(Self(QosFlow {
-                id,
-                five_qi,
-                rates,
-                arp,
-            }))
+            let treatment = read_treatment(from, PRIORITIES)?;
+            Ok(Self(treatment.of(id)))
         })
     }
 
@@ -452,7 +443,6 @@ impl Aper for SessionToChange {
                     let others = [
                         has_new,
                         has_offer,
-                        has_released,
                         has_changed_bearers,
                         has_released_bearers,
                     ];
@@ -465,11 +455,18 @@ impl Aper for SessionToChange {
                         Vec::new()
                     };
                     let flows = flows.into_iter();
+                    let released = if has_released {
+                        from.list(MAX_FLOWS)?
+                    } else {
+                        Vec::new()
+                    };
+                    let released = released.into_iter();
                     Ok(Self {
                         session,
                         ambr,
                         uplink,
                         flows: flows.map(|FlowToChange(flow)| flow).collect(),
+                        released: released.map(|FailedFlow(flow, _)| flow).collect(),
                     })
                 },
             )
@@ -481,6 +478,7 @@ impl Aper for SessionToChange {
         self.session.write(to)?;
         self.ambr.iter().try_for_each(|ambr| ambr.write(to))?;
         let has_changed = !self.flows.is_empty();
+        let has_released = !self.released.is_empty();
         let has_uplink = self.uplink.is_some();
         begin_sequence(
             to,
@@ -490,17 +488,22 @@ impl Aper for SessionToChange {
                 false,
                 false,
                 has_changed,
-                false,
+                has_released,
                 false,
                 false,
             ],
         );
         self.uplink.iter().try_for_each(|tunnel| tunnel.write(to))?;
-        if !has_changed {
-            return Ok(());
+        if has_changed {
+            let flows: Vec<_> = self.flows.iter().copied().map(FlowToChange).collect();
+            write_list(&flows, MAX_FLOWS, to)?;
         }
-        let flows: Vec<_> = self.flows.iter().copied().map(FlowToChange).collect();
-        write_list(&flows, MAX_FLOWS, to)
+        if has_released {
+            let released = self.released.iter();
+            let released: Vec<_> = released.map(|flow| FailedFlow(*flow, None)).collect();
+            write_list(&released, MAX_FLOWS, to)?;
+        }
+        Ok(())
     }
 }
 

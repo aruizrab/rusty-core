@@ -460,8 +460,8 @@ struct Line {
     cause: Option<EventId>,
     /// The next one last.
     left: Vec<(Time, NodeId)>,
-    /// What to tell them, if that was clear before.
-    message: Option<Message>,
+    /// What to tell each of them, if that was clear before.
+    messages: Vec<Message>,
     /// After how long it is undone for each one, if everybody has a moment of their own for that.
     lasts: Option<Duration>,
 }
@@ -776,15 +776,15 @@ impl Timeline {
             }
         }
         let due = self.due.pop_front()?;
-        if let Due::Started { cause, gnb, .. } = due
-            && let Some(message) = links.limits.phones_of(gnb)
-        {
+        if let Due::Started { cause, gnb, .. } = due {
             // It heard nothing of a change while it was off.
-            self.due.push_front(Due::Told {
-                cause,
-                to: gnb,
-                message,
-            });
+            for message in links.limits.told_at_start(gnb).rev() {
+                self.due.push_front(Due::Told {
+                    cause,
+                    to: gnb,
+                    message,
+                });
+            }
         }
         self.act_on(due)
     }
@@ -1141,15 +1141,17 @@ impl Timeline {
             let is_last = rounds.is_some_and(|rounds| round >= rounds);
             (!is_last).then_some(every)
         });
-        let message = match step.does {
+        let messages = match step.does {
             Does::Strike => {
                 links.faults.start(number);
-                None
+                Vec::new()
             }
-            Does::ChangeLimits => links.limits.step(now, number, true),
-            _ => None,
+            Does::ChangeLimits => {
+                let told = links.limits.step(now, number, true);
+                told.map_or_default(|(_, messages)| messages)
+            }
+            _ => Vec::new(),
         };
-        let message = message.map(|(_, message)| message);
         if let Some(end) = end.filter(|end| *end < self.stop) {
             self.enqueue(end, Turn::Undone, self.rank(number), Happens::Ends(number));
         }
@@ -1167,7 +1169,7 @@ impl Timeline {
             let next_round = Happens::NextRound(round.saturating_add(1), number, nodes);
             self.enqueue(now.after(every), Turn::Begun, self.rank(number), next_round);
         }
-        self.announce(number, Some(round), times, message, of_each);
+        self.announce(number, Some(round), times, messages, of_each);
         Some(self.say(
             number,
             TIMELINE,
@@ -1219,7 +1221,7 @@ impl Timeline {
         }
         // Nobody is in two stages.
         let lasts = lasts.map(|(lasts, _)| lasts);
-        self.announce(number, Some(1), times, None, lasts);
+        self.announce(number, Some(1), times, Vec::new(), lasts);
         let members = nodes.len();
         Some(self.say(
             number,
@@ -1256,7 +1258,7 @@ impl Timeline {
                 // If newer ones count, nothing goes back.
                 let message = self.changes.end(number)?;
                 if !is_replaced {
-                    self.announce(number, None, vec![(self.now, node)], Some(message), None);
+                    self.announce(number, None, vec![(self.now, node)], vec![message], None);
                 }
                 node
             }
@@ -1266,8 +1268,8 @@ impl Timeline {
             }
             Does::ChangeLimits => {
                 let node = step.who.first();
-                if let Some((gnb, message)) = links.limits.step(self.now, number, false) {
-                    self.announce(number, None, vec![(self.now, gnb)], Some(message), None);
+                if let Some((gnb, messages)) = links.limits.step(self.now, number, false) {
+                    self.announce(number, None, vec![(self.now, gnb)], messages, None);
                 }
                 node.unwrap_or(TIMELINE)
             }
@@ -1308,7 +1310,7 @@ impl Timeline {
         if !is_due {
             return None;
         }
-        self.announce(number, None, vec![(self.now, node)], None, None);
+        self.announce(number, None, vec![(self.now, node)], Vec::new(), None);
         Some(self.say(number, node, StepEvent::Undone(name)))
     }
 
@@ -1337,7 +1339,7 @@ impl Timeline {
         step: u32,
         round: Option<u32>,
         left: Vec<(Time, NodeId)>,
-        message: Option<Message>,
+        messages: Vec<Message>,
         lasts: Option<Duration>,
     ) {
         let Some((first, _)) = left.last() else {
@@ -1356,7 +1358,7 @@ impl Timeline {
             round,
             cause: None,
             left,
-            message,
+            messages,
             lasts,
         };
         self.lines.insert(line, line_of_step);
@@ -1374,7 +1376,7 @@ impl Timeline {
             return;
         };
         let (step, round, cause) = (line.step, line.round, line.cause);
-        let (message, lasts) = (line.message.clone(), line.lasts);
+        let (messages, lasts) = (line.messages.clone(), line.lasts);
         let next = line.left.pop();
         if let Some((at, _)) = line.left.last() {
             let place = Place { at: *at, ..place };
@@ -1382,14 +1384,15 @@ impl Timeline {
         } else {
             self.lines.remove(&number);
         }
-        match (next, message) {
-            (Some((_, to)), Some(message)) => {
+        match next {
+            Some((_, to)) if !messages.is_empty() => {
                 if let Some(round) = round {
                     self.apply((step, round, lasts), to, cause, nodes, expected);
                 }
-                self.due.push_back(Due::Told { cause, to, message });
+                let told = messages.into_iter();
+                (self.due).extend(told.map(|message| Due::Told { cause, to, message }));
             }
-            (Some((_, node)), None) => {
+            Some((_, node)) => {
                 let Some(round) = round else {
                     if let Some(Does::Weaken(_, ramp)) = self.step(step).map(|step| &step.does) {
                         return self.weaken((node, 0, *ramp), step, cause);
@@ -1411,7 +1414,7 @@ impl Timeline {
                     self.returning(step).insert(node, number);
                 }
             }
-            (None, _) => {}
+            None => {}
         }
     }
 

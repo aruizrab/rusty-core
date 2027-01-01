@@ -409,7 +409,9 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
             && self.next_input().is_none_or(|input| time <= input)
         {
             self.now = time;
-            match self.with_reports(observer, |hook, reports| hook.release(time, reports)) {
+            match self.with_reports(observer, |hook, nodes, reports| {
+                hook.release(time, nodes, reports)
+            }) {
                 Some(Released::Left(at, carried)) => self.enqueue(at, carried),
                 Some(Released::Arrived(carried)) => self.hand_over(carried, observer),
                 None => {}
@@ -428,7 +430,7 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
                     to,
                     message,
                 };
-                let arrived = self.with_reports(observer, |hook, reports| {
+                let arrived = self.with_reports(observer, |hook, _, reports| {
                     hook.arrive(time, carried, reports)
                 });
                 if let Some(carried) = arrived {
@@ -538,11 +540,12 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
     fn with_reports<A>(
         &mut self,
         observer: &mut (impl Observer<N> + ?Sized),
-        ask: impl FnOnce(&mut H, &mut Reports<'_, N::Event>) -> A,
+        ask: impl FnOnce(&mut H, &dyn Nodes<N>, &mut Reports<'_, N::Event>) -> A,
     ) -> A {
         let mut reports = Vec::new();
         let answer = ask(
             &mut self.hook,
+            &self.nodes,
             &mut Reports {
                 next_id: &mut self.next_id,
                 reports: &mut reports,
@@ -692,8 +695,8 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
             message,
         };
         let now = self.now;
-        let left = self.with_reports(observer, |hook, reports| {
-            hook.leave(now, at, carried, reports)
+        let left = self.with_reports(observer, |hook, nodes, reports| {
+            hook.leave(now, at, carried, nodes, reports)
         });
         if let Some((at, carried)) = left {
             self.enqueue(at, carried);
@@ -749,7 +752,9 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
         });
         let mut lost: Vec<_> = under_way.collect();
         let now = self.now;
-        let kept = self.with_reports(observer, |hook, reports| hook.give_up(now, ends, reports));
+        let kept = self.with_reports(observer, |hook, _, reports| {
+            hook.give_up(now, ends, reports)
+        });
         lost.extend(kept);
         self.publish_lost(lost, (fault, cause), observer);
     }
@@ -915,7 +920,9 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
             pending.to == node && !matches!(pending.input, Input::Message { .. })
         });
         let now = self.now;
-        let lost = self.with_reports(observer, |hook, reports| hook.restarted(now, node, reports));
+        let lost = self.with_reports(observer, |hook, _, reports| {
+            hook.restarted(now, node, reports)
+        });
         self.publish_lost(lost, by, observer);
     }
 
