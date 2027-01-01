@@ -91,7 +91,10 @@ impl Body {
 
 #[cfg(test)]
 mod tests {
+    use core::net::Ipv4Addr;
+
     use super::*;
+    use crate::pfcp::{Cause, NodeId};
 
     #[test]
     fn it_arrives_as_it_was_told() {
@@ -134,6 +137,32 @@ mod tests {
             Timer::at_least(Duration::from_millis(1)),
             Timer::TwoSeconds(1)
         );
+    }
+
+    #[test]
+    fn all_answers_about_sessions_say_it_for_the_whole_upf() {
+        // The number has 32 bits, so after 49 days it starts again.
+        let told = OverloadControl {
+            timestamp: Time::from_nanos(((1 << 32) + 5) * PER_NUMBER),
+            reduction: 50,
+            validity: Duration::from_secs(10),
+        };
+        let arrives = OverloadControl {
+            timestamp: Time::from_nanos(5 * PER_NUMBER),
+            ..told
+        };
+        assert_eq!(
+            OverloadInformation::from(told).flags,
+            OverloadFlags::AOCI,
+            "not only for one address"
+        );
+        let node = NodeId::Ipv4(Ipv4Addr::LOCALHOST);
+        for (request, says_it) in [(5, false), (50, true), (52, true), (54, true)] {
+            let answer = Body::rejection(request, &node, Cause::RequestRejected, None).unwrap();
+            assert_eq!(answer.overload(), None);
+            let answer = answer.telling(Some(told));
+            assert_eq!(answer.overload(), says_it.then_some(arrives), "{request}");
+        }
     }
 
     #[test]

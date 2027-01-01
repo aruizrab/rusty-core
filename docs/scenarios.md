@@ -2297,9 +2297,15 @@ reduce their requests (TS 29.500 §6.4.3, and TS 29.244 §6.2.4 for UPFs). Funct
 
 - **First half of them, then more**, with the same steps as for [gNBs](#phones-that-the-core-turns-away), one after each
   `tell_others`. If several functions are full, the highest number counts. Which ones are refused is chance.
-- **Each answer says it again**, and holds for 10 seconds, or for twice `tell_others` if that is longer. So a function that
-  restarts is soon asked as usual. The steps and these times are our choice.
+- **Each answer says it again**, and holds for 10 seconds, or for twice `tell_others` if that is longer. Others
+  spare a function that restarts until then, so for two minutes with `tell_others: 60s`. Only a UPF is asked as usual at
+  once, because the SMF learns of the restart. The steps and these times are our choice.
 - **Who holds back needs a `back_off`.** With `back_off: none`, the AMF or the SMF ignores what others ask for.
+- **An NSACF that asks for nothing counts wrong.** Who gets no answer from it in time lets phones and sessions in
+  [uncounted](#slices-that-are-full), so many more than the slice allows can get in.
+- **All slices that can be full are held back together**, because one NSACF counts for all. A phone that also wants another
+  slice is turned away completely. The AMF only looks at slices with a limit for `phones` and the SMF at those with one
+  for `sessions`.
 - **What goes on is not held back**, such as handovers, updates and phones that leave. Neither are urgent requests.
 - **Another UPF takes the sessions** that a full one does not get, also if it is farther away or a [spare](#upfs-and-servers), because the
   SMF considers the load (TS 23.501 §6.3.3.3). If there is none, the SMF refuses them. If several are full, each
@@ -2325,7 +2331,7 @@ registered after a while:
 With `none`, the answers come so late that the AMF rejects the phones. They come back after 12 minutes (T3502, TS 24.501
 §5.5.1.2.7), all within some seconds again, so the same happens to many of them.
 
-For a UPF that needs `10ms`, when 600 phones come within 4 seconds, 167 have a data session after 5 minutes, and all after
+For a UPF that needs `10ms`, when 600 phones come within 4 seconds, about 160 have a data session after 5 minutes, and all after
 40. With `none`, the SMF loses the UPF and all sessions there after 18 seconds. But the phones ask again soon, so all have
 one after 5 minutes. So holding back protects what is open, but the wait of `30min` can cost more than it helps.
 

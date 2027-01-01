@@ -1187,3 +1187,16 @@ pub(crate) fn encode<T: Aper>(value: &T) -> Result<Vec<u8>, Unwritable> {
     }
     Ok(octets)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// TS 38.413 §9.3.1.106.
+    #[test]
+    fn a_reduction_is_1_to_99_percent() {
+        for (percent, fits) in [(0, false), (1, true), (99, true), (100, false)] {
+            assert_eq!(LoadReduction::new(percent).is_some(), fits, "{percent}");
+        }
+    }
+}

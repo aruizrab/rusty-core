@@ -177,6 +177,37 @@ fn a_session_that_ends_before_the_answer_does_not_count() {
     assert_eq!(core.sent(), []);
 }
 
+/// Chance decides how long phones wait for a slice. That stays the same if the SMF could hold back for others, but has
+/// no reason to.
+#[test]
+fn what_chance_decides_stays_the_same_while_nobody_has_too_much_to_do() {
+    let waits = [None, Some(Duration::from_mins(10))].map(|back_off| {
+        let mut core = Core::with(smf::Config {
+            back_off,
+            nsacf: Some(NsacfChoice {
+                nsacf: NSACF,
+                slices: ["1".parse().unwrap()].into(),
+            }),
+            ..config()
+        });
+        [(); 8].map(|()| {
+            core.create_from(AMF, 1, "2", "company", wants(SessionType::Ipv4));
+            core.answer_question(Ok(subscription()));
+            assert_ne!(core.sent(), []);
+            core.create(1);
+            let sent = core.sent().into_iter().find(|(to, _)| *to == NSACF);
+            let request = update(sent.unwrap().1);
+            core.answer_nsacf(&request, Ok(Some(Refusal::TooManySessions)));
+            let refusal = core.created().unwrap_err();
+            let (_, Body::EstablishmentReject(reject)) = read(refusal.nas.as_ref()) else {
+                panic!("{refusal:?}");
+            };
+            reject.back_off.unwrap()
+        })
+    });
+    assert_eq!(waits[0], waits[1]);
+}
+
 /// TS 29.500 §6.4.3.5.2. It is only asked about some slices, so sessions in others go on.
 #[test]
 fn an_nsacf_with_too_much_to_do_gets_fewer_questions() {

@@ -623,9 +623,7 @@ impl Smf {
         message: nudm::Message,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        if from == self.config.udm {
-            self.peers.learn(from, message.overload(), ctx.now());
-        }
+        self.peers.learn(from, message.overload(), ctx.now());
         match message {
             nudm::Message::GetSessionDataResponse(Response { id, result, .. }) => {
                 if let Some(context) = self.answer_to(from, id) {

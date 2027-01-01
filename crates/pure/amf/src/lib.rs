@@ -441,8 +441,7 @@ pub struct Amf {
     is_overloaded: bool,
     /// How much it asked of the gNBs, as a place in a list. Zero if nothing.
     asked_of_gnbs: usize,
-    /// Until when phones stay away that were told to for longer than they are silent anyway. Only until their
-    /// connection ends.
+    /// Until when phones stay away that were told to. Only until their connection ends.
     told_to_wait: BTreeMap<Supi, Time>,
     /// Which functions that it asks get more messages than they can handle.
     peers: PeerOverload,

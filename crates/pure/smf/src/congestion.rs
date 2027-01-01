@@ -47,6 +47,7 @@ impl Smf {
         }
         let now = ctx.now();
         let upfs = self.config.upfs.iter().copied();
+        // Without that, nothing may change, also not what chance decides elsewhere.
         if self.peers.highest(upfs.clone(), now) == 0 {
             return BTreeSet::new();
         }

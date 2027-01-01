@@ -789,6 +789,40 @@ mod tests {
         assert_eq!(shares.map(|share| share.open), [4, 6, 6, 0]);
         // If all but the spare are full, it takes all.
         assert_eq!(open(&mut shares, &[1, 2, 3]).0, 4);
+
+        // One that was full before does not catch up either with what comes from the next one.
+        shares[1..3].copy_from_slice(&[(10, 0, 4), (14, 0, 0)].map(share));
+        shares[0] = Share::default();
+        let taken = [(); 4].map(|()| open(&mut shares, &[1]));
+        assert_eq!(taken.map(|(upf, _)| upf), [2, 3, 2, 3]);
+        assert!(taken.iter().all(|(_, instead_of)| *instead_of == Some(1)));
+    }
+
+    /// What counts is the addresses that it has given away itself.
+    #[test]
+    fn sessions_elsewhere_need_no_addresses() {
+        let network = network(
+            UpfChoice::Weighted,
+            &[anchor(1, None, 1), anchor(2, None, 1)],
+        );
+        let most = usize::from(ADDRESSES);
+        let choose = |first: (usize, usize, usize), second: (usize, usize, usize)| {
+            let shares = [first, second].map(share);
+            let sessions = |upf: NodeId| shares[upf.index() as usize - 1];
+            let full = BTreeSet::new();
+            let choice = network.anchor_for(None, |_| true, &full, sessions);
+            choice.unwrap().anchor.upf.index()
+        };
+        assert_eq!(choose((1, 0, most), (most, 0, 0)), 1);
+        assert_eq!(choose((most, most, 0), (most - 1, 0, 0)), 2);
+    }
+
+    fn share((open, for_others, elsewhere): (usize, usize, usize)) -> Share {
+        Share {
+            open,
+            for_others,
+            elsewhere,
+        }
     }
 
     /// The nearest UPF is the one with the fewest gNBs.

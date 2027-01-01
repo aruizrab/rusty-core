@@ -33,6 +33,9 @@ struct Seen {
     full: BTreeSet<(NodeId, Limit)>,
     /// When something got full and free, in milliseconds.
     turns: Vec<(&'static str, u64)>,
+    /// When a function got full and free, and when it heard of that.
+    said: Vec<(Time, NodeId, bool)>,
+    heard: Vec<(Time, NodeId, bool)>,
     lost: u64,
 }
 
@@ -43,10 +46,12 @@ impl Observer<AnyNode> for Seen {
             EventKind::Sent { to, .. } => {
                 self.sent.insert(event.id, (event.time, *to));
             }
-            // That is how a function hears about itself.
-            EventKind::Input(Input::Message { message, .. })
-                if matches!(message.with_keys(), Message::Overloaded(_)) => {}
-            EventKind::Input(Input::Message { .. }) => {
+            EventKind::Input(Input::Message { message, .. }) => {
+                // That is how a function hears about itself.
+                if let Message::Overloaded(is_full) = message.with_keys() {
+                    self.heard.push((event.time, event.node, *is_full));
+                    return;
+                }
                 let sent = event.cause.and_then(|cause| self.sent.get(&cause));
                 if let Some((sent, to)) = sent {
                     assert_eq!(*to, event.node);
@@ -65,10 +70,12 @@ impl Observer<AnyNode> for Seen {
                     LimitEvent::Waited { .. } => *self.waited.entry(at).or_default() += 1,
                     LimitEvent::Full { .. } => {
                         self.turns.push(("full", millis));
+                        self.said.push((event.time, event.node, true));
                         assert!(self.full.insert(at), "{at:?} twice");
                     }
                     LimitEvent::Free { .. } => {
                         self.turns.push(("free", millis));
+                        self.said.push((event.time, event.node, false));
                         assert!(self.full.remove(&at), "{at:?} was not");
                     }
                     LimitEvent::Returned { .. } | LimitEvent::SentAgain { .. } => {}
@@ -615,6 +622,48 @@ fn a_function_that_restarts_has_room_again() {
         .sim
         .run_until(Time::from_nanos(2_500_000_000), &mut seen);
     assert_eq!(seen.turns[1..2], [("free", 2000)], "{:?}", seen.turns);
+}
+
+/// Also if nobody asks it anything afterwards, or if the gNB is gone whose messages waited.
+#[test]
+fn a_function_is_free_as_soon_as_nothing_waits() {
+    for (function, step) in [
+        ("ausf", "who: ausf, do: restart"),
+        ("amf", "who: town, do: disconnect, for: 5s"),
+    ] {
+        let yaml = CROWD
+            .replacen(
+                "amf: {time: 5ms}",
+                &format!("{function}: {{time: 100ms}}"),
+                1,
+            )
+            .replacen("over: 4s", "over: 100ms", 1)
+            .replacen(
+                "timeline: {",
+                &format!("timeline: {{step: {{at: 2s, {step}}}, "),
+                1,
+            );
+        let mut simulation = simulation(&yaml);
+        let mut seen = Seen::default();
+        let end = Time::from_nanos(2_000_000_000);
+        simulation.sim.run_until(end, &mut seen);
+        let function = node(&simulation, function);
+        assert_eq!(seen.said.last(), Some(&(end, function, false)));
+        assert_eq!(seen.heard, seen.said);
+    }
+}
+
+/// A queue can be so short that it is full before anything waits for long.
+#[test]
+fn a_function_hears_at_once_that_its_queue_is_full() {
+    let yaml = CROWD
+        .replacen("amf: {time: 5ms}", "udm: {time: 10ms, queue: 3}", 1)
+        .replacen("2000s", "20s", 1);
+    let (simulation, seen) = run(&yaml);
+    let udm = node(&simulation, "udm");
+    assert!(seen.dropped[&(udm, Limit::Function)] > 0);
+    assert!(seen.heard.len() > 2, "{:?}", seen.heard);
+    assert_eq!(seen.heard, seen.said);
 }
 
 /// TS 29.500 §6.4.3 and TS 29.244 §6.2.4: each function that has too much to do says so, and the AMF and the SMF ask it less.

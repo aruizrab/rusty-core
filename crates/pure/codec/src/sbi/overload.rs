@@ -35,7 +35,7 @@ pub struct OverloadControl {
 /// It needs no timer, because only answers carry it: what has changed since the last one is worked out for the next.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OwnOverload {
-    /// How long it waits before it asks for less or more. `None` if it says nothing.
+    /// How long it waits before it asks for less or more. `None` or zero if it says nothing.
     every: Option<Duration>,
     is_overloaded: bool,
     /// How many of [`REDUCTIONS`] it has gone through.
@@ -157,7 +157,7 @@ impl PeerOverload {
     /// How many percent of the requests to this function to hold back.
     fn reduction(&self, to: NodeId, now: Time) -> u8 {
         let known = self.told.get(&to).filter(|(_, end)| *end > now);
-        known.map_or(0, |(told, _)| told.reduction.min(100))
+        known.map_or(0, |(told, _)| told.reduction)
     }
 }
 

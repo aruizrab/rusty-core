@@ -125,8 +125,8 @@ pub(crate) struct Defenses {
     /// How long phones wait before they ask for a data session again that the SMF refuses.
     pub(crate) smf_back_off: Option<Duration>,
     /// How long functions wait before they tell others to ask for less or more, by their names. Those that are not here
-    /// wait as long as usual.
-    pub(crate) tell_others: BTreeMap<String, Option<Duration>>,
+    /// wait as long as usual. With zero, they tell nobody.
+    pub(crate) tell_others: BTreeMap<String, Duration>,
 }
 
 impl Defenses {
@@ -135,7 +135,7 @@ impl Defenses {
         for (_, name, node) in nodes {
             let every = self.tell_others.get(name).copied();
             if let Some(overload) = node.overload() {
-                *overload = OwnOverload::new(every.unwrap_or(Some(TELL_OTHERS)));
+                *overload = OwnOverload::new(every.or(Some(TELL_OTHERS)));
             }
         }
     }

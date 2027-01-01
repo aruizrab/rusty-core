@@ -13,7 +13,8 @@ use rusty_core_codec::{
         RrcEstablishmentCause,
     },
     sbi::{
-        OverloadControl, RecoveryTime, RequestId, Response, VALIDITY, nausf, nnsacf,
+        OverloadControl, RecoveryTime, RequestId, Response, VALIDITY, nausf, neir, nnsacf, nnssf,
+        npcf,
         nsmf::{self, SmContextRef},
         nudm,
     },
@@ -157,6 +158,15 @@ fn urgent_phones_get_in() {
         assert_eq!(is_refused(&log), refused, "{cause:?}");
     }
 
+    // Or if it says so itself.
+    let mut network = Network::new();
+    overloaded(&mut network, true);
+    let emergency = RegistrationRequest {
+        kind: RegistrationKind::Emergency,
+        ..request()
+    };
+    assert!(!is_refused(&network.connect(emergency)));
+
     let kinds = [
         (ServiceType::MobileTerminated, false),
         (ServiceType::Emergency, false),
@@ -194,8 +204,15 @@ fn a_phone_that_is_called_gets_in() {
 #[test]
 fn whoever_is_connected_goes_on() {
     let mut network = Network::new();
-    let asked = network.connect(request());
+    network.connect(request());
     overloaded(&mut network, true);
+    // The phone wants something else before the AMF knows who it is (TS 24.501 §5.5.1.2.8 d).
+    let other = RegistrationRequest {
+        requested_slices: Some(slices(&["1"])),
+        ..request()
+    };
+    let asked = network.uplink(encoded(other));
+    assert!(!is_refused(&asked));
     let log = network.authenticate(&asked);
     let mut phone = phone(rusty_core_crypto::NasAlgorithm::Aes);
     phone.open(log.nas()).unwrap();
@@ -217,27 +234,32 @@ fn whoever_is_connected_goes_on() {
     assert_eq!(network.amf().registered_phones(), 0);
 }
 
-/// A phone that has to stay away for long cannot say that it is still there (§5.3.7).
+/// A phone that has to stay away for long cannot say that it is still there (§5.3.7). One that comes back soon has as
+/// much time as always.
 #[test]
 fn the_amf_does_not_give_up_a_phone_that_it_told_to_wait() {
-    let minutes = |count: u64| Duration::from_mins(count);
-    for (is_told, is_there) in [(false, false), (true, true)] {
+    let seconds = Duration::from_secs;
+    for back_off in [60 * 60, 10] {
+        let periodic_update = seconds(60);
         let network = Network::with_config(Config {
-            periodic_update: minutes(1),
-            back_off: Some(minutes(60)),
+            periodic_update,
+            back_off: Some(seconds(back_off)),
             ..config()
         });
         let (mut network, mut phone) = network.register();
         let request = changed(&network, None);
         network.disconnect();
-        overloaded(&mut network, is_told);
+        overloaded(&mut network, true);
         let log = network.connect_in(1, phone.protect_initial(request).unwrap());
-        assert_eq!(is_refused(&log), is_told);
+        let told = wait(&log, phone.open(log.nas()).unwrap());
         network.disconnect();
-        network.wait(minutes(30));
-        assert_eq!(network.amf().registered_phones(), usize::from(is_there));
-        network.wait(minutes(40));
-        assert_eq!(network.amf().registered_phones(), 0);
+        // Once until it can say something, and once until it should have done so, each with 4 minutes more.
+        let silent =
+            periodic_update.max(seconds(told.into())) + periodic_update + seconds(8 * 60 - 1);
+        network.wait(silent);
+        assert_eq!(network.amf().registered_phones(), 1, "{back_off}");
+        network.wait(seconds(2));
+        assert_eq!(network.amf().registered_phones(), 0, "{back_off}");
     }
 }
 
@@ -318,6 +340,19 @@ fn tells(network: &mut Network, from: NodeId, reduction: u8) {
             let answer = nnsacf::Message::UpdatePhonesResponse(Response::to(id, Ok(Vec::new())));
             Sent::Nnsacf(answer.telling(overload))
         }
+        NSSF => {
+            let answer = nnssf::Message::DeleteAvailabilityResponse(Response::to(id, Ok(())));
+            Sent::Nnssf(answer.telling(overload))
+        }
+        EIR => {
+            let answer = Response::to(id, Ok(neir::EquipmentStatus::Permitted));
+            let answer = neir::Message::CheckEquipmentIdentityResponse(answer);
+            Sent::Neir(answer.telling(overload))
+        }
+        PCF => {
+            let answer = npcf::Message::DeleteAmPolicyResponse(Response::to(id, Ok(())));
+            Sent::Npcf(answer.telling(overload))
+        }
         _ => {
             let result = Err(nsmf::ReleaseError {
                 error: nsmf::Error::ContextNotFound,
@@ -362,10 +397,18 @@ fn new_phones_are_held_back_for_a_function_with_too_much_to_do() {
         let refused = refused.count();
         assert!((70..130).contains(&refused), "{refused}");
     }
-    // The SMF has nothing to do with that.
-    let mut network = Network::new();
-    tells(&mut network, SMF, 100);
-    assert!(!is_refused(&network.connect(request())));
+    // Also for those that not every network has. The SMF has nothing to do with that.
+    for (function, is_held_back) in [(NSSF, true), (EIR, true), (PCF, true), (SMF, false)] {
+        let mut network = Network::with_config(Config {
+            nssf: Some(NSSF),
+            eir: Some(EIR),
+            pcf: Some(PCF),
+            ..config()
+        });
+        tells(&mut network, function, 100);
+        let log = network.connect(request());
+        assert_eq!(is_refused(&log), is_held_back, "{function}");
+    }
 }
 
 /// The NSACF is only asked for some slices, so only phones that want those are turned away.
@@ -401,6 +444,26 @@ fn phones_that_want_a_slice_are_held_back_for_the_nsacf() {
             network.assert_released();
         }
     }
+}
+
+/// A phone that is registered keeps what it has, and can want another slice.
+#[test]
+fn a_registered_phone_can_want_another_slice_from_a_busy_nsacf() {
+    let config = Config {
+        nsacf: Some(NsacfChoice {
+            nsacf: NSACF,
+            slices: slices(&["2"]).into_iter().collect(),
+        }),
+        ..config()
+    };
+    let (mut network, mut phone) = Network::with_config(config).register();
+    tells(&mut network, NSACF, 100);
+    let update = RegistrationRequest {
+        requested_slices: Some(slices(&["1", "2"])),
+        ..changed(&network, None)
+    };
+    let log = network.uplink(phone.protect(&update.into()).unwrap());
+    assert_eq!((is_refused(&log), log.nsacf.len()), (false, 1));
 }
 
 /// A phone that is known does not need the other function from the start.

@@ -254,9 +254,7 @@ impl Amf {
     /// A phone was told to wait. If that is longer than T3512, the AMF waits longer for it too (§5.3.7).
     fn silent_until(&mut self, supi: Supi, wait: NonZeroU16, ctx: &Ctx<'_, Self>) {
         let wait = Duration::from_secs(wait.get().into());
-        if wait > self.config.periodic_update {
-            self.told_to_wait.insert(supi, ctx.now().after(wait));
-        }
+        self.told_to_wait.insert(supi, ctx.now().after(wait));
     }
 }
 

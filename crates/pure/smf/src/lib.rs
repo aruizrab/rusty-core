@@ -377,9 +377,7 @@ impl Smf {
 
     /// How much a UPF has to do (TS 29.244 §6.2.4).
     fn learn_overload(&mut self, upf: NodeId, body: &Body, ctx: &Ctx<'_, Self>) {
-        if self.is_associated(upf) {
-            self.peers.learn(upf, body.overload(), ctx.now());
-        }
+        self.peers.learn(upf, body.overload(), ctx.now());
     }
 
     fn requested(

@@ -1132,6 +1132,27 @@ fn an_smf_with_too_much_to_do_refuses_new_sessions() {
     core.opened(1);
 }
 
+/// TS 29.500 §6.4.3.5.2, as for the UDM.
+#[test]
+fn a_pcf_with_too_much_to_do_gets_fewer_questions() {
+    let mut core = Core::with(smf::Config {
+        back_off: Some(Duration::from_mins(10)),
+        pcf: Some(policy::PCF),
+        ..config()
+    });
+    let answer = npcf::Message::DeleteSmPolicyResponse(Response::to(RequestId(0), Ok(())));
+    let overload = OverloadControl {
+        timestamp: core.network.now,
+        reduction: 100,
+        validity: VALIDITY,
+    };
+    core.network
+        .arrive_at_smf(policy::PCF, answer.telling(Some(overload)));
+    core.sent();
+    core.create(1);
+    core.assert_told_to_wait();
+}
+
 /// TS 29.500 §6.4.3.5.2. What it asked for goes on, but nothing new.
 #[test]
 fn a_udm_with_too_much_to_do_gets_fewer_questions() {
@@ -1183,6 +1204,29 @@ fn a_upf_with_too_much_to_do_gets_fewer_sessions() {
     core.sent();
     core.reported();
     core.opened(3);
+}
+
+/// It also says so when a packet waits for a phone.
+#[test]
+fn a_upf_can_say_first_that_it_has_too_much_to_do() {
+    let mut core = Core::with(smf::Config {
+        back_off: Some(Duration::from_mins(10)),
+        ..config()
+    });
+    let context = core.opened(1);
+    core.suspend(context);
+    assert_eq!(core.updated().0, DONE);
+    let now = core.network.now;
+    let overload = core.network.upf.overload();
+    *overload = OwnOverload::new(Some(Duration::from_millis(10)));
+    overload.set(true, now);
+    core.network.run(SECONDS);
+    data_arrives(&mut core);
+    core.sent();
+    core.reported();
+    core.create(2);
+    core.answer_question(Ok(subscription()));
+    core.assert_told_to_wait();
 }
 
 #[test]
