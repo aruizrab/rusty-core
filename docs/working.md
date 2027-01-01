@@ -3,6 +3,31 @@
 What earlier work ran into, and what neither the compiler nor the checks tell you. [CONTRIBUTING.md](../CONTRIBUTING.md) has
 the rules. Add to this page what cost you time and will cost the next one time too, and take out what a check finds by now.
 
+## Before you start a feature
+
+Changes to the same code that are built at the same time cost the most: every correction that one gets in its review has to
+be joined into all the others, and their checks and reviews run again.
+
+- **Work that changes the same code forms a lane, and in each lane only one change at a time is in development or
+  review.** Write the code of the next one when the one before is on `main`. Until then, prepare only its design, its issue
+  and its plan for tests. Lanes that do not touch each other go on at the same time.
+- **Look at the lanes in [#938](https://github.com/aruizrab/rusty-core/issues/938) first.** Find the one that your code belongs
+  to, and write your work in at its end. If you are not sure what you will touch, look at which files similar changes touched.
+- **At most three features are in development or review at once**, over all lanes. Finish one before you start another.
+  Security fixes, repairs of `main` and releases do not count, and go first in every lane.
+- **What several changes need lands first**, as a small pull request of its own, and so does a refactoring. Several
+  features never share a branch.
+- **Work that is built already, but is not next in its lane,** waits on its branch without a pull request. It joins `main`
+  once, when its turn comes, and not after every change before it.
+- **Have the plan of a hard feature checked before you write code.** Hard means the core, a protocol, or several crates.
+  Write the plan on the issue. An agent that is new to it, on the model that [docs/review.md](review.md) names, gets the
+  number of the issue and nothing else. It looks for what is wrong or missing in the plan and answers on the issue. The
+  review of the code stays as it is.
+- **A new agent builds each feature.** It starts from the issue and this page. So when a feature lands, write on its issue
+  what state it is in, and on the issue of the next one what that one needs to know.
+- **Write to another agent only if it has to act**, and put what you can into one message. What is merely good to know
+  goes on the issue.
+
 ## When you add something
 
 | You add | Then also |
