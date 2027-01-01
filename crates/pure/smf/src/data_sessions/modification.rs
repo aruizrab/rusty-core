@@ -524,17 +524,22 @@ impl Smf {
         }
         let failure = SetupFailureTransfer::decode(&transfer.0).ok();
         let cause = failure.map(|failure| failure.cause);
-        let is_elsewhere = is_handover(cause)
-            || cause == Some(Cause::RadioNetwork(CauseRadioNetwork::UnknownPduSessionId));
+        let is_gone = cause == Some(Cause::RadioNetwork(CauseRadioNetwork::UnknownPduSessionId));
         let Some(modification) = self.modification(id) else {
             return;
         };
         // An earlier command may have reached the phone.
         let is_repeated = modification.expiries > 0;
-        if is_elsewhere {
-            // The change starts again at the new gNB, or once the phone stays or comes back. The
-            // AMF may have said already that this gNB does not have the session any more.
+        if is_gone {
+            // The change starts again when the phone comes back. The AMF may have said already that
+            // this gNB does not have the session any more.
             return self.stop_change(id, ctx);
+        }
+        if is_handover(cause) {
+            // The change starts again at the new gNB, or once the phone stays. If the SMF does not hear
+            // of either, for example because the AMF refused the handover at once, the timer has it try
+            // again a limited number of times (TS 23.502 §4.9.1.2.1, §4.9.1.3.1).
+            return;
         }
         self.keep_terms(id, ChangeFailure::Gnb(cause), is_repeated, ctx);
     }
