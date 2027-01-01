@@ -359,7 +359,7 @@ impl Scale {
 
     /// The longest packet still fits.
     fn queue(self, octets: u64) -> u64 {
-        self.of(octets).max(MIN_QUEUE).min(octets)
+        self.of(octets).max(MIN_QUEUE)
     }
 }
 
@@ -381,7 +381,6 @@ impl<T: Copy> NewLimit<T> {
 
 impl Scaled for NetworkLimits {
     fn scale(&mut self, scale: Scale) {
-        self.scale = scale;
         self.all.scale(scale);
         for limits in self.functions.values_mut() {
             limits.queue = limits.queue.map(|queue| scale.count(queue));

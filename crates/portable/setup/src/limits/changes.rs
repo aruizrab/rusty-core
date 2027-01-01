@@ -338,8 +338,8 @@ fn change_number(now: Option<u64>, usual: Option<u64>, new: Option<New>) -> Opti
 /// The longest packet still fits. Without `scale`, a scenario with a smaller share is refused.
 fn change_queue(now: Option<u64>, usual: Option<u64>, new: Option<New>) -> Option<u64> {
     let queue = change_number(now, usual, new);
-    match (queue, usual, new) {
-        (Some(queue), Some(usual), Some(New::Share(_))) => Some(queue.max(usual.min(MIN_QUEUE))),
+    match new {
+        Some(New::Share(_)) => queue.map(|queue| queue.max(MIN_QUEUE)),
         _ => queue,
     }
 }
