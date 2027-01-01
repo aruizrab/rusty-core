@@ -77,6 +77,10 @@ pub(crate) struct OwnTraffic {
     /// Sessions that an app has closed to open them again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     reopening: Vec<Wanted>,
+    /// Sessions that went away because of an app and are not back. Their other streams then start as if nothing had
+    /// happened.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    taken: Vec<PduSessionId>,
     /// Whether something that an app does about a failure may have to wait for the network.
     #[serde(default, skip_serializing_if = "core::ops::Not::not")]
     reacts: bool,
@@ -342,6 +346,7 @@ impl OwnTraffic {
             all_left: 0,
             counts: TrafficCounts::default(),
             reopening: Vec::new(),
+            taken: Vec::new(),
             reacts: false,
         }
     }
@@ -985,8 +990,11 @@ impl Phone {
                 ends.push((ending.session, Due::End(ending.schedule.key.stream)));
             }
         }
+        let taken = core::mem::take(&mut own.taken);
+        let (back, away) = taken.into_iter().partition(|session| is_open(*session));
+        own.taken = away;
         for stream in started {
-            self.go_on(stream, ctx);
+            self.start_again(stream, &back, ctx);
         }
         // After the others, because the end of a stream that began again is not worth a word.
         for (session, due) in ends {

@@ -150,7 +150,12 @@
         },
         {
           "const": "fail",
-          "description": "The gNB is off from one moment to the next and tells nobody, as in a power cut. With `for`, it\nstarts again after that time, without its state.",
+          "description": "The gNB is off from one moment to the next and tells nobody, as in a power cut. With `for`, it\nstarts again after that time, without its state. Or a server, such as `internet`, neither answers nor sends\nanything.",
+          "type": "string"
+        },
+        {
+          "const": "answer_late",
+          "description": "A server, such as `internet`, sends everything later by `by`.",
           "type": "string"
         },
         {
@@ -3356,7 +3361,7 @@
         },
         "by": {
           "$ref": "#/$defs/Time",
-          "description": "How much later the message of `delay` or the copy of `duplicate` arrives. `delay` needs\nit. Without it, the copy arrives right after the original."
+          "description": "How much later the message of `delay`, the copy of `duplicate` or what the server of `answer_late` sends\narrives. `delay` and `answer_late` need it. Without it, the copy arrives right after the original."
         },
         "chance": {
           "$ref": "#/$defs/Percent",

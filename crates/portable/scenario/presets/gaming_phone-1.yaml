@@ -7,12 +7,12 @@ values:
     sleep:
       lasts: 1h
       traffic:
-        apps: {every: {each_time: {average: 11min}}, first: every, uplink: {size: 1kB}, downlink: {size: 2kB}, session: 1}
+        apps: {every: {each_time: {average: 11min}}, first: every, uplink: {size: 1kB}, downlink: {size: 2kB}, session: 1, on_failure: patient}
         push: {every: {each_time: {average: 11min}}, first: every, downlink: {size: 2kB}, session: 1}
     idle:
       lasts: 20min
       traffic:
-        apps: {every: {each_time: {average: 6min}}, first: every, uplink: {size: 1kB}, downlink: {size: 2kB}, session: 1}
+        apps: {every: {each_time: {average: 6min}}, first: every, uplink: {size: 1kB}, downlink: {size: 2kB}, session: 1, on_failure: patient}
         push: {every: {each_time: {average: 6min}}, first: every, downlink: {size: 2kB}, session: 1}
     play:
       lasts: 6min

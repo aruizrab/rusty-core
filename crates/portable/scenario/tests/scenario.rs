@@ -542,7 +542,7 @@ fn places_of_words(schema: &Value, at: &str) -> BTreeSet<String> {
 }
 
 /// Where the schema expects a word, how to get a word there in the example, and one of them.
-const WORDS: [(&str, &str, &str, &str); 27] = [
+const WORDS: [(&str, &str, &str, &str); 29] = [
     (
         "/$defs/FirstRenewal/anyOf/1",
         "gnbs:\n",
@@ -705,6 +705,20 @@ const WORDS: [(&str, &str, &str, &str); 27] = [
         "flood",
     ),
     (
+        "/$defs/Reaction/properties/like",
+        "timeline:",
+        "profiles:\n  a: {traffic: {b: {every: 1s, uplink: {size: 1kB}, downlink: {size: 1kB}, \
+             on_failure: {like: WORD}}}}\ntimeline:",
+        "broken",
+    ),
+    (
+        "/$defs/Reaction/properties/each_try",
+        "timeline:",
+        "profiles:\n  a: {traffic: {b: {every: 1s, uplink: {size: 1kB}, downlink: {size: 1kB}, \
+             on_failure: {like: patient, each_try: WORD}}}}\ntimeline:",
+        "reopen_session",
+    ),
+    (
         "/$defs/MobilityFile/properties/model",
         "gnbs:\n  gnb-1:",
         "radio: {environment: rural_macro}\n\
@@ -730,6 +744,8 @@ fn rejects_a_map_in_place_of_a_word() {
     }
     tested.insert("/$defs/ChangedRoom/anyOf/2".to_owned());
     tested.insert("/$defs/Then/anyOf/0".to_owned());
+    // A map is another way to write it.
+    tested.insert("/$defs/OnFailure/anyOf/0".to_owned());
     assert_eq!(places_of_words(&schema, ""), tested);
 
     for (_, from, to, word) in WORDS {

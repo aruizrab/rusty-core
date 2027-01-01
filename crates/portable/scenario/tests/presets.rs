@@ -410,6 +410,15 @@ fn no_preset_relies_on_a_default() {
         "contract",
         "based_on",
     ];
+    /// Released before there were reactions. They have the default, and keep it only as long as that stays as
+    /// `reactions_are_as_in_the_record` says.
+    const OLDER: [&str; 5] = [
+        "simple_camera/1",
+        "simple_phone/1",
+        "simple_sensor/1",
+        "smart_meter/1",
+        "traffic_camera/1",
+    ];
     /// What presets with habits have in place of `traffic`.
     const HABITS: [&str; 3] = ["behaviors", "habits", "early_or_late"];
     let schema: Value = serde_json::from_str(&json_schema()).unwrap();
@@ -442,7 +451,17 @@ fn no_preset_relies_on_a_default() {
         };
         let streams = traffic.into_iter().map(|it| it.as_object().unwrap());
         for stream in streams.flat_map(|streams| streams.values()) {
+            let waits = stream.get("uplink").is_some() && stream.get("downlink").is_some();
+            let says = stream.get("on_failure").is_some();
+            assert_eq!(
+                says,
+                waits && !OLDER.contains(&&*name.to_string()),
+                "{name}"
+            );
             for (key, value) in keys("Stream") {
+                if key == "on_failure" {
+                    continue;
+                }
                 let has_default = value.get("default").is_some();
                 assert!(!has_default || stream.get(&key).is_some(), "{name}: {key}");
             }

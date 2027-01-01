@@ -277,18 +277,19 @@ fn rejects_delays_that_make_no_sense() {
     rejects(&yaml, "{", "invalid type: map, expected a limit or `none`");
 }
 
-/// Files with delays that are always the same had these hashes before others were possible.
+/// Files with delays that are always the same had the same hashes before others were possible. They are other ones only
+/// since apps do something when nobody answers.
 #[test]
 fn a_fixed_delay_keeps_its_hash() {
     let step = "at: 1s, who: {interface: n2}, do: change_limits, delay: 9ms";
     let hash = |yaml: &str| parse(yaml).hash();
     assert_eq!(
         hash(EXAMPLE),
-        "485f323791060af17b486842af9fe96365f5b24da6b920f69c2b1528f40db5fe"
+        "92d5411a8ac38bc6915d2dc2968d0a94febf6c7abc240c45a93e0997494ecdb2"
     );
     assert_eq!(
         hash(&steps(&[step])),
-        "6f18aedce0d3521c7f9e836fec2cb7e2e1e8f16f6703d6ba13e2397f7b3b3d5a"
+        "caa21ab86b0ba7fd6bac2ac7a46a5aaa6d917e2db258174ffc059924b0c2c460"
     );
 }
 

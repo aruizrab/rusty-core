@@ -7,12 +7,12 @@ values:
     sleep:
       lasts: 1h
       traffic:
-        apps: {every: {each_time: {average: 11min}}, first: every, uplink: {size: 1kB}, downlink: {size: 2kB}, session: 1}
+        apps: {every: {each_time: {average: 11min}}, first: every, uplink: {size: 1kB}, downlink: {size: 2kB}, session: 1, on_failure: patient}
         push: {every: {each_time: {average: 11min}}, first: every, downlink: {size: 2kB}, session: 1}
     idle:
       lasts: 20min
       traffic:
-        apps: {every: {each_time: {average: 6min}}, first: every, uplink: {size: 1kB}, downlink: {size: 2kB}, session: 1}
+        apps: {every: {each_time: {average: 6min}}, first: every, uplink: {size: 1kB}, downlink: {size: 2kB}, session: 1, on_failure: patient}
         push: {every: {each_time: {average: 6min}}, first: every, downlink: {size: 2kB}, session: 1}
     chat:
       lasts: 2min
@@ -23,22 +23,23 @@ values:
           uplink: {size: {each_time: {median: 400B, average: 2500B, at_most: 1MB}}}
           downlink: {size: {each_time: {median: 300B, average: 4300B, at_most: 1MB}}}
           session: 1
+          on_failure: patient
     social:
       lasts: 2min
       traffic:
-        feed: {every: {each_time: {average: 4s}}, first: 1s, uplink: {size: 15kB}, downlink: {size: {each_time: {from: 340kB, to: 1200kB}}}, session: 1}
+        feed: {every: {each_time: {average: 4s}}, first: 1s, uplink: {size: 15kB}, downlink: {size: {each_time: {from: 340kB, to: 1200kB}}}, session: 1, on_failure: patient}
     browse:
       lasts: 2min
       traffic:
-        pages: {every: {each_time: {average: 5s}}, first: 1s, uplink: {size: 2kB}, downlink: {size: 500kB}, session: 1}
+        pages: {every: {each_time: {average: 5s}}, first: 1s, uplink: {size: 2kB}, downlink: {size: 500kB}, session: 1, on_failure: patient}
     watch:
       lasts: 2min
       traffic:
-        video: {every: 5s, first: 1s, uplink: {size: 10kB}, downlink: {rate: {from: 2Mbps, to: 5Mbps}}, session: 1}
+        video: {every: 5s, first: 1s, uplink: {size: 10kB}, downlink: {rate: {from: 2Mbps, to: 5Mbps}}, session: 1, on_failure: patient}
     listen:
       lasts: 2min
       traffic:
-        music: {every: 4s, first: 1s, uplink: {size: 6kB}, downlink: {rate: {from: 110kbps, to: 460kbps}}, session: 1}
+        music: {every: 4s, first: 1s, uplink: {size: 6kB}, downlink: {rate: {from: 110kbps, to: 460kbps}}, session: 1, on_failure: patient}
     play:
       lasts: 2min
       traffic:
@@ -61,10 +62,13 @@ sources:
   behaviors.sleep.traffic.push.every: {kind: measured, from: "https://arxiv.org/abs/2212.13248 §3.2", note: "as for apps"}
   behaviors.chat.lasts: {kind: measured, from: "Mining Mobile Software Use in the Wild, https://doi.org/10.5281/zenodo.24133771", note: "each activity took 122 to 133 seconds on average, with 36 people"}
   behaviors.chat.traffic: {kind: measured, from: "What-App?, https://doi.org/10.5281/zenodo.17722145", note: "the averages of 9 chat apps with text. Scripts used them, not people. We count the direction with more data as down, although the data calls it up"}
+  behaviors.chat.traffic.messages.on_failure: {kind: assumption, note: "only its first and its longest wait have a source"}
   behaviors.social.lasts: {kind: measured, from: "Mining Mobile Software Use in the Wild, https://doi.org/10.5281/zenodo.24133771", note: "as for chat"}
   behaviors.social.traffic: {kind: measured, from: "What-App?, https://doi.org/10.5281/zenodo.17722145", note: "7 apps with feeds and short videos, used by scripts. That each size in this range is as likely is our own assumption"}
+  behaviors.social.traffic.feed.on_failure: {kind: assumption, note: "only its first and its longest wait have a source"}
   behaviors.browse.lasts: {kind: measured, from: "Mining Mobile Software Use in the Wild, https://doi.org/10.5281/zenodo.24133771", note: "as for chat"}
   behaviors.browse.traffic: {kind: specification, from: "TR 36.814 §A.2.1.3.1", note: "FTP model 2, without the time that a page takes to load. What the phone sends is our own assumption"}
+  behaviors.browse.traffic.pages.on_failure: {kind: assumption, note: "only its first and its longest wait have a source"}
   behaviors.watch.lasts: {kind: measured, from: "Mining Mobile Software Use in the Wild, https://doi.org/10.5281/zenodo.24133771", note: "as for chat"}
   behaviors.watch.traffic.video: {kind: assumption}
   behaviors.watch.traffic.video.every: {kind: measured, from: "What-App?, https://doi.org/10.5281/zenodo.17722145", note: "video apps there loaded about every 4 to 5 seconds. Scripts used them, not people"}
@@ -72,6 +76,7 @@ sources:
   behaviors.watch.traffic.video.downlink: {kind: specification, from: "TR 26.925 §5.1", note: "720p. Each phone keeps one rate"}
   behaviors.listen.lasts: {kind: measured, from: "Mining Mobile Software Use in the Wild, https://doi.org/10.5281/zenodo.24133771", note: "as for chat"}
   behaviors.listen.traffic: {kind: measured, from: "What-App?, https://doi.org/10.5281/zenodo.17722145", note: "7 music apps, used by scripts"}
+  behaviors.listen.traffic.music.on_failure: {kind: assumption, note: "only its first and its longest wait have a source"}
   behaviors.play.lasts: {kind: measured, from: "Mining Mobile Software Use in the Wild, https://doi.org/10.5281/zenodo.24133771", note: "as for chat"}
   behaviors.play.traffic.moves: {kind: measured, from: "Mobile Gaming QoE Dataset, https://doi.org/10.5281/zenodo.24051689", note: "the averages of 9 matches of three shooters. Each phone keeps one value"}
   behaviors.play.traffic.world: {kind: measured, from: "Mobile Gaming QoE Dataset, https://doi.org/10.5281/zenodo.24051689", note: "as for moves"}

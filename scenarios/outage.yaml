@@ -1,0 +1,51 @@
+# yaml-language-server: $schema=../docs/scenario.schema.json
+#
+# A server on the internet does not answer for ten minutes, and nothing is wrong with the 5G network. But each kind of
+# device does something else about it. Patient ones ask less and less often. Stubborn ones ask every five seconds.
+# Broken ones restart their modems every minute, and the core has to register all of them again each time. At the
+# end, the server is slow for a while, but not too slow for anybody.
+# All numbers are examples. The format is described in docs/scenarios.md.
+format: 2
+seed: 1
+
+network:
+  plmn: 999-70 # Country code 999 is for internal use, so it matches no operator.
+  slices: ["1"]
+
+gnbs:
+  town:
+    id: 000001/24
+    tracking_area: "000001"
+    inactivity_timer: 10s
+
+profiles:
+  thermostat: # Without `on_failure`, its app is patient.
+    open_session_after: 1s
+    traffic:
+      state: {every: 2min, first: random, uplink: {size: 200B}, downlink: {size: 100B}}
+  picture-frame:
+    open_session_after: 1s
+    traffic:
+      state: {every: 2min, first: random, uplink: {size: 200B}, downlink: {size: 100B}, on_failure: stubborn}
+  alarm-system:
+    open_session_after: 1s
+    traffic:
+      state: {every: 2min, first: random, uplink: {size: 200B}, downlink: {size: 100B}, on_failure: broken}
+
+phones: {}
+
+groups:
+  thermostats: {count: 50, first_supi: imsi-999700000001001, gnbs: [town], profile: thermostat}
+  picture-frames: {count: 50, first_supi: imsi-999700000002001, gnbs: [town], profile: picture-frame}
+  alarm-systems: {count: 50, first_supi: imsi-999700000003001, gnbs: [town], profile: alarm-system}
+
+timeline:
+  start: {at: 1s, who: [thermostats, picture-frames, alarm-systems], do: register, over: 30s}
+  outage: {at: 5min, for: 10min, who: internet, do: fail}
+  slow-server: {at: 20min, for: 3min, who: internet, do: answer_late, by: 2s}
+
+capture:
+  interfaces: [n1, n2]
+
+stop:
+  at: 30min

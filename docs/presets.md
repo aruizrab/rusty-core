@@ -194,6 +194,7 @@ behaviors:
         uplink: {size: 1kB}
         downlink: {size: 1kB}
         session: 1
+        on_failure: patient
   drive:
     lasts: 25min
     traffic:
@@ -208,6 +209,7 @@ behaviors:
         uplink: {size: 1kB}
         downlink: {size: 90kB}
         session: 1
+        on_failure: patient
 habits:
   night: {from: "22:00", spend: {parked: "99%", drive: "1%"}}
   day: {from: "06:00", spend: {parked: "95%", drive: "5%"}}
@@ -229,10 +231,13 @@ early_or_late: 1h
 #   behaviors.sleep.traffic.push.every: measured, https://arxiv.org/abs/2212.13248 §3.2. Note: as for apps
 #   behaviors.chat.lasts: measured, Mining Mobile Software Use in the Wild, https://doi.org/10.5281/zenodo.24133771. Note: each activity took 122 to 133 seconds on average, with 36 people
 #   behaviors.chat.traffic: measured, What-App?, https://doi.org/10.5281/zenodo.17722145. Note: the averages of 9 chat apps with text. Scripts used them, not people. We count the direction with more data as down, although the data calls it up
+#   behaviors.chat.traffic.messages.on_failure: our own assumption. Note: only its first and its longest wait have a source
 #   behaviors.social.lasts: measured, Mining Mobile Software Use in the Wild, https://doi.org/10.5281/zenodo.24133771. Note: as for chat
 #   behaviors.social.traffic: measured, What-App?, https://doi.org/10.5281/zenodo.17722145. Note: 7 apps with feeds and short videos, used by scripts. That each size in this range is as likely is our own assumption
+#   behaviors.social.traffic.feed.on_failure: our own assumption. Note: only its first and its longest wait have a source
 #   behaviors.browse.lasts: measured, Mining Mobile Software Use in the Wild, https://doi.org/10.5281/zenodo.24133771. Note: as for chat
 #   behaviors.browse.traffic: from a specification, TR 36.814 §A.2.1.3.1. Note: FTP model 2, without the time that a page takes to load. What the phone sends is our own assumption
+#   behaviors.browse.traffic.pages.on_failure: our own assumption. Note: only its first and its longest wait have a source
 #   behaviors.watch.lasts: measured, Mining Mobile Software Use in the Wild, https://doi.org/10.5281/zenodo.24133771. Note: as for chat
 #   behaviors.watch.traffic.video: our own assumption
 #   behaviors.watch.traffic.video.every: measured, What-App?, https://doi.org/10.5281/zenodo.17722145. Note: video apps there loaded about every 4 to 5 seconds. Scripts used them, not people
@@ -240,6 +245,7 @@ early_or_late: 1h
 #   behaviors.watch.traffic.video.downlink: from a specification, TR 26.925 §5.1. Note: 720p. Each phone keeps one rate
 #   behaviors.listen.lasts: measured, Mining Mobile Software Use in the Wild, https://doi.org/10.5281/zenodo.24133771. Note: as for chat
 #   behaviors.listen.traffic: measured, What-App?, https://doi.org/10.5281/zenodo.17722145. Note: 7 music apps, used by scripts
+#   behaviors.listen.traffic.music.on_failure: our own assumption. Note: only its first and its longest wait have a source
 #   behaviors.play.lasts: measured, Mining Mobile Software Use in the Wild, https://doi.org/10.5281/zenodo.24133771. Note: as for chat
 #   behaviors.play.traffic.moves: measured, Mobile Gaming QoE Dataset, https://doi.org/10.5281/zenodo.24051689. Note: the averages of 9 matches of three shooters. Each phone keeps one value
 #   behaviors.play.traffic.world: measured, Mobile Gaming QoE Dataset, https://doi.org/10.5281/zenodo.24051689. Note: as for moves
@@ -261,6 +267,7 @@ behaviors:
         uplink: {size: 1kB}
         downlink: {size: 2kB}
         session: 1
+        on_failure: patient
       push: {every: {each_time: {average: 11min}}, first: every, downlink: {size: 2kB}, session: 1}
   idle:
     lasts: 20min
@@ -271,6 +278,7 @@ behaviors:
         uplink: {size: 1kB}
         downlink: {size: 2kB}
         session: 1
+        on_failure: patient
       push: {every: {each_time: {average: 6min}}, first: every, downlink: {size: 2kB}, session: 1}
   chat:
     lasts: 2min
@@ -281,6 +289,7 @@ behaviors:
         uplink: {size: {each_time: {median: 400B, average: 2500B, at_most: 1MB}}}
         downlink: {size: {each_time: {median: 300B, average: 4300B, at_most: 1MB}}}
         session: 1
+        on_failure: patient
   social:
     lasts: 2min
     traffic:
@@ -290,6 +299,7 @@ behaviors:
         uplink: {size: 15kB}
         downlink: {size: {each_time: {from: 340kB, to: 1200kB}}}
         session: 1
+        on_failure: patient
   browse:
     lasts: 2min
     traffic:
@@ -299,6 +309,7 @@ behaviors:
         uplink: {size: 2kB}
         downlink: {size: 500kB}
         session: 1
+        on_failure: patient
   watch:
     lasts: 2min
     traffic:
@@ -308,6 +319,7 @@ behaviors:
         uplink: {size: 10kB}
         downlink: {rate: {from: 2Mbps, to: 5Mbps}}
         session: 1
+        on_failure: patient
   listen:
     lasts: 2min
     traffic:
@@ -317,6 +329,7 @@ behaviors:
         uplink: {size: 6kB}
         downlink: {rate: {from: 110kbps, to: 460kbps}}
         session: 1
+        on_failure: patient
   play:
     lasts: 2min
     traffic:
@@ -414,6 +427,7 @@ behaviors:
         uplink: {size: 1kB}
         downlink: {size: 2kB}
         session: 1
+        on_failure: patient
       push: {every: {each_time: {average: 11min}}, first: every, downlink: {size: 2kB}, session: 1}
   idle:
     lasts: 20min
@@ -424,6 +438,7 @@ behaviors:
         uplink: {size: 1kB}
         downlink: {size: 2kB}
         session: 1
+        on_failure: patient
       push: {every: {each_time: {average: 6min}}, first: every, downlink: {size: 2kB}, session: 1}
   play:
     lasts: 6min
@@ -562,6 +577,7 @@ behaviors:
         uplink: {size: 500B}
         downlink: {size: 2500B}
         session: 1
+        on_failure: patient
 habits:
   night: {from: "23:00", spend: {rest: "100%"}}
   day: {from: "07:00", spend: {rest: "81%", active: "19%"}}
@@ -604,6 +620,7 @@ behaviors:
         uplink: {size: 1kB}
         downlink: {size: 2kB}
         session: 1
+        on_failure: patient
       push: {every: {each_time: {average: 11min}}, first: every, downlink: {size: 2kB}, session: 1}
   idle:
     lasts: 20min
@@ -614,6 +631,7 @@ behaviors:
         uplink: {size: 1kB}
         downlink: {size: 2kB}
         session: 1
+        on_failure: patient
       push: {every: {each_time: {average: 6min}}, first: every, downlink: {size: 2kB}, session: 1}
   watch:
     lasts: 15min
@@ -624,6 +642,7 @@ behaviors:
         uplink: {size: 10kB}
         downlink: {rate: {from: 2Mbps, to: 5Mbps}}
         session: 1
+        on_failure: patient
 habits:
   night: {from: "00:00", spend: {sleep: "100%"}}
   day: {from: "07:00", spend: {idle: "94%", watch: "6%"}}

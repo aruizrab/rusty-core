@@ -1091,6 +1091,63 @@ fn labels_say_what_a_misbehaving_phone_led_to() {
     }
 }
 
+/// What a broken device does about a server that is gone is a fault, and what others do is none.
+#[test]
+fn labels_say_what_apps_led_to_that_break_the_rules() {
+    let yaml = r#"
+format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1"]}
+gnbs: {town: {id: 000001/24, tracking_area: "000001", inactivity_timer: 10s}}
+phones: {}
+profiles:
+  device:
+    open_session_after: 1s
+    traffic:
+      state: {every: 70s, first: random, uplink: {size: 200B}, downlink: {size: 100B}, on_failure: broken}
+      other: {every: 30s, first: random, uplink: {size: 200B}}
+  asks-again:
+    open_session_after: 1s
+    traffic:
+      state: {every: 70s, first: random, uplink: {size: 200B}, downlink: {size: 100B}, on_failure: stubborn}
+groups:
+  broken: {count: 5, first_supi: imsi-999700000000001, gnbs: [town], profile: device}
+  stubborn: {count: 5, first_supi: imsi-999700000001001, gnbs: [town], profile: asks-again}
+capture: {interfaces: []}
+timeline:
+  start: {at: 1s, who: [broken, stubborn], do: register, over: 10s}
+  outage: {at: 2min, for: 4min, who: internet, do: fail}
+stop: {at: 15min}
+"#;
+    let rows = rows(&record(yaml, ()));
+    let by_id: BTreeMap<_, _> = rows.iter().map(|row| (row["id"].as_u64(), row)).collect();
+    let is_of = |row: &Value, group: &str| row["node"].as_str().unwrap().starts_with(group);
+    let at = |row: &Value| row["time_ns"].as_u64().unwrap() / 1_000_000_000;
+    let mut restarts = 0;
+    for row in rows.iter().filter(|row| row["kind"] == "reported") {
+        let label = row.get("label").map(|label| by_id[&label.as_u64()]);
+        let is_broken = label.is_some_and(|label| label["name"] == "Misbehaves");
+        let is_server = label.is_some_and(|label| label["kind"] == "fault");
+        if is_broken {
+            assert_eq!(label.unwrap()["data"], "RestartModem");
+        }
+        match row["name"].as_str().unwrap() {
+            "Registered" => {
+                // Only the first one is as it should be.
+                assert_eq!(is_broken, at(row) > 60, "{row}");
+                restarts += usize::from(is_broken);
+            }
+            // By the time of the timeline again, for both streams.
+            "BurstSent" if at(row) > 7 * 60 => assert!(label.is_none(), "{row}"),
+            _ => {}
+        }
+        if is_of(row, "stubborn") {
+            assert!(!is_broken && !is_server, "{row}");
+        }
+    }
+    assert!(restarts > 10, "{restarts}");
+}
+
 /// What arrives, expires or is cancelled is described where it was sent or set.
 #[test]
 fn rows_lead_to_the_one_with_the_content() {

@@ -7,17 +7,17 @@ values:
     sleep:
       lasts: 1h
       traffic:
-        apps: {every: {each_time: {average: 11min}}, first: every, uplink: {size: 1kB}, downlink: {size: 2kB}, session: 1}
+        apps: {every: {each_time: {average: 11min}}, first: every, uplink: {size: 1kB}, downlink: {size: 2kB}, session: 1, on_failure: patient}
         push: {every: {each_time: {average: 11min}}, first: every, downlink: {size: 2kB}, session: 1}
     idle:
       lasts: 20min
       traffic:
-        apps: {every: {each_time: {average: 6min}}, first: every, uplink: {size: 1kB}, downlink: {size: 2kB}, session: 1}
+        apps: {every: {each_time: {average: 6min}}, first: every, uplink: {size: 1kB}, downlink: {size: 2kB}, session: 1, on_failure: patient}
         push: {every: {each_time: {average: 6min}}, first: every, downlink: {size: 2kB}, session: 1}
     watch:
       lasts: 15min
       traffic:
-        video: {every: 5s, first: 1s, uplink: {size: 10kB}, downlink: {rate: {from: 2Mbps, to: 5Mbps}}, session: 1}
+        video: {every: 5s, first: 1s, uplink: {size: 10kB}, downlink: {rate: {from: 2Mbps, to: 5Mbps}}, session: 1, on_failure: patient}
   habits:
     night: {from: "00:00", spend: {sleep: "100%"}}
     day: {from: "07:00", spend: {idle: "94%", watch: "6%"}}

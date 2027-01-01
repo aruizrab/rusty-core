@@ -7,12 +7,12 @@ values:
     parked:
       lasts: 4h
       traffic:
-        state: {every: {each_time: {average: 25min}}, first: every, uplink: {size: 1kB}, downlink: {size: 1kB}, session: 1}
+        state: {every: {each_time: {average: 25min}}, first: every, uplink: {size: 1kB}, downlink: {size: 1kB}, session: 1, on_failure: patient}
     drive:
       lasts: 25min
       traffic:
         telemetry: {every: {each_time: {average: 1min}}, first: every, uplink: {size: 220kB}, session: 1}
-        navigation: {every: {each_time: {average: 1min}}, first: 1s, uplink: {size: 1kB}, downlink: {size: 90kB}, session: 1}
+        navigation: {every: {each_time: {average: 1min}}, first: 1s, uplink: {size: 1kB}, downlink: {size: 90kB}, session: 1, on_failure: patient}
   habits:
     night: {from: "22:00", spend: {parked: "99%", drive: "1%"}}
     day: {from: "06:00", spend: {parked: "95%", drive: "5%"}}

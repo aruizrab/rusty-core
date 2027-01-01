@@ -429,6 +429,9 @@ impl Phone {
             own.reopening.retain(|other| other.session != session);
             own.reopening.push(wanted);
             own.reacts = true;
+            if !own.taken.contains(&session) {
+                own.taken.push(session);
+            }
         }
         self.advance(ctx, |phone, state, ctx| match state {
             State::Registered(mut registered) if !registered.will_close(session) => {
@@ -496,6 +499,9 @@ impl Phone {
                 self.wanted.push(other);
             }
         }
+        if let Some(own) = &mut self.traffic {
+            own.taken = self.wanted.iter().map(|wanted| wanted.session).collect();
+        }
     }
 
     /// The timeline decides about this data session, or about all. Apps do nothing for it any more.
@@ -508,6 +514,17 @@ impl Phone {
         let lines = own.lines.iter_mut();
         for line in lines.filter(|line| is_meant(line.session) && line.is_away()) {
             line.forget_asked(ctx);
+        }
+    }
+
+    /// Starts a stream whose session is open now. `taken` are those that an app made go away.
+    pub(super) fn start_again(&mut self, stream: u8, taken: &[PduSessionId], ctx: &mut Ctx<'_>) {
+        let own = self.traffic.as_ref();
+        let app = own.and_then(|own| own.layer().get(stream));
+        if app.is_some_and(|(app, _)| taken.contains(&app.session)) {
+            self.go_on_by_itself(stream, ctx);
+        } else {
+            self.go_on(stream, ctx);
         }
     }
 
