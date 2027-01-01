@@ -15,18 +15,16 @@ use serde_saphyr::Location;
 use super::drawn::{self, EachTimeSchema, drawn, problem_of};
 use super::functions::{FunctionChangeFile, FunctionFile, Room};
 use super::user_plane::UpfFile;
-use super::values::{Rate, Size};
+use super::values::{Rate, Scale, Size};
 use super::{File, GnbFile, NO_XN, Problems, SchemaMap, Time, place, present, without_default};
 use crate::{
     CellChange, CellLimits, FaultInterface, Limited, LinkChange, LinkLimits, Name, NetworkLimits,
     NewLimit, UpfLimits,
-    limits::Quantity,
+    limits::{MIN_QUEUE, Quantity, Scaled as _},
     spanned::Spanned,
     yaml::{Node, Yaml},
 };
 
-/// Our choice: the longest packet, with the headers of a tunnel, fits into any queue.
-pub(super) const MIN_QUEUE: u64 = 2_000;
 /// The word for no limit.
 const NONE: &str = "none";
 /// The highest share in percent. This is our choice too.
@@ -52,6 +50,11 @@ pub(super) struct LimitsFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Time", extend("default" = "100ms"))]
     full_after: Option<Spanned<Time>>,
+    /// How many of the phones of the real place this scenario has. All limits here, of gNBs and in steps are then written
+    /// for the real place, and each is made so much smaller.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Scale", extend("default" = "100%"))]
+    scale: Option<Scale>,
 }
 
 /// What the cell and the links of this gNB can carry. What is absent is as in the section `limits`.
@@ -640,7 +643,7 @@ fn with_limits(
 }
 
 impl File {
-    /// What holds without any step, for gNBs that say nothing themselves.
+    /// What holds without any step, for gNBs that say nothing themselves. It is not scaled yet.
     pub(super) fn usual_limits(&self) -> NetworkLimits {
         let Some(limits) = &self.limits else {
             return NetworkLimits::default();
@@ -650,6 +653,7 @@ impl File {
             all: limits.limits(),
             functions: self.function_limits(),
             full_after: (limits.full_after.as_ref()).map_or(usual, |time| time.value.0),
+            scale: limits.scale.map_or(crate::Scale::WHOLE, |scale| scale.0),
         }
     }
 
@@ -729,9 +733,11 @@ impl File {
         links.max_by_key(|link| link.rate.is_some())
     }
 
-    /// What the links of a UPF can carry, if that is not what holds for every UPF.
+    /// What the links of a UPF can carry, if that is not what holds for every UPF, and already scaled.
     pub(super) fn limits_of_upf(&self, upf: &UpfFile) -> Option<UpfLimits> {
-        let usual = self.usual_limits().all;
+        let NetworkLimits {
+            all: usual, scale, ..
+        } = self.usual_limits();
         let own = upf.limits.as_ref()?.links(&usual);
         if own == UpfLimitsFile::default().links(&usual) {
             return None;
@@ -742,10 +748,12 @@ impl File {
             (name, written.map_or(of_all, |n3| n3.limits(of_all)))
         });
         let n3_to = gnbs.filter(|(_, limits)| *limits != of_all);
-        Some(UpfLimits {
+        let mut limits = UpfLimits {
             n3_to: n3_to.map(|(name, limits)| (name.clone(), limits)).collect(),
             links: own,
-        })
+        };
+        limits.scale(scale);
+        Some(limits)
     }
 
     /// What a link on this interface has without any step, which goes to this UPF.
@@ -776,11 +784,14 @@ impl GnbFile {
         own.map_or_else(|| usual.clone(), |own| own.limits(usual))
     }
 
-    /// The same if it is not what holds for every gNB.
-    pub(super) fn own_limits(&self, usual: &Limited) -> Option<Limited> {
-        let own = self.limits.as_ref()?.limits(usual);
-        let of_all = GnbLimitsFile::default().limits(usual);
-        (own != of_all).then_some(own)
+    /// The same if it is not what holds for every gNB, and already scaled.
+    pub(super) fn own_limits(&self, usual: &NetworkLimits) -> Option<Limited> {
+        let mut own = self.limits.as_ref()?.limits(&usual.all);
+        let of_all = GnbLimitsFile::default().limits(&usual.all);
+        (own != of_all).then(|| {
+            own.scale(usual.scale);
+            own
+        })
     }
 }
 
