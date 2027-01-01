@@ -54,6 +54,16 @@
           "type": "string"
         },
         {
+          "const": "change_traffic",
+          "description": "The phone has other traffic, or none, in place of its own. It stays so until `for` is over, or\nuntil another `change_traffic` or `resume_habits`, also if it leaves and comes back.",
+          "type": "string"
+        },
+        {
+          "const": "resume_habits",
+          "description": "The phone goes on with its own traffic, where that would be by now if no step had changed it.",
+          "type": "string"
+        },
+        {
           "const": "hand_over",
           "description": "The gNB of the phone hands it over to another one, whatever the phone hears (TS 23.502\n§4.9.1).",
           "type": "string"
@@ -150,7 +160,7 @@
         },
         {
           "const": "change_policy",
-          "description": "The PCF lets the data sessions of a slice do more or less, or treats them in another way.\nNeeds `session_rate`, `five_qi` or both. Or it lets whole phones do more\nor less, with `phone_rate`, or gives some streams flows of their own, with `flows`.",
+          "description": "The PCF lets the data sessions of a slice do more or less, or treats them in another way.\nNeeds at least one of `session_rate`, `five_qi` and `serving_priority`. Or it lets whole phones do more\nor less, with `phone_rate`, or gives some streams flows of their own, with `flows`.",
           "type": "string"
         },
         {
@@ -159,6 +169,13 @@
           "type": "string"
         }
       ]
+    },
+    "AdmissionPriority": {
+      "description": "Who gets in first when there is no room, from 1 to 15. The lowest number gets in first (TS 23.501 §5.7.2.2).",
+      "format": "uint8",
+      "maximum": 15,
+      "minimum": 1,
+      "type": "integer"
     },
     "Area": {
       "additionalProperties": false,
@@ -674,9 +691,17 @@
       "additionalProperties": false,
       "description": "What the network lets a phone do. As soon as a file has contracts, phones, gNBs and UPFs keep to\nall rates, also to the usual ones of phones without a contract.",
       "properties": {
+        "admission_priority": {
+          "$ref": "#/$defs/AdmissionPriority",
+          "description": "Whose flows with a guaranteed rate get in first when a cell has no room for all of them. The lowest\nnumber gets in first, also in the place of others. If absent, 8. A flow can have its own."
+        },
         "data": {
           "$ref": "#/$defs/IncludedData",
           "description": "How much data it includes, and what comes then. If absent, nothing is counted."
+        },
+        "five_qi": {
+          "$ref": "#/$defs/FiveQiNumber",
+          "description": "The number that says how the ordinary flow of each data session is treated (5QI, TS 23.501 table\n5.7.4-1). If absent, 9, for traffic without special needs."
         },
         "flows": {
           "additionalProperties": false,
@@ -692,6 +717,10 @@
         "phone_rate": {
           "$ref": "#/$defs/Rates",
           "description": "The most that all data sessions of a phone may use together. If absent, 1 Gbit/s in each\ndirection."
+        },
+        "serving_priority": {
+          "$ref": "#/$defs/ServingPriority",
+          "description": "When it is the turn of this flow in a full cell. The lowest number goes first. If absent, what the\n5QI says, which is 90 for 9."
         },
         "session_rate": {
           "$ref": "#/$defs/Rates",
@@ -1069,6 +1098,10 @@
       "additionalProperties": false,
       "description": "A part of a data session that is treated in another way than the rest: some streams of the phone's\n`traffic`. It is there as long as the data session.",
       "properties": {
+        "admission_priority": {
+          "$ref": "#/$defs/AdmissionPriority",
+          "description": "Whether it gets in first when a cell has no room for all guaranteed rates. The lowest number gets in first,\nalso in the place of others. If absent, that of the contract. Only for a 5QI with a guaranteed rate."
+        },
         "five_qi": {
           "$ref": "#/$defs/KnownFiveQi",
           "description": "The number that says how it is treated (5QI, TS 23.501 table 5.7.4-1), such as 1 for calls."
@@ -1080,6 +1113,10 @@
         "highest": {
           "$ref": "#/$defs/Rates",
           "description": "The most that it may use, in both directions. Only for a 5QI with a guaranteed rate, which\nneeds it. Other flows share the rate of their data session."
+        },
+        "serving_priority": {
+          "$ref": "#/$defs/ServingPriority",
+          "description": "When it is its turn in a full cell. The lowest number goes first. If absent, what the 5QI says. What keeps\nto a guaranteed rate goes before all that has none."
         },
         "streams": {
           "description": "The names of the streams that it carries. It is in each data session that one of them uses, and\na phone without any of them does not get it.",
@@ -1855,6 +1892,28 @@
         "slices"
       ],
       "type": "object"
+    },
+    "NewTraffic": {
+      "anyOf": [
+        {
+          "const": "none",
+          "description": "Nothing.",
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "These, by name.",
+          "maxProperties": 32,
+          "minProperties": 1,
+          "patternProperties": {
+            "^[a-z0-9-]{1,63}$": {
+              "$ref": "#/$defs/Stream"
+            }
+          },
+          "type": "object"
+        }
+      ],
+      "description": "What phones send and get from a step on: streams by name as in a group, or `none`."
     },
     "NoLimit": {
       "description": "The word for no limit.",
@@ -2735,6 +2794,13 @@
       "description": "A server in the data network, besides `internet`. Which UPFs reach it is up to them.",
       "type": "object"
     },
+    "ServingPriority": {
+      "description": "Which traffic goes first in a full cell, from 1 to 127. The lowest number goes first (TS 23.501 §5.7.3.3).",
+      "format": "uint8",
+      "maximum": 127,
+      "minimum": 1,
+      "type": "integer"
+    },
     "SessionType": {
       "description": "What a data session carries (TS 23.501 §5.6.10).",
       "oneOf": [
@@ -2901,11 +2967,19 @@
     },
     "SlowDown": {
       "additionalProperties": false,
-      "description": "The rates of a phone that has used up its data. At least one of them. What is absent stays as before.",
+      "description": "What is different for a phone that has used up its data. At least one of these. What is absent stays as before.",
       "properties": {
+        "five_qi": {
+          "$ref": "#/$defs/FiveQiNumber",
+          "description": "How the ordinary flow of each data session is treated then (5QI)."
+        },
         "phone_rate": {
           "$ref": "#/$defs/Rates",
           "description": "The most that all data sessions of the phone may use together then."
+        },
+        "serving_priority": {
+          "$ref": "#/$defs/ServingPriority",
+          "description": "When it is the turn of that flow in a full cell then. The lowest number goes first."
         },
         "session_rate": {
           "$ref": "#/$defs/Rates",
@@ -3032,7 +3106,7 @@
         },
         "for": {
           "$ref": "#/$defs/TimeOrRange",
-          "description": "After how long it is undone: messages are safe again, a slice comes back, a policy ends. Each\nphone that vanished registers again, each gNB that failed starts again, and each that lost its\nlink to the AMF gets it back, counted from its own turn. It can be a\nrange. Until the end of the run if absent."
+          "description": "After how long it is undone: messages are safe again, a slice comes back, a policy ends. Each\nphone that vanished registers again or has the traffic of before, each gNB that failed starts\nagain, and each that lost its link to the AMF gets it back, counted from its own turn. It can\nbe a range. Until the end of the run if absent."
         },
         "gap": {
           "$ref": "#/$defs/Time",
@@ -3083,7 +3157,11 @@
         "server": {
           "$ref": "#/$defs/Name",
           "default": "internet",
-          "description": "The server that has to answer a `ping`, by its name in `servers`. If absent, `internet`."
+          "description": "The server that has to answer a `ping`, or with which phones exchange the traffic of\n`change_traffic`, by its name in `servers`. If absent, `internet`."
+        },
+        "serving_priority": {
+          "$ref": "#/$defs/ServingPriority",
+          "description": "When it is the turn of that traffic in a full cell after `change_policy`. The lowest number goes first. As\nbefore if absent."
         },
         "session": {
           "default": 1,
@@ -3146,6 +3224,10 @@
           "minItems": 1,
           "type": "array",
           "uniqueItems": true
+        },
+        "traffic": {
+          "$ref": "#/$defs/NewTraffic",
+          "description": "What phones send and get after `change_traffic`: streams by name as in a group, or `none`."
         },
         "uplink": {
           "$ref": "#/$defs/ChangedRate",
@@ -3295,7 +3377,7 @@
       "properties": {
         "slow_down": {
           "$ref": "#/$defs/SlowDown",
-          "description": "Slower, until a new period begins or data is added."
+          "description": "Slower or less important, until a new period begins or data is added."
         }
       },
       "required": [
@@ -3555,6 +3637,10 @@
           "type": "array",
           "uniqueItems": true
         },
+        "limits": {
+          "$ref": "#/$defs/UpfLimits",
+          "description": "What its links can carry, where that is not as in the section `limits`."
+        },
         "servers": {
           "description": "The servers that it reaches over N6, by the names in `servers`, and `internet` for the one that\nis always there. All if absent, and `[]` for none.",
           "items": {
@@ -3604,6 +3690,35 @@
           "type": "string"
         }
       ]
+    },
+    "UpfLimits": {
+      "additionalProperties": false,
+      "description": "What the links of this UPF can carry. What is absent is as in the section `limits`.",
+      "properties": {
+        "links": {
+          "$ref": "#/$defs/UpfLinks",
+          "description": "What its links can carry."
+        }
+      },
+      "type": "object"
+    },
+    "UpfLinks": {
+      "additionalProperties": false,
+      "properties": {
+        "n3": {
+          "$ref": "#/$defs/LinkLimits",
+          "description": "Its links to gNBs. What a gNB says about its `n3` itself counts first."
+        },
+        "n4": {
+          "$ref": "#/$defs/LinkLimits",
+          "description": "Its link to the SMF."
+        },
+        "n6": {
+          "$ref": "#/$defs/LinkLimits",
+          "description": "Its links to the servers."
+        }
+      },
+      "type": "object"
     },
     "UserPlaneChange": {
       "additionalProperties": false,
