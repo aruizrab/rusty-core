@@ -24,6 +24,8 @@ pub struct RunEvent<'a, M: HideKeys, T, E> {
     pub node: NodeId,
     /// What happened.
     pub kind: EventKind<'a, M, T, E>,
+    /// Whether whoever runs the nodes knows why this happened although it looks like a mistake.
+    pub is_excused: bool,
 }
 
 /// What happened in a [`RunEvent`].

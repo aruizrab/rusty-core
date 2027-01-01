@@ -12,6 +12,7 @@ pub struct OwnedEvent<M, T, E> {
     time: Time,
     node: NodeId,
     kind: OwnedKind<M, T, E>,
+    is_excused: bool,
 }
 
 /// The same as [`EventKind`].
@@ -74,6 +75,7 @@ impl<M: HideKeys, T, E> OwnedEvent<M, T, E> {
             time: self.time,
             node: self.node,
             kind,
+            is_excused: self.is_excused,
         }
     }
 }
@@ -132,6 +134,7 @@ impl<M: HideKeys, T: Copy, E: Clone> RunEvent<'_, M, T, E> {
             time: self.time,
             node: self.node,
             kind,
+            is_excused: self.is_excused,
         }
     }
 }

@@ -27,6 +27,7 @@ use crate::{
 };
 
 mod averages;
+mod can_fill;
 mod changes;
 mod contracts;
 mod data;
