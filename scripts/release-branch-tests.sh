@@ -1,0 +1,231 @@
+#!/usr/bin/env bash
+# Tests what the release workflows do with a release on a branch of its own, from its start until it is back on main.
+# scripts/release-tests.sh has what such a branch may contain.
+set -euo pipefail
+# shellcheck source=scripts/release-tests-repo.sh
+source "$(dirname "$0")/release-tests-repo.sh"
+
+did() { # script and its arguments. Prints what it changed on GitHub, or why it failed.
+  local calls
+  calls=$(run "$@" | { grep -E '^(pr (create|edit|close)|workflow) |^failed$' || true; } |
+    sed -E 's,^workflow run release.yml --ref refs/heads/main --field tag=,build ,; s, --comment .*,,; s,^(pr .*) --title .*,\1,')
+  if [[ $calls == *failed ]]; then grep -oE '(::error::|error: ).*' "$work/log" | tail -n 1 | sed -E 's/^(::error::|error: )//'; else paste -sd ';' <<<"$calls"; fi
+}
+change() { # file, title. Lands on main.
+  echo "$2" >>"$1"
+  git add "$1"
+  land "$2"
+}
+on_branch() { # version, title, number of its pull request, and a command that changes something
+  git checkout -q --detach "origin/release/$1"
+  "${@:4}"
+  git add .
+  git commit -q --allow-empty -m "$2 (#$3)"
+  git push -q origin "HEAD:refs/heads/release/$1"
+  jq -n --arg commit "$(git rev-parse HEAD)" --arg base "release/$1" \
+    '{merged: true, merge_commit_sha: $commit, base: {ref: $base}}' >"$CALLS.pull.$3"
+  git checkout -q main
+}
+pick() { # version, commit of main, number of its pull request
+  on_branch "$1" "$(git show --no-patch --format=%s "$2")" "$3" git cherry-pick --no-commit "$2"
+}
+reset_branch() { # version, commit
+  git push -q --force origin "$2:refs/heads/release/$1"
+}
+of_main() { git rev-parse origin/main; }
+of_branch() { git rev-parse "origin/release/$1"; }
+under_way() { scripts/release-under-way.sh | paste -sd ' '; }
+update_branch() { did update-release-branch.sh "$1" "$(of_branch "$1")"; }
+close_all() { rm -f "$CALLS".open.*; }
+
+touch "$CALLS.number"
+git add .
+land 'feat: add a (#1)'
+scripts/commit-release.sh 0.2.0
+git push -q origin HEAD:main HEAD:refs/tags/v0.2.0
+git checkout -q -B main HEAD
+git branch -q --set-upstream-to origin/main
+expect "no release is under way" "" "$(under_way)"
+expect "the last release has to be published first" "main says that 0.2.0 is the last release, and it is not published" \
+  "$(: >"$CALLS.published"; did start-release.sh)"
+echo v0.2.0 >"$CALLS.published"
+expect "a release needs a change for users" "nothing changed for users since the last release" "$(did start-release.sh)"
+
+# A release that only has a fix.
+change g 'fix: mend g (#9)'
+expect "a release without a feature needs no introduction" \
+  "build v0.2.1-rc.1;pr create --head automation/release-0.2.1 --base release/0.2.1" "$(did start-release.sh)"
+change b 'feat: add b (#2)'
+pick 0.2.1 "$(of_main)" 39
+expect "a pick that changes the version ends its branch" \
+  "release/0.2.1 would be 0.3.0 now. Give the branch up, as docs/releasing.md says" "$(update_branch 0.2.1)"
+expect "also for a candidate" "release/0.2.1 would be 0.3.0-rc.1 now. Give the branch up, as docs/releasing.md says" \
+  "$(did start-release.sh --version 0.2.1)"
+git push -q origin :refs/heads/release/0.2.1
+git fetch -q --prune origin
+expect "a branch can be given up" "" "$(under_way)"
+
+# Which commit it is made from.
+cut=$(of_main)
+change c 'fix: mend c (#3)'
+insecure=$(of_main)
+change d 'fix: mend d (#4)'
+failed=$(of_main)
+echo "$failed" >"$CALLS.failed"
+echo "$insecure" >"$CALLS.insecure"
+expect "a commit whose CI failed is refused" "$failed did not pass ci, Security and Cluster" "$(did start-release.sh --commit "$failed")"
+expect "so is one that only failed Security" "$insecure did not pass ci, Security and Cluster" "$(did start-release.sh --commit "$insecure")"
+beside=$(git commit-tree -p "$cut" -m 'fix: hide it' "$cut^{tree}")
+expect "and one that is not on main" "$beside is not on main" "$(did start-release.sh --commit "$beside")"
+expect "a version that is not under way cannot go on" "no release 0.3.0 is under way, but none" "$(did start-release.sh --version 0.3.0)"
+expect "nothing of this made a branch or a candidate" "" "$(git ls-remote origin 'refs/heads/release/*' 'refs/tags/v0.3*')"
+
+# The start of a release. Main has an open release pull request.
+echo 7 >"$CALLS.number"
+expect "the newest commit that passed everything becomes a candidate" "pr close 7;build v0.3.0-rc.1" "$(did start-release.sh)"
+: >"$CALLS.number"
+expect "its branch is cut there" "$cut" "$(of_branch 0.3.0)"
+expect "the candidate is on top of it" "$cut" "$(git rev-parse v0.3.0-rc.1^)"
+expect "it says that the introduction is missing" 1 "$(GITHUB_STEP_SUMMARY=$work/summary did start-release.sh --version 0.3.0 >/dev/null
+  grep -c 'needs an introduction' "$work/summary")"
+rm "$CALLS.failed" "$CALLS.insecure"
+expect "the release is under way" 0.3.0 "$(under_way)"
+expect "a second one cannot start" "the release 0.3.0 is under way. Give its version to go on with it" "$(did start-release.sh)"
+expect "nor go on" "no release 0.4.0 is under way, but 0.3.0" "$(did start-release.sh --version 0.4.0)"
+expect "main makes no candidate" "0.3.0 is under way on a branch of its own. Start its next candidate there" "$(did start-candidate.sh)"
+expect "and no release pull request" "" "$(did update-release.sh)"
+echo 8 >"$CALLS.number"
+expect "it closes an open one" "pr close 8" "$(did update-release.sh)"
+: >"$CALLS.number"
+of_old_way=$(scripts/commit-release.sh 0.3.0; git rev-parse HEAD; git checkout -q main)
+expect "and pr-policy refuses it" fail "$(policy "$of_old_way" 'github-actions[bot]' automation/release)"
+
+# Going on after a try that stopped halfway.
+echo 'Release v0.3.0-rc.1' >"$CALLS.building"
+expect "a candidate that is being built is not started again" "" "$(did start-release.sh --version 0.3.0)"
+rm "$CALLS.building"
+expect "one whose build never started is" "build v0.3.0-rc.1" "$(did start-release.sh --version 0.3.0)"
+echo v0.3.0-rc.1 >>"$CALLS.published"
+expect "one that is published is not" "" "$(did start-release.sh --version 0.3.0)"
+git push -q origin :refs/tags/v0.3.0-rc.1
+git tag --delete v0.3.0-rc.1 >/dev/null
+sed -i '$d' "$CALLS.published"
+expect "one that was never tagged is made" "build v0.3.0-rc.1" "$(did start-release.sh --version 0.3.0)"
+expect "no number is left out" "v0.3.0-rc.1" "$(git tag --list 'v0.3.0*')"
+echo v0.3.0-rc.1 >>"$CALLS.published"
+expect "a commit cannot be given for a branch" "release/0.3.0 goes on from its newest commit, so leave the commit out" \
+  "$(did start-release.sh --version 0.3.0 --commit "$cut")"
+
+# What nobody reviewed on the branch stops everything, and does not run.
+hide() { printf '#!/usr/bin/env bash\ntouch %q\n' "$work/ran" >scripts/next-version.sh; }
+on_branch 0.3.0 'fix: hide it' 40 hide
+hidden=$(of_branch 0.3.0)
+refused="$hidden needs the title of exactly one commit that landed on main after release/0.3.0 was cut: fix: hide it"
+expect "a hidden change makes no candidate" "$refused" "$(did start-release.sh --version 0.3.0)"
+expect "and no release pull request" "$refused" "$(update_branch 0.3.0)"
+expect "nothing of it ran" no "$([[ -e $work/ran ]] && echo yes || echo no)"
+reset_branch 0.3.0 "$cut"
+
+# A fix and the introduction are picked.
+pick 0.3.0 "$insecure" 41
+expect "a fix alone opens no release pull request" "" "$(update_branch 0.3.0)"
+expect "an older commit of the branch does nothing" "" "$(did update-release-branch.sh 0.3.0 "$cut")"
+of_branch 0.3.0 >"$CALLS.failed"
+expect "the next candidate waits for CI of the branch" \
+  "the check 'ci' of $(of_branch 0.3.0) has to pass first. It says: failure" "$(did start-release.sh --version 0.3.0)"
+rm "$CALLS.failed"
+expect "the next candidate has the fix" "build v0.3.0-rc.2" "$(did start-release.sh --version 0.3.0)"
+expect "it is on top of it" "$(of_branch 0.3.0)" "$(git rev-parse v0.3.0-rc.2^)"
+sed -i 's/^## \[Unreleased\]$/&\n\nThis release has b./' CHANGELOG.md
+git add .
+land 'docs: introduce 0.3.0 (#5)'
+pick 0.3.0 "$(of_main)" 42
+expect "the introduction opens it" "pr create --head automation/release-0.3.0 --base release/0.3.0" "$(update_branch 0.3.0)"
+echo 9 >"$CALLS.open.automation-release-0.3.0"
+expect "it is not made again without a change" "" "$(update_branch 0.3.0)"
+proposed=$(git rev-parse origin/automation/release-0.3.0)
+expect "it is on top of the branch" "$(of_branch 0.3.0)" "$(git rev-parse "$proposed^")"
+expect "it has the introduction, the feature and the fix" "This release has b. - add b - mend c - mend g" \
+  "$(git show "$proposed:CHANGELOG.md" | grep -oE '^This.*|^- (add b|mend .)' | paste -sd ' ')"
+pick 0.3.0 "$failed" 43
+expect "another pick updates it" "pr edit 9" "$(update_branch 0.3.0)"
+
+# What pr-policy says about it.
+proposed=$(git rev-parse origin/automation/release-0.3.0)
+bot='github-actions[bot]'
+base=$(of_branch 0.3.0)
+by_policy() { policy "$1" "$2" "$3" "$4" "$base"; }
+expect "it needs no issue" pass "$(by_policy "$proposed" "$bot" automation/release-0.3.0 release/0.3.0)"
+expect "but only for its own branch" fail "$(by_policy "$proposed" "$bot" automation/release-0.3.0 main)"
+expect "and with its own version" fail "$(by_policy "$proposed" "$bot" automation/release-0.4.0 release/0.4.0)"
+expect "and from our workflows" fail "$(by_policy "$proposed" somebody automation/release-0.3.0 release/0.3.0)"
+alter() { # commit. Prints one that also changes a file.
+  git checkout -q --detach "$1"
+  echo x >>c
+  git commit -q --all --amend --no-edit
+  git rev-parse HEAD
+  git checkout -q main
+}
+changed=$(alter "$proposed")
+expect "and with nothing else" fail "$(by_policy "$changed" "$bot" automation/release-0.3.0 release/0.3.0)"
+expect "and on top of its branch" fail "$(policy "$proposed" "$bot" automation/release-0.3.0 release/0.3.0 "$cut")"
+
+# The release is merged, built and published.
+merge() { # version, title, number of the pull request, its commit
+  on_branch "$1" "$2" "$3" git read-tree -u --reset "$4"
+}
+merge 0.3.0 'chore: release 0.3.0' 44 "$proposed"
+release=$(of_branch 0.3.0)
+expect "the commit before it does nothing any more" "" "$(did update-release-branch.sh 0.3.0 "$release^")"
+mv "$CALLS.pull.44" "$CALLS.pull.45"
+echo '{}' >"$CALLS.pull.44"
+expect "a release that no pull request brought gets no tag" \
+  "$release did not come through a pull request into release/0.3.0" "$(update_branch 0.3.0)"
+expect "really not" "" "$(git ls-remote origin refs/tags/v0.3.0)"
+mv "$CALLS.pull.45" "$CALLS.pull.44"
+expect "the merged release is tagged and built" "build v0.3.0" "$(update_branch 0.3.0)"
+expect "the tag is the merged commit" "$release" "$(git ls-remote origin refs/tags/v0.3.0 | cut -f 1)"
+echo 'Release v0.3.0' >"$CALLS.building"
+expect "its build is started once" "" "$(update_branch 0.3.0)"
+rm "$CALLS.building"
+expect "but again if it never started" "build v0.3.0" "$(update_branch 0.3.0)"
+expect "it has no more candidates" "0.3.0 is merged, so it needs no more candidates" "$(did start-release.sh --version 0.3.0)"
+expect "it does not come back to main before it is published" "" "$(did update-release.sh)"
+echo v0.3.0 >>"$CALLS.published"
+expect "after that, nothing of it is built" "" "$(update_branch 0.3.0)"
+git update-ref -d refs/remotes/origin/release/0.3.0
+expect "a release without its branch is under way until it is back" "0.3.0" "$(under_way)"
+git fetch -q origin
+change e 'feat: add e (#6)'
+
+# The way back.
+git checkout -q --detach origin/main^
+expect "an older commit of main does not bring it back" "" "$(did update-release.sh)"
+expect "the newest does" "pr create --head automation/back-0.3.0 --base main" "$(did update-release.sh)"
+echo 10 >"$CALLS.open.automation-back-0.3.0"
+expect "once" "" "$(did update-release.sh)"
+change f 'docs: say f (#7)'
+expect "and again after each change" "pr edit 10" "$(did update-release.sh)"
+back=$(git rev-parse origin/automation/back-0.3.0)
+expect "its pull request needs no issue" pass "$(policy "$back" "$bot" automation/back-0.3.0)"
+expect "but only for main" fail "$(policy "$back" "$bot" automation/back-0.3.0 release/0.3.0)"
+expect "and with its own version" fail "$(policy "$back" "$bot" automation/back-0.4.0)"
+expect "and from our workflows" fail "$(policy "$back" somebody automation/back-0.3.0)"
+changed=$(alter "$back")
+expect "and with nothing else" fail "$(policy "$changed" "$bot" automation/back-0.3.0)"
+expect "and on top of main" fail "$(policy "$back" "$bot" automation/back-0.3.0 main "$cut")"
+git read-tree -u --reset "$back"
+land 'chore: bring 0.3.0 back to main (#8)'
+close_all
+expect "it is no longer under way once it has landed" "" "$(under_way)"
+expect "main makes its own release pull request again" "pr create --head automation/release --base main" "$(did update-release.sh)"
+expect "its branches are gone" "" "$(git ls-remote origin 'refs/heads/*0.3.0')"
+expect "the tag is not" "$release" "$(git ls-remote origin refs/tags/v0.3.0 | cut -f 1)"
+expect "what landed since the cut comes next" "add e" \
+  "$(git show origin/automation/release:CHANGELOG.md | sed -n '/^## \[0.4.0\]/,/^## \[0.3.0\]/p' | grep -oE '(add|mend) .' | paste -sd ' ')"
+expect "the release right after the fix of a vulnerability needs no introduction" \
+  "build v0.4.0-rc.1;pr create --head automation/release-0.4.0 --base release/0.4.0" "$(did start-release.sh --without-introduction)"
+echo 11 >"$CALLS.open.automation-release-0.4.0"
+change h 'fix: mend h (#10)'
+pick 0.4.0 "$(of_main)" 46
+expect "its pull request follows the branch, also without one" "pr edit 11" "$(update_branch 0.4.0)"

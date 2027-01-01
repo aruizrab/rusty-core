@@ -28,12 +28,21 @@ diff --label "before v$version" --label main -u "$work/used" "$work/now" >&2 ||
 
 # In files of their own, what landed meanwhile is easy to tell from what was released.
 used=$(git ls-tree -r --name-only "$release^" changelog/)
+released=()
 while IFS= read -r file; do
-  [[ -n $file && $file != changelog/README.md && -e $file ]] || continue
-  [[ $(git hash-object "$file") == "$(git rev-parse "$release^:$file")" ]] ||
-    fail "$file was changed after v$version was made from it. Take it back, and write what is new into another file"
-  rm "$file"
+  [[ -n $file && $file != changelog/README.md ]] || continue
+  blob=$(git rev-parse "$release^:$file")
+  if [[ -e $file ]]; then
+    [[ $(git hash-object "$file") == "$blob" ]] ||
+      fail "$file was changed after v$version was made from it. Take it back, and write what is new into another file"
+    released+=("$file")
+  else
+    for other in changelog/*; do
+      [[ $(git hash-object "$other") != "$blob" ]] || fail "$other is $file, which v$version was made from. Give it its name back"
+    done
+  fi
 done <<<"$used"
+((${#released[@]} == 0)) || rm "${released[@]}"
 
 git show "$release:CHANGELOG.md" | section "## [$version] - " >"$work/section"
 awk -v section="$work/section" '
