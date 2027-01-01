@@ -18,6 +18,8 @@ access to your conversation must be able to continue from the issue alone.
   your session, notes or files. The exceptions [must not be public](docs/tracking.md#what-must-not-be-public): vulnerabilities
   before their advisory, secrets, and anything personal about the maintainer.
 - Read [docs/working.md](docs/working.md) before you change the core. It lists the traps.
+- Whoever changes a command, an option or a call of the control API also changes [skills/rusty-core.md](skills/rusty-core.md),
+  from which agents learn to use them. `scripts/check-skill.sh` fails if something is missing there.
 - Use what you built before you call it done, and have a fresh agent try to break it, as
   [docs/trying.md](docs/trying.md) says. Passing tests are not enough.
 - Get every pull request reviewed by a fresh agent on the model that
