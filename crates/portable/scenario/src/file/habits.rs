@@ -151,9 +151,7 @@ impl Behavior {
         };
         // How many are in such a turn when one of the times begins, how long all are in one, and in how much time.
         let (mut first, mut spent, mut time) = (0_u128, 0_u128, 0_u128);
-        let mut is_all = false;
         for (share, lasts) in shares.filter(|(share, lasts)| *share > 0 && !lasts.is_zero()) {
-            is_all |= share == 100;
             let share = u128::from(share) * WHOLE / 100;
             first += share;
             spent += share * lasts.as_nanos();
@@ -162,28 +160,19 @@ impl Behavior {
         if first == 0 {
             return 0;
         }
-        // How many turns begin later. Each phone keeps its own average length.
-        let later = |lasts: u64| spent / u128::from(lasts.max(1));
-        // With all of the time, a turn is as long as the part of the day.
-        let lasts = self.lasts.as_ref().filter(|_| !is_all);
-        // The average length of all turns of all phones.
-        let turns = lasts.map(|lasts| spent / lasts.average_of(later).max(1));
-        let turns = turns.map(|turns| u64::try_from(turns).unwrap_or(u64::MAX));
+        // With those that come to one until the end.
+        let there = |lasts: u64| (first + spent / u128::from(lasts.max(1))).min(WHOLE);
+        let lasts = self.lasts.as_ref();
+        let there = lasts.map_or(first.min(WHOLE), |lasts| lasts.average_of(there));
         let time = u64::try_from(time).unwrap_or(u64::MAX);
         let mut begins = 0;
         for (_, stream) in traffic.each() {
-            begins += stream.begins_within(time, turns);
+            begins += stream.begins_within(time);
             if begins >= WHOLE {
-                break;
+                return there;
             }
         }
-        let begins = begins.min(WHOLE);
-        // A phone with many turns gets many chances.
-        let sends = |turns: u128| (turns * begins / WHOLE).min(WHOLE);
-        lasts.map_or_else(
-            || sends(first),
-            |lasts| lasts.average_of(|lasts| sends(first + later(lasts))),
-        )
+        there * begins / WHOLE
     }
 }
 
@@ -583,7 +572,10 @@ impl ProfileFile {
     }
 
     /// About how many percent of the phones send or get something by habit if they have so much time from this time of
-    /// day on. It is rather too many than too few. Above 10 it stops counting, because that is enough for hints.
+    /// day on. Above 10 it stops counting, because that is enough for hints.
+    ///
+    /// It is rather too many than too few, so that a hint is hardly ever wrong: each stream gets all of the time to begin,
+    /// although it starts over in each turn. So a hint can be missing if turns are short and streams rare.
     pub(super) fn sends_within(&self, from: Duration, time: Duration) -> u8 {
         let Some(behaviors) = &self.behaviors else {
             return 0;

@@ -876,7 +876,7 @@ impl File {
             let left = u64::try_from(left).unwrap_or(u64::MAX);
             let key = (ptr::from_ref(portion.keys), Some(name.clone()), left);
             let percent = *(shares.entry(key)).or_insert_with(|| {
-                let percent = stream.begins_within(left, None) / 100;
+                let percent = stream.begins_within(left) / 100;
                 u8::try_from(percent).unwrap_or(100)
             });
             if percent < 10 {

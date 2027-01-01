@@ -562,14 +562,19 @@ fn a_run_can_be_too_short_for_habits() {
         streams.join(", ")
     );
     assert_eq!(hint(&many, "12:00", "11min"), None);
-    // But not if phones seldom do what has these streams, and only for a minute: 0.1% of 1,000.
-    let seldom = many.replace("20h", "200h").replace(
-        "{work: {lasts: 1h",
-        "{rest: {lasts: 10min}, work: {lasts: 1min",
-    );
-    let seldom = seldom.strip_suffix('}').unwrap();
-    let seldom = format!("{seldom}, habits: {{all: {{spend: {{rest: \"99%\", work: \"1%\"}}}}}}}}");
-    assert_eq!(hint(&seldom, "12:00", "100min"), none);
+    // A hint is rather missing than wrong. In a simulation, 18% send in many short turns, and 25% if half of the phones
+    // have long ones.
+    let turns = |lasts: &str, every: &str| {
+        format!(
+            "{{open_session_after: 1s, behaviors: {{rest: {{lasts: 10s}}, work: {{lasts: {lasts}, \
+             traffic: {{s: {{every: {every}, uplink: {{size: 1kB}}}}}}}}}}, \
+             habits: {{all: {{spend: {{rest: \"50%\", work: \"50%\"}}}}}}}}"
+        )
+    };
+    let short = turns("5s", "{each_time: {average: 20h}}");
+    assert_eq!(hint(&short, "12:00", "8h"), None);
+    let differ = turns("{one_of: {1min: \"50%\", 10h: \"50%\"}}", "50min");
+    assert_eq!(hint(&differ, "12:00", "2h"), None);
     let attacks = own(", misbehave: {do: flood, every: 1s}");
     assert_eq!(hint(&attacks, "12:00", "1min"), None);
 }

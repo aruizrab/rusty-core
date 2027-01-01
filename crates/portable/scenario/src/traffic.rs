@@ -40,36 +40,17 @@ pub struct GroupStream {
 }
 
 impl GroupStream {
-    /// Of 10,000 phones, how many begin a burst within this time from the start of the stream. With `turns`, the stream
-    /// ends with a turn that takes so long on average. It is then rather too many than too few.
-    pub(crate) fn begins_within(&self, nanos: u64, turns: Option<u64>) -> u128 {
-        // How many turns long a time is, in thousandths. More than that makes no difference.
-        let in_turns = |time: u64| {
-            turns.map_or(0, |turns| {
-                let all = u128::from(time) * 1_000 / u128::from(turns.max(1));
-                all.min(1_000_000_000)
-            })
-        };
-        // Turns have a random length from an exponential distribution, so e to the power of -x of them are longer than
-        // x times the average. This is a little more, and needs no numbers with a fraction.
-        let begins = |start: u64| {
-            if start > nanos {
-                return 0;
-            }
-            let start = in_turns(start);
-            10_000 * 2_000_000 / (2_000_000 + 2_000 * start + start * start)
-        };
-        // Of 10,000 starts at a time within `every`, so many are early enough, and the turn goes on until then.
-        let share = |every: u64| {
-            let early = match u128::from(every) {
-                0 => 10_000,
-                every => (u128::from(nanos) * 10_000 / every).min(10_000),
-            };
-            early * 2_000 / (2_000 + in_turns(every.min(nanos)))
+    /// Of 10,000 phones, how many begin a burst within this time from the start of the stream.
+    pub(crate) fn begins_within(&self, nanos: u64) -> u128 {
+        let is_within = |start: u64| u128::from(start <= nanos);
+        // Of 10,000 starts at a time within `every`, so many are early enough.
+        let share = |every: u64| match u128::from(every) {
+            0 => 10_000,
+            every => (u128::from(nanos) * 10_000 / every).min(10_000),
         };
         match &self.first {
-            FirstBurst::Every => self.every.average_of(begins),
-            FirstBurst::After(first) => first.average_of(begins),
+            FirstBurst::Every => self.every.average_of(|every| is_within(every) * 10_000),
+            FirstBurst::After(first) => first.average_of(|first| is_within(first) * 10_000),
             FirstBurst::Random => self.every.average_of(share),
         }
     }
