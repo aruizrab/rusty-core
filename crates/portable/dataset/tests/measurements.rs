@@ -784,6 +784,7 @@ fn the_end_of_the_event_table_counts_too() {
             time: Time::ZERO,
             node: rusty_core_setup::AMF,
             kind: EventKind::TimerCancelled { set: id },
+            is_excused: false,
         });
     }
     let waiting = recorder.waiting();

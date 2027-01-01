@@ -1772,7 +1772,7 @@ of its own. A packet takes as long as the slower of `packets` and `rate` says:
   [ADR 22](adr/0022-limits-and-congestion.md).
 
 As with faults, `sim` cannot say what should come out of a run with limits. So it exits with 0, and says what would be
-wrong without them.
+wrong without them. [Short delays](#runs-with-short-delays) are no such limits.
 
 ### Who goes first in a full cell
 
@@ -1875,6 +1875,56 @@ core functions can expire.
   them is only how they are distributed.
 - **The seed decides them.** The same seed gives the same delays.
 - **They are chosen, not measured**, so take numbers that fit your network.
+
+### Usual delays
+
+There is no single right value. These are for orientation, each for one direction:
+
+| Where | How long | Source |
+|---|---|---|
+| `cell` | 2 to 8 ms in private 5G networks | Measurements that [this study](https://arxiv.org/html/2511.21277v2) sums up |
+| `cell` | 4 ms as the target for normal mobile data, without sleeping phones | TR 38.913 §7.5 |
+| `cell`, with a satellite in between | up to 13 ms if it flies at 600 km, up to 271 ms if it is geostationary | TR 38.821 §4.2, which has twice that for both ways ([document](https://www.3gpp.org/ftp/Specs/archive/38_series/38.821/)) |
+| `n3`, from the gNB to the UPF that ends N6 | 20 ms is what 3GPP sets aside for most services, 1 to 5 ms for the most urgent ones | TS 23.501 §5.7.4, the notes below the table. It ends at the UPF, so `n6` comes on top |
+| Any link over a long distance | 0.5 ms for 100 km of fiber, without devices in between | Light needs about 5 µs for each kilometer there |
+| `n4` and `sbi`, between data centers of a region | below about 1 ms, because the way there and back should stay below about 2 ms | [Azure](https://learn.microsoft.com/en-us/azure/availability-zones/az-overview). [AWS](https://docs.aws.amazon.com/whitepapers/latest/aws-fault-isolation-boundaries/availability-zones.html) only says less than 10 ms |
+
+The targets of 3GPP are no measurements, and real networks can be slower. How much delays vary around such values depends on the
+network, and we found no public numbers for the links of an operator.
+
+### Runs with short delays
+
+A `delay` of at most 100 ms on each interface only changes when things happen, and not how a run ends. So if the network has no
+other limits, the run is checked as one without delays: something wrong at the end makes `sim` fail, and the dataset
+invalid. For a delay that varies, what counts is what only one of three million is above: about 15 times the average for
+`{average: ...}`. So an average of 6 ms is short, and one of 7 ms needs an `at_most` of 100 ms or less.
+
+With delays, things meet on the way that never meet without them. A packet can arrive at a gNB that the phone has just left,
+as in a real network. So these are not checked:
+
+- **How many pings and packets a phone got**, once one of them came too late or too early while the phone changed
+  something, such as its gNB, or had no room in a queue until the change was over. The same is true if one is still on
+  its way when the run ends.
+- **What a phone does shortly after it was told something else, or shortly before the end of the run.** If the two can
+  disturb each other, such as `close_session` and `ping`, nothing about the phone is checked until it is told to register
+  again. The same is true if `network_deregister` or `network_close_session` meets something that a phone does by itself,
+  such as waking up.
+- **A phone that opens or closes a data session while it goes to another gNB**, also if a `ping` makes it ask for the
+  session again. The message can get lost between the two gNBs, and the phone asks again only after 16 s (T3580 and T3582, TS 24.501
+  §10.3). Nothing is checked either, until it is told to register again.
+- **Whether the gNBs are connected**, shortly after the start, or after you added the first phones that move.
+- **A phone that comes before the network is ready**, shortly after the start. Its gNB turns it away until it
+  has reached the core, and the phone tries again after 10 s. Then too, nothing is checked until it is told to register again.
+
+Shortly is 64 times the average delay plus 16 times the longest one, on the slowest interface: 640 ms if all messages need
+8 ms, and 8 s if they need 100 ms. To have everything checked, leave that much time at the start, between the steps of a phone, and at
+the end, and give moving phones a `register` now and then. `sim` does not say what it did not check.
+
+Delays can decide whether a phone sleeps at the moment of a step. If the network closes the data session of a sleeping phone, the
+phone does not hear of it, and a later `open_session` fails, with delays as without.
+
+A step that makes a delay longer with a share, such as `delay: "200%"`, counts as a limit, however short the
+delay is then. Give the delay itself to keep the check.
 
 ### Limits that change
 
