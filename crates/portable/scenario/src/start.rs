@@ -1,9 +1,10 @@
 //! When a step begins.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::BinaryHeap;
 use std::time::Duration;
 
+use rusty_core_types::{Gather as _, collections::BTreeMap};
 use serde::{Serialize, Serializer, ser::SerializeStruct};
 
 use crate::{EventPattern, Name, Scenario, Spread, Step, as_nanos, as_nanos_if_there, chance};
@@ -184,7 +185,7 @@ impl Scenario {
     #[must_use]
     pub fn ranks(&self) -> Vec<u32> {
         let numbers = self.timeline.keys().zip(0..);
-        let numbers: BTreeMap<&Name, usize> = numbers.collect();
+        let numbers: BTreeMap<&Name, usize> = numbers.gather();
         let named = self.timeline.values().map(|step| {
             let name = step.start.from.step()?;
             let other = self.timeline.get(name)?;

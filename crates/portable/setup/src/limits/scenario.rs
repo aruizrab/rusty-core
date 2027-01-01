@@ -1,13 +1,11 @@
 //! The limits that a scenario has without its steps.
 
-use std::{
-    collections::BTreeMap,
-    num::{NonZeroU32, NonZeroU64},
-};
+use std::num::{NonZeroU32, NonZeroU64};
 
 use rusty_core_codec::session::BitRate;
 use rusty_core_node::NodeId;
 use rusty_core_scenario::{self as scenario, FaultInterface, Limited, Name, Scenario};
+use rusty_core_types::{Gather as _, collections::BTreeMap};
 
 use super::{CellLimits, FunctionLimits, LinkKind, LinkLimits, NetworkLimits, UserPlaneLimits};
 use crate::{SetupError, simulation::gnb_node};
@@ -35,9 +33,9 @@ pub(crate) fn network_limits(
     let functions =
         functions.map(|(name, limits)| Ok::<_, SetupError>((find(name)?, limits.into())));
     Ok(NetworkLimits {
-        cells: cells.collect(),
+        cells: cells.gather(),
         links: links(&scenario.limits.all.links),
-        of_gnbs: of_gnbs.collect(),
+        of_gnbs: of_gnbs.gather(),
         functions: functions.collect::<Result<_, _>>()?,
     })
 }
@@ -46,7 +44,7 @@ fn links(links: &BTreeMap<FaultInterface, scenario::LinkLimits>) -> BTreeMap<Lin
     let links = links.iter();
     links
         .filter_map(|(&interface, &limits)| Some((LinkKind::of(interface)?, limits.into())))
-        .collect()
+        .gather()
 }
 
 impl From<scenario::CellLimits> for CellLimits {
@@ -79,7 +77,7 @@ impl From<&scenario::FunctionLimits> for FunctionLimits {
                 NonZeroU32::new(count).unwrap_or(NonZeroU32::MIN)
             }),
             time: limits.time.unwrap_or_default(),
-            times: limits.times.iter().cloned().collect(),
+            times: limits.times.iter().cloned().gather(),
             queue: limits.queue,
             user_plane: UserPlaneLimits {
                 packets: packets.packets.and_then(NonZeroU64::new),

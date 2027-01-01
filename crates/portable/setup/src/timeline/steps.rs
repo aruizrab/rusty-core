@@ -1,16 +1,16 @@
 //! The steps of a scenario in the form in which a run keeps them.
 
-use std::{collections::BTreeMap, net::Ipv4Addr, time::Duration};
+use std::{net::Ipv4Addr, time::Duration};
 
 use rusty_core_node::{NodeId, Time};
 use rusty_core_pcf as pcf;
 use rusty_core_radio::Mobility;
 use rusty_core_scenario::{
-    self as scenario, Action, GroupTraffic, LimitChange, MisbehaviorKind, Name, PhoneRate,
-    PolicyChange, Repeat, Source, Span, Spread, Step, What, Withdrawal, chance, traffic_end,
-    traffic_key,
+    self as scenario, Action, FlowChange, GroupTraffic, LimitChange, MisbehaviorKind, Name,
+    PhoneRate, PolicyChange, Repeat, Source, Span, Spread, Step, What, Withdrawal, chance,
+    traffic_end, traffic_key,
 };
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{Gather as _, PduSessionId, collections::BTreeMap};
 use rusty_core_ue::{self as ue, Command, NewTraffic};
 use serde::{Deserialize, Serialize};
 
@@ -69,8 +69,13 @@ pub(super) enum Does {
     Tell(Order),
     Restart,
     Disconnect,
+    Fail,
     /// The gNB of each phone hands it over to this one.
     HandOver(NodeId),
+    /// The gNB of each phone has this one serve it too.
+    AddSecond(NodeId),
+    /// The gNB of each phone ends what its second one does for it.
+    ReleaseSecond,
     /// Only one function has this setting.
     Set(Setting),
     /// It strikes messages. That is done elsewhere, see [`crate::Faults`].
@@ -105,6 +110,16 @@ pub(crate) enum Order {
     },
     NetworkDeregister,
     NetworkCloseSession(PduSessionId),
+    ChangeData(DataChange),
+}
+
+/// What happens to the data that the contract of a phone includes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum DataChange {
+    Add(u64),
+    /// All that is left if there is no number.
+    UseUp(Option<u64>),
+    Renew,
 }
 
 impl Planned {
@@ -121,8 +136,13 @@ impl Planned {
                 Does::Tell(Order::new(action, directory, (name, number(name)), seed)?),
             ),
             What::HandOver { who, to } => (choice(who)?, Does::HandOver(directory.node(to)?)),
+            What::AddSecondGnb { who, gnb } => {
+                (choice(who)?, Does::AddSecond(directory.node(gnb)?))
+            }
+            What::ReleaseSecondGnb(who) => (choice(who)?, Does::ReleaseSecond),
             What::Restart(who) => (choice(who)?, Does::Restart),
             What::Disconnect(who) => (choice(who)?, Does::Disconnect),
+            What::Fail(who) => (choice(who)?, Does::Fail),
             What::Messages(_) => (Choice::default(), Does::Strike),
             What::ChangeLimits(LimitChange::Links { .. }) => {
                 (Choice::default(), Does::ChangeLimits)
@@ -166,6 +186,10 @@ impl Planned {
                     downlink: *downlink,
                 };
                 (Choice::only(PCF), Does::Set(Setting::PhoneRate(limit)))
+            }
+            What::ChangeFlows(FlowChange { slice, flows, .. }) => {
+                let flows = Setting::Flows((*slice, flows.clone()));
+                (Choice::only(PCF), Does::Set(flows))
             }
         };
         let stages = step
@@ -262,7 +286,7 @@ impl Planned {
         let times = times.into_iter();
         times
             .map(|(at, node)| (node, at.after(rounds).after(lasts)))
-            .collect()
+            .gather()
     }
 
     /// How much later than the first round the last one begins, and its number. `None` if there is
@@ -375,7 +399,7 @@ impl Members {
             Pace::Over(_) => pace.times(&nodes, Time::ZERO, round, dice),
             Pace::Together | Pace::Gap(_) => Vec::new(),
         };
-        let added: BTreeMap<_, _> = added.into_iter().map(|(time, node)| (node, time)).collect();
+        let added: BTreeMap<_, _> = added.into_iter().map(|(time, node)| (node, time)).gather();
         let time = |(at, node): &(Time, NodeId)| {
             let added = added.get(node).map(|time| time.since(Time::ZERO));
             (at.after(added.unwrap_or_default()), *node)
@@ -498,15 +522,12 @@ impl Order {
             Action::NetworkCloseSession(session) => {
                 return Ok(Self::NetworkCloseSession(*session));
             }
+            Action::AddData(amount) => return Ok(Self::ChangeData(DataChange::Add(*amount))),
+            Action::UseUpData(amount) => return Ok(Self::ChangeData(DataChange::UseUp(*amount))),
+            Action::RenewData => return Ok(Self::ChangeData(DataChange::Renew)),
             Action::Misbehave(misbehavior) => {
                 return Ok(Self::Misbehave {
-                    how: match misbehavior.how {
-                        MisbehaviorKind::Replay => ue::Misbehavior::Replay,
-                        MisbehaviorKind::Flood => ue::Misbehavior::Flood,
-                        MisbehaviorKind::Malformed => ue::Misbehavior::Malformed,
-                        MisbehaviorKind::WrongKeys => ue::Misbehavior::WrongKeys,
-                        MisbehaviorKind::TakeOver => ue::Misbehavior::TakeOver,
-                    },
+                    how: way_to_misbehave(misbehavior.how),
                     times: misbehavior.times,
                     every: misbehavior.every,
                 });
@@ -617,6 +638,15 @@ impl Order {
                 };
                 (SMF, command.into())
             }
+            Self::ChangeData(change) => {
+                let supi = supi(phone);
+                let command = match *change {
+                    DataChange::Add(amount) => pcf::Command::AddData { supi, amount },
+                    DataChange::UseUp(amount) => pcf::Command::UseUpData { supi, amount },
+                    DataChange::Renew => pcf::Command::RenewData { supi },
+                };
+                (PCF, command.into())
+            }
         }
     }
 }
@@ -644,5 +674,16 @@ fn open_session(open: &scenario::OpenSession) -> Command {
             scenario::SessionType::Unstructured => SessionType::Unstructured,
         },
         dnn: open.dnn.clone(),
+    }
+}
+
+/// How a phone misbehaves that does so in this way.
+pub(crate) const fn way_to_misbehave(how: MisbehaviorKind) -> ue::Misbehavior {
+    match how {
+        MisbehaviorKind::Replay => ue::Misbehavior::Replay,
+        MisbehaviorKind::Flood => ue::Misbehavior::Flood,
+        MisbehaviorKind::Malformed => ue::Misbehavior::Malformed,
+        MisbehaviorKind::WrongKeys => ue::Misbehavior::WrongKeys,
+        MisbehaviorKind::TakeOver => ue::Misbehavior::TakeOver,
     }
 }

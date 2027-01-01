@@ -75,19 +75,33 @@ impl Amf {
             send_error(gnb, id, ran_id, cause, None, ctx);
             return ctx.emit(|| Event::WrongPhone(cause));
         };
+        let connection = Connection {
+            gnb,
+            ran_id,
+            tracking_area: request.location.map_or(old.tracking_area, |it| it.tai),
+        };
+        if self.phones.is_being_removed(id) {
+            // The phone still has to hear it (TS 24.501 §5.5.2.3). With a refusal, the gNB would
+            // let it go before that. The AMF releases the connection once the phone has answered.
+            self.phones.change_gnb(id, connection, &[], ctx.now());
+            return self.repeat_not_delivered(id, ctx);
+        }
         let sessions: Vec<_> = request.sessions.iter().map(|item| item.session).collect();
         let is_repeated =
             |(place, session): (usize, &PduSessionId)| sessions[..place].contains(session);
         let supi = self.phones.supi(id).filter(|_| self.phones.can_switch(id));
-        let cause = if sessions.iter().enumerate().any(is_repeated) {
+        let is_doubled = sessions.iter().enumerate().any(is_repeated);
+        if (old.gnb, old.ran_id) == (gnb, ran_id)
+            && !is_doubled
+            && (supi.is_none() || !self.can_confirm(id, &sessions))
+        {
+            // The path is there already. If the gNB still waits for an answer, it asks again.
+            return ctx.emit(|| Event::Ignored);
+        }
+        let cause = if is_doubled {
             // TS 38.413 §8.4.4.4.
             CauseRadioNetwork::MultiplePduSessionIdInstances
         } else if let Some(supi) = supi {
-            let connection = Connection {
-                gnb,
-                ran_id,
-                tracking_area: request.location.map_or(old.tracking_area, |it| it.tai),
-            };
             return self.switch_path(id, supi, connection, request, ignored, ctx);
         } else {
             CauseRadioNetwork::Unspecified
@@ -104,12 +118,20 @@ impl Amf {
         }
     }
 
+    /// Whether the AMF can answer a gNB again that has the phone already: it still has one of the
+    /// sessions with which the phone came, and does not send the phone on.
+    fn can_confirm(&mut self, id: AmfUeNgapId, sessions: &[PduSessionId]) -> bool {
+        let radio = self.phones.radio(id);
+        let has_one = radio.is_some_and(|radio| sessions.iter().any(|it| radio.still_has(*it)));
+        has_one && self.phones.handover(id).is_none()
+    }
+
     fn switch_path(
         &mut self,
         id: AmfUeNgapId,
         supi: Supi,
         connection: Connection,
-        request: PathSwitchRequest,
+        mut request: PathSwitchRequest,
         ignored: Option<CriticalityDiagnostics>,
         ctx: &mut Ctx<'_, Self>,
     ) {
@@ -119,28 +141,34 @@ impl Amf {
         self.end_switch(id, ctx);
         self.drop_not_delivered(id, ctx);
         self.phones.keep_not_delivered(id);
+        // What the old gNB asked for is outdated.
+        self.phones.end_tunnel_move(id);
         let profile = self.phones.profile(id);
         let stored = profile.map(|profile| (&profile.capability).into());
         let has_wrong_capabilities = request.security_capabilities != stored;
         if has_wrong_capabilities {
             ctx.emit(|| Event::WrongCapabilities(id));
         }
-        let sessions: Vec<_> = request.sessions.iter().map(|item| item.session).collect();
-        let mut left = self.phones.change_gnb(id, connection, &sessions, ctx.now());
-        for SessionItem { session, transfer } in request.failed.into_iter().flatten() {
-            if !sessions.contains(&session) {
-                left.retain(|other| *other != session);
-                self.report_from_gnb(supi, session, FromGnb::NoPathSwitch(transfer), ctx);
+        let old = self.phones.connection(id);
+        let mut released = Vec::new();
+        if old.is_some_and(|old| (old.gnb, old.ran_id) == (connection.gnb, connection.ran_id)) {
+            // The gNB asks again. What has changed since the first time holds.
+            // A session that was set up anew is left out, because its tunnel is newer than the
+            // request can be.
+            if let Some(radio) = self.phones.radio(id) {
+                let is_gone = |item: &&SessionItem| !radio.is_set_up(item.session);
+                let gone = request.sessions.iter().filter(is_gone);
+                released.extend(gone.filter_map(|it| not_switched(it.session, UNSPECIFIED)));
+                request.sessions.retain(|it| radio.still_has(it.session));
             }
-        }
-        for session in left {
-            self.change_user_plane(supi, session, UserPlaneState::Deactivated, ctx);
+        } else {
+            self.move_connection((id, supi), connection, &mut request, ctx);
         }
         let mut switch = PathSwitch {
             timer: ctx.set_timer(SMF_TIMEOUT, Timer::Handover(id)),
             questions: Vec::new(),
             switched: Vec::new(),
-            released: Vec::new(),
+            released,
             has_wrong_capabilities,
             ignored,
         };
@@ -152,13 +180,34 @@ impl Amf {
             }
         }
         self.phones.begin_switch(id, switch);
-        if let Some(told) = self.phones.told_limit(id) {
-            told.moved();
-        }
         for session in unknown {
             self.not_switched(id, supi, session, None, ctx);
         }
         self.finish_switch(id, ctx);
+    }
+
+    /// The connection belongs to the new gNB, which does not have all sessions of the old one.
+    fn move_connection(
+        &mut self,
+        (id, supi): (AmfUeNgapId, Supi),
+        connection: Connection,
+        request: &mut PathSwitchRequest,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let sessions: Vec<_> = request.sessions.iter().map(|item| item.session).collect();
+        let mut left = self.phones.change_gnb(id, connection, &sessions, ctx.now());
+        for SessionItem { session, transfer } in request.failed.take().into_iter().flatten() {
+            if !sessions.contains(&session) {
+                left.retain(|other| *other != session);
+                self.report_from_gnb(supi, session, FromGnb::NoPathSwitch(transfer), ctx);
+            }
+        }
+        for session in left {
+            self.change_user_plane(supi, session, UserPlaneState::Deactivated, ctx);
+        }
+        if let Some(told) = self.phones.told_limit(id) {
+            told.moved();
+        }
     }
 
     /// Step 6: an SMF has answered.
@@ -269,6 +318,7 @@ impl Amf {
             ctx.emit(|| Event::PathSwitched { phone: id, gnb });
             self.resume_deliveries(id, ctx);
             if let Some(supi) = self.phones.supi(id) {
+                self.report_new_place(id, supi, ctx);
                 self.finish_activation(id, supi, ctx);
             }
             return;

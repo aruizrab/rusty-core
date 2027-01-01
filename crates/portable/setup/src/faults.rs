@@ -216,7 +216,14 @@ impl OnMessages {
 /// a phone that listens or is silent, because no network carries them.
 const fn interface(message: &Message) -> Option<FaultInterface> {
     Some(match message {
-        Message::Uplink(Uplink::Listen(_) | Uplink::StopListening(_) | Uplink::Silence)
+        Message::Uplink(
+            Uplink::Listen(_)
+            | Uplink::StopListening(_)
+            | Uplink::ListenForCall(_)
+            | Uplink::StopListeningForCall(_)
+            | Uplink::Silence,
+        )
+        | Message::Downlink(Downlink::Silence | Downlink::Signal)
         // No node sends these.
         | Message::UplinkNotSent(_)
         | Message::DownlinkNotSent(_) => return None,
@@ -259,11 +266,14 @@ const fn octets(message: &mut Message) -> Option<&mut Vec<u8>> {
         | Message::Downlink(Downlink::Nas(nas)) => Some(&mut nas.0),
         Message::Uplink(
             Uplink::HearsBetter(_)
+            | Uplink::HearsSecond { .. }
             | Uplink::Arrive { .. }
             | Uplink::UsesSecond { .. }
             | Uplink::LostSecond { .. }
             | Uplink::Listen(_)
             | Uplink::Resume { .. }
+            | Uplink::ListenForCall(_)
+            | Uplink::StopListeningForCall(_)
             | Uplink::StopListening(_)
             | Uplink::Silence
             | Uplink::Release,
@@ -279,6 +289,8 @@ const fn octets(message: &mut Message) -> Option<&mut Vec<u8>> {
             | Downlink::UseSecond { .. }
             | Downlink::SecondServes(_)
             | Downlink::LeaveSecond
+            | Downlink::Silence
+            | Downlink::Signal
             | Downlink::Page(_)
             | Downlink::Rest { .. }
             | Downlink::CallResting(_)

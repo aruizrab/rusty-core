@@ -99,7 +99,8 @@ A cell is a gNB, and its two directions do not disturb each other.
   ([document](https://www.3gpp.org/ftp/Specs/archive/38_series/38.803/)). What counts is its value for this signal,
   divided by that for the best one: 30 dB down and 22 dB up. Below -10 dB the document says zero. We take the value at
   -10 dB there, because a weak signal [loses no message](../scenarios.md#movement) in this model. Both directions use
-  the `sinr` that the phone measured last. What counts is the signal when the turn of a message begins. Without the
+  the `sinr` that the phone measured last, for a phone with [two gNBs](0024-two-gnbs.md) that of the gNB whose cell has
+  the message. What counts is the signal when the turn of a message begins. Without the
   section `radio`, or for a phone without `mobility`, the signal is the best.
 - **The queue belongs to a phone and direction.** It counts what would not be sent yet if [all who wait sent at
   once](#one-message-for-many-packets), as real packets nearly do. What finds no room is dropped.
@@ -150,6 +151,36 @@ A cell is a gNB, and its two directions do not disturb each other.
   On Xn, this holds among signaling and among packets, each for itself, because packets do not wait for signaling that
   is sent again.
 - **`validate` refuses a queue that is too short for the longest packet**, on links and in cells.
+
+## Delays that vary
+
+A `delay` of a cell or link can be random, with the words that [traffic](../scenarios.md#traffic) has:
+`{each_time: {from: 4ms, to: 9ms}}`, `{each_time: {average: ...}}` or `{each_time: {median: ..., average: ...}}`
+([#1132](https://github.com/aruizrab/rusty-core/issues/1132), 2026-12-30).
+
+- **Messages do not draw a time each.** Nothing overtakes on a link, so on a busy one, each message would wait for the
+  slowest of those just before it. The more is sent, the closer all of them would come to the longest delay, which would
+  be nearly constant again.
+- **Instead, the delay of a way moves through its distribution**, as the queue of a router fills and empties. Points in
+  time have independent, normally distributed numbers, and between two points there is their weighted sum, with weights
+  whose squares add up to 1. So at each moment it is distributed normally too, and the place of this number in the normal
+  distribution is that of the delay in the one that the scenario asks for.
+- **The points are ten standard deviations of the delay apart**, or five times `at_most` if that is less. So moments
+  that are twice as far apart have independent delays. A real queue empties at most as fast as time
+  passes. Where the delay falls faster than that, messages arrive together, a little later than drawn. In a simulation of
+  400,000 messages on a busy link, this changed the average by less than 1% for a range, an exponential distribution
+  and a log-normal one with an average of 1.25 times the median, and by 12% for an average of 4 times the median. With
+  two standard deviations, it was up to 11%, and twice the average for the last one.
+- **A way is one direction of a link, or a phone in a cell.** A real cell delays phones for reasons of their own, such as
+  sending again what was lost on the air.
+- **It needs no state**, because the seed, the way and the time say everything. The last arrival of each way is kept
+  only until it has passed.
+- **It costs little more than a delay that is always the same.** 100,000 phones register and open a data session, all
+  recorded with `batch`, in 25 to 26 s without delays, 32 to 34 s with 5 ms on every interface, and 34 s with delays that
+  vary around that. For 200 phones, Valgrind counts 3.19, 3.25 and 3.32 million instructions for each. This was on a
+  shared cloud machine with 4 processors, on 30 December 2026.
+- **A bare range is refused**: `{from: 4ms, to: 9ms}` means elsewhere in a scenario that something is drawn once and
+  kept. A delay that each link draws once could get this form later.
 
 ## Core functions
 
@@ -286,6 +317,16 @@ ms. Bursts of 5 packets beside those of 100 lose 22% and not 18%, and 11% and no
   20](0020-one-timeline.md#when). So a step can begin when a cell is full.
 - **With a limit, a run succeeds as with faults**: nobody can say what should happen, so the last line says what would
   be wrong without limits. `expect` says what must be true.
+- **Delays of at most 100 ms are an exception** ([#1093](https://github.com/aruizrab/rusty-core/issues/1093),
+  2026-12-30). They are far below the timers that decide something, so a run with nothing else is judged as one
+  without. Otherwise, the more realistic a scenario is, the less its report would say.
+  - What follows from an order takes a while then, not a moment. We count 64 messages in a row, of which 16 are very
+    late. What a phone is told within that time of something else, or of the end, is not judged.
+  - A packet that comes where the phone no longer is, is a loss that real networks have too. It counts as one only if the phone exchanged signaling within that time. Then the traffic and
+    pings of this phone are not judged. Any other loss still is a failure.
+  - Once two orders to a phone met, the core removed it or ended a session of it while it signaled, it opened or
+    closed a data session while it went to another gNB, or it came before its gNB or UPF was connected, nobody
+    can say in which state it is. As after misbehavior, nothing about it is judged until it is told to register again.
 - Measurements ([#732](https://github.com/aruizrab/rusty-core/issues/732)) are computed from these events, as all
   others ([ADR 14](0014-measurements.md)).
 
@@ -297,7 +338,8 @@ hold, it is the newest of them. What follows from them has it too, by its causes
 
 - **This is the one exception to labels that [come from causes alone](0020-one-timeline.md#what-the-recording-says).**
   The cause of such a row stays the message, because a row has one cause, and a message has many limits on its way.
-  The rows for the rates of [contracts](0023-contracts.md#who-enforces-a-rate) work in the same way.
+  The rows for the rates of [contracts](0023-contracts.md#who-enforces-a-rate) work in the same way, but only the
+  newest step counts for them, whether it is a fault or not, because it alone sets the rate.
 - **A message that only waits gets no label from this.** Its `received` row names the limit and the steps.
 - **A refusal gets none either.** It names the limit, and the row `Full` of the limit has the label.
 - **After `Undone`, new rows get no such label**, also if the queue is still full from before.
@@ -316,10 +358,11 @@ tries again, is part of its description. Waits that the network asks for are 3GP
 
 ## How it repeats
 
-- **Integers only.** Rates, times and shares are integers, rounded always in the same way. The signal is the one float
-  before that, from the [radio model](../architecture.md#rules), and a table of whole dB turns it into an integer.
-- **Between the nodes, limits use no random numbers.** Only the time to wait in a refusal is one, from the node that
-  refuses. At the same moment, messages keep the order of their events.
+- **Integers only.** Rates, times and shares are integers, rounded always in the same way. Two floats come before that:
+  the signal from the [radio model](../architecture.md#rules), which a table of whole dB turns into an integer, and [delays
+  that vary](#delays-that-vary). What is not exact in IEEE 754 comes from `libm` there, so all platforms get the same.
+- **Between the nodes, only [delays that vary](#delays-that-vary) use random numbers**, from a hash of the seed, the
+  way and the time. The time to wait in a refusal is one too, from the node that refuses. At the same moment, messages keep the order of their events.
 - **A fault comes first.** It strikes a message when it is sent, and what is left of the message meets the limits when
   the delay of the fault is over. A lost one uses no capacity.
 - **What waits is part of the state of a run**, so [snapshots and forks](0017-snapshots.md) include it.
@@ -366,7 +409,7 @@ December 2026.
 |---|---|---|
 | What one phone gets from a cell, down | 819 Mbit/s on average with 80 MHz and a good signal. 880 Mbit/s by day with 100 MHz | [Europe and US, 2023](https://arxiv.org/pdf/2310.11000), [China, 2020](https://www.cs.princeton.edu/courses/archive/spring21/cos563/papers/5G_measurement.pdf) |
 | The same, up | Mostly 20 to 80 Mbit/s, and little more than 100 at best | [Europe and US, 2023](https://arxiv.org/pdf/2310.11000) |
-| Delay between gNB and N6 | 20 ms are set aside for it for most traffic. That is a budget, not a measurement | TS 23.501 table 5.7.4-1 |
+| Delay between gNB and the UPF that ends N6 | 20 ms are set aside for it for most traffic. That is a budget, not a measurement | TS 23.501 table 5.7.4-1 |
 | A stadium with 77,622 people | One operator fell from a median of 270 Mbit/s to between 53 and 61. Sending a picture took 15 to 17 s instead of 1.4 s with two others | [Notre Dame, 2025](https://arxiv.org/pdf/2607.16008) |
 | Queues in 3G and 4G | Delays of up to 10 s | [Bufferbloat, 2012](https://techrep.csc.ncsu.edu/2012/TR-2012-6.pdf) |
 | Time that a core needs | 0.7 to 7.7 ms for each step of a registration, in a core built from serverless functions | [Serverless5GC, 2026](https://arxiv.org/html/2603.27618v1) |

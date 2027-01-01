@@ -19,4 +19,7 @@ disallowed-types = [
   { path = "core::sync::atomic::AtomicU32", reason = "no global state; keep it in the state machine" },
   { path = "core::sync::atomic::AtomicU64", reason = "no global state; keep it in the state machine" },
   { path = "core::sync::atomic::AtomicUsize", reason = "no global state; keep it in the state machine" },
+  # Each pair of types brings its own code, and the browser downloads all of it.
+  { path = "alloc::collections::BTreeMap", reason = "use `rusty_core_types::collections::BTreeMap`, which has less code" },
+  { path = "alloc::collections::BTreeSet", reason = "use `rusty_core_types::collections::BTreeSet`, which has less code" },
 ]

@@ -9,7 +9,6 @@
     reason = "a test fails if anything goes wrong, also in its helpers"
 )]
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write as _;
 use std::path::Path;
@@ -18,6 +17,7 @@ use live::{Core, TOKEN};
 use prost::Message;
 use prost::bytes::{Buf as _, BufMut as _, Bytes};
 use rusty_core_control::v1alpha1 as api;
+use rusty_core_types::collections::{BTreeMap, BTreeSet};
 use tonic::client::Grpc;
 use tonic::codec::{Codec, DecodeBuf, Decoder, EncodeBuf, Encoder};
 use tonic::transport::{Channel, Endpoint};
@@ -49,6 +49,7 @@ const ONE_RUN: &str = "it has one run at a time, and shows where that is after e
 const NO_CHANGES: &str = "to come with #931, because it prints only the names from the start";
 const OWN_DIRECTORY: &str = "its commands `record` and `stop` do the same, but its user chooses the \
                              directory, which no caller of the API may";
+const HAS_LABELS: &str = "it shows the same events and faults too, from StreamLabeledEvents";
 const ONLY_SHOWS: &str = "the landing page only shows a run that has ended";
 
 /// All ways. What a way leaves out has a reason here.
@@ -96,6 +97,7 @@ const WAYS: &[Way] = &[
             ("ListRuns", ONE_RUN),
             ("ListNodes", ONE_RUN),
             ("StreamEvents", "it prints them while they happen"),
+            ("StreamLabeledEvents", "it prints them while they happen"),
             ("ChangeRun", NO_CHANGES),
             ("StartRecording", OWN_DIRECTORY),
             ("StopRecording", OWN_DIRECTORY),
@@ -103,10 +105,13 @@ const WAYS: &[Way] = &[
     },
     Way {
         name: "the console",
-        files: &["console/src/core/live.ts", "console/src/run/live.ts"],
+        files: &[
+            "console/src/core/check.ts",
+            "console/src/core/live.ts",
+            "console/src/run/live.ts",
+        ],
         offers: Offers::AllBut(&[
             ("ListRuns", "its core has one run until #61"),
-            ("DeleteRun", "its core has one run until #61"),
             ("Step", "to come with #64"),
             ("ChangeRun", "to come with #65"),
             ("ForkRun", "to come with #66"),
@@ -115,6 +120,7 @@ const WAYS: &[Way] = &[
             ("StartRecording", "its core does not record itself"),
             ("StopRecording", "its core does not record itself"),
             ("ListNodes", "to come with #67"),
+            ("StreamEvents", HAS_LABELS),
         ]),
     },
     Way {
@@ -131,6 +137,7 @@ const WAYS: &[Way] = &[
             ("StartRecording", ONLY_SHOWS),
             ("StopRecording", ONLY_SHOWS),
             ("ListNodes", ONLY_SHOWS),
+            ("StreamEvents", HAS_LABELS),
         ]),
     },
 ];

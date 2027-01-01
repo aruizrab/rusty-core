@@ -5,11 +5,7 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    num::NonZeroU64,
-    time::Duration,
-};
+use std::{num::NonZeroU64, time::Duration};
 
 use rusty_core_codec::traffic::Amount;
 use rusty_core_gnb::{self as gnb, Downlink, Uplink};
@@ -20,6 +16,10 @@ use rusty_core_setup::{
     Timer,
 };
 use rusty_core_sim::Sim;
+use rusty_core_types::{
+    Random,
+    collections::{BTreeMap, BTreeSet},
+};
 
 const MOVING: &str = include_str!("../../../../scenarios/moving-phones.yaml");
 const EXAMPLE: &str = include_str!("../../../../scenarios/traffic.yaml");
@@ -199,12 +199,11 @@ fn without_a_number_nothing_changes() {
 
 #[test]
 fn a_delay_alone_moves_every_message() {
-    let delay = Duration::from_millis(4);
     let (radio, simulation) = run(Some(CellLimits {
-        delay,
+        delay: Random::Fixed(4_000_000),
         ..CellLimits::default()
     }));
-    assert_eq!(radio.longest, [delay; 2]);
+    assert_eq!(radio.longest, [Duration::from_millis(4); 2]);
     assert_eq!(radio.dropped, Amount::default());
     assert_registered(&simulation);
 }
@@ -277,7 +276,7 @@ fn in_a_cell_with_much_room_nobody_waits_for_long() {
     let (radio, simulation) = run(Some(CellLimits {
         downlink: megabits(100_000),
         uplink: megabits(100_000),
-        delay: Duration::ZERO,
+        delay: Random::Fixed(0),
         queue: Some(100_000_000),
         phones: None,
     }));
@@ -292,7 +291,7 @@ fn a_cell_that_is_too_small_gets_full() {
     let limits = CellLimits {
         downlink: megabits(3),
         uplink: megabits(5),
-        delay: Duration::from_millis(4),
+        delay: Random::Fixed(4_000_000),
         queue: Some(100_000),
         phones: None,
     };
@@ -341,7 +340,7 @@ fn phones_that_move_take_along_what_waits() {
         Some(CellLimits {
             downlink: megabits(20),
             uplink: megabits(8),
-            delay: Duration::from_millis(4),
+            delay: Random::Fixed(4_000_000),
             queue: Some(1_000_000),
             phones: None,
         }),
@@ -390,7 +389,7 @@ fn an_old_copy_takes_nothing_back() {
     let limits = CellLimits {
         downlink: megabits(20),
         uplink: megabits(8),
-        delay: Duration::from_millis(4),
+        delay: Random::Fixed(4_000_000),
         queue: Some(1_000_000),
         phones: None,
     };
@@ -449,7 +448,7 @@ fn a_gnb_that_restarts_loses_what_waits_in_its_cell() {
     );
     let limits = CellLimits {
         downlink: megabits(1),
-        delay: Duration::from_millis(4),
+        delay: Random::Fixed(4_000_000),
         queue: Some(2_000_000),
         ..CellLimits::default()
     };
@@ -462,7 +461,7 @@ fn a_gnb_that_restarts_loses_what_waits_in_its_cell() {
     let before: Vec<_> = radio.under_way.keys().copied().collect();
     simulation
         .sim
-        .run_until(CRASH.after(limits.delay), &mut radio);
+        .run_until(CRASH.after(Duration::from_millis(4)), &mut radio);
     assert!(!before.iter().any(|id| radio.under_way.contains_key(id)));
     simulation.sim.run_until(END, &mut radio);
     let under_way = radio.under_way.values().map(|(_, amount)| *amount);
@@ -529,7 +528,7 @@ fn what_waits_from_a_phone_that_is_let_go_is_not_sent() {
         let limits = CellLimits {
             downlink,
             uplink: megabits(1),
-            delay: Duration::from_millis(4),
+            delay: Random::Fixed(4_000_000),
             queue: Some(2_000_000),
             phones: None,
         };
@@ -554,7 +553,7 @@ fn a_saved_run_goes_on_as_the_original() {
     let limits = CellLimits {
         downlink: megabits(5),
         uplink: megabits(5),
-        delay: Duration::from_millis(4),
+        delay: Random::Fixed(4_000_000),
         queue: Some(1_000_000),
         phones: Some(40),
     };

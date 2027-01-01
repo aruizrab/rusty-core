@@ -11,6 +11,7 @@ use rusty_core_codec::{
         ReportType, Seid, SessionDeletionRequest, SessionModificationRequest, SessionReportRequest,
         SessionReportResponse, UpdateBar, UpdateFar, UpdateQer, delivery::Datagram,
     },
+    rate::Way,
     traffic::{Amount, Example, IpPacket},
 };
 use rusty_core_node::{Input, NodeId};
@@ -403,9 +404,7 @@ fn what_waits_is_dropped_if_the_smf_says_so() {
         assert_eq!(upf.change(request), []);
         assert_eq!(upf.bench.events, [upf.gave_up(&packet(1), reason)]);
         assert_eq!(upf.traffic().dropped, one(&packet(1)));
-        let is_not_wanted = reason == DropReason::NotWanted;
-        let not_wanted = is_not_wanted.then(|| one(&packet(1)));
-        assert_eq!(upf.traffic().not_wanted, not_wanted.unwrap_or_default());
+        assert_eq!(upf.traffic().not_wanted, one(&packet(1)));
         assert_eq!(upf.change(forward()), []);
     }
 
@@ -448,7 +447,7 @@ fn a_gate_also_counts_for_packets_that_wait() {
         }];
     });
     assert_eq!(upf.change(close), []);
-    let dropped = [upf.gave_up(&packet(1), DropReason::GateClosed)];
+    let dropped = [upf.stopped(Way::Downlink, one(&packet(1)))];
     assert_eq!(upf.bench.events, dropped);
     assert_eq!(upf.downlink(packet(1)), []);
     assert_eq!(upf.bench.events, dropped);

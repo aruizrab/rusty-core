@@ -5,7 +5,6 @@
     reason = "a test may panic, also in its helper functions"
 )]
 
-use std::collections::BTreeMap;
 use std::io;
 use std::time::Duration;
 
@@ -15,6 +14,7 @@ use rusty_core_dataset::Recorder;
 use rusty_core_node::Time;
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::Simulation;
+use rusty_core_types::collections::BTreeMap;
 use serde_json::{Value, json};
 
 const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
@@ -82,9 +82,12 @@ fn read(
     control: &Control,
     request: &StreamEventsRequest,
 ) -> Result<Vec<StreamEventsResponse>, Error> {
-    let mut stream = control.subscribe("StreamEvents", &request.encode_to_vec())?;
+    // It has everything that a recording has, so tests can compare the two.
+    let mut stream = control.subscribe("StreamLabeledEvents", &request.encode_to_vec())?;
     let mut answers = Vec::new();
     while let Next::Answer(answer) = control.next(&mut stream)? {
+        // Few events are long, so an answer is hardly longer than what it is meant to have.
+        assert!(answer.len() < 300 << 10, "{}", answer.len());
         answers.push(StreamEventsResponse::decode(&*answer).unwrap());
     }
     Ok(answers)
@@ -653,7 +656,7 @@ fn a_run_with_too_much_under_way_fails() {
     };
     assert_eq!(events(&control, &request).len() as u64, run.events);
     let mut stream = control
-        .subscribe("StreamEvents", &request.encode_to_vec())
+        .subscribe("StreamLabeledEvents", &request.encode_to_vec())
         .unwrap();
     while let Next::Answer(_) = control.next(&mut stream).unwrap() {}
     assert_eq!(control.next(&mut stream), Ok(Next::End));
@@ -842,7 +845,7 @@ fn nothing_fits(control: &mut Control, scenario: &str) -> Vec<StreamEventsRespon
         stop_at_newest: false,
         ..all(&run)
     };
-    let stream = control.subscribe("StreamEvents", &request.encode_to_vec());
+    let stream = control.subscribe("StreamLabeledEvents", &request.encode_to_vec());
     let mut stream = stream.unwrap();
     play(control, &run, None, None).unwrap();
     let mut answers = Vec::new();
@@ -883,7 +886,7 @@ fn long_lists_are_refused() {
             ..EventFilter::default()
         });
         let subscribe = |request: StreamEventsRequest| {
-            let stream = control.subscribe("StreamEvents", &request.encode_to_vec());
+            let stream = control.subscribe("StreamLabeledEvents", &request.encode_to_vec());
             stream.map(|_| ())
         };
         [nodes.map(|_| ()), subscribe(by_node), subscribe(by_name)]
@@ -953,7 +956,7 @@ fn a_stream_goes_on_from_its_cursor() {
     // Without `stop_at_newest`, it waits.
     request.stop_at_newest = false;
     let mut stream = control
-        .subscribe("StreamEvents", &request.encode_to_vec())
+        .subscribe("StreamLabeledEvents", &request.encode_to_vec())
         .unwrap();
     assert_eq!(control.next(&mut stream), Ok(Next::Wait));
     play(&mut control, "run-1", None, None).unwrap();
@@ -1163,7 +1166,7 @@ fn every_call_of_the_definition_is_answered() {
     let files = prost_types::FileDescriptorSet::decode(DEFINITION).unwrap();
     let services = files.file.iter().flat_map(|file| &file.service);
     let methods: Vec<_> = services.flat_map(|service| &service.method).collect();
-    assert_eq!(methods.len(), 16);
+    assert_eq!(methods.len(), 17);
     let mut control = Control::default();
     for method in methods {
         assert!(!method.client_streaming());

@@ -1,9 +1,9 @@
 //! Tests of slices that go away against `scenarios/slice-outages.yaml`.
 
-use std::collections::BTreeSet;
 use std::time::Duration;
 
 use rusty_core_scenario::{Anchor, Problem, Scenario, Span, Step, What, Withdrawal};
+use rusty_core_types::collections::BTreeSet;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/slice-outages.yaml");
 
@@ -121,7 +121,7 @@ fn rejects_steps_that_make_no_sense() {
         (
             &["slice: 2, at: 3s, uplink: 1Mbps"],
             "1Mbps",
-            "`uplink` only belongs to `change_policy` and `change_limits`",
+            "`uplink` only belongs to `change_limits`",
         ),
         (
             &["slice: 2, at: 3s, tracking_areas: []"],

@@ -1,7 +1,7 @@
-use alloc::{collections::BTreeSet, vec::Vec};
+use alloc::vec::Vec;
 use core::fmt;
 
-use rusty_core_types::Snssai;
+use rusty_core_types::{Gather as _, Snssai, collections::BTreeSet};
 use serde::{Deserialize, Serialize};
 
 /// The slices of a subscription (TS 23.501 §5.15.3): at least one default and at
@@ -85,11 +85,11 @@ impl SubscribedSlices {
     #[must_use]
     pub fn select(&self, requested: &[Snssai], available: &BTreeSet<Snssai>) -> Vec<Snssai> {
         let select = |slices: &mut dyn Iterator<Item = Snssai>| {
-            let slices: BTreeSet<_> = slices.filter(|slice| available.contains(slice)).collect();
+            let slices: BTreeSet<_> = slices.filter(|slice| available.contains(slice)).gather();
             let slices = slices.into_iter().take(Self::MAX_ALLOWED);
             slices.collect::<Vec<_>>()
         };
-        let permitted: BTreeSet<_> = self.iter().collect();
+        let permitted: BTreeSet<_> = self.iter().gather();
         let requested = requested.iter().copied();
         let asked_for = select(&mut requested.filter(|slice| permitted.contains(slice)));
         if asked_for.is_empty() {

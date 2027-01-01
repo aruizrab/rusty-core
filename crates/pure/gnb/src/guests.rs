@@ -3,11 +3,12 @@
 //!
 //! So a guest has no [connection](crate::connections), and nothing about it goes to the AMF. What the
 //! first gNB does is in [`second`](crate::second).
+//!
+//! A session that goes back to the first gNB stays here for a while. The phone may still send
+//! something in it, and the UPF too. The first gNB says where it wants the latter (see
+//! [`paths`](crate::paths)).
 
-use alloc::{
-    collections::{BTreeMap, BTreeSet},
-    vec::Vec,
-};
+use alloc::vec::Vec;
 use core::time::Duration;
 
 use rusty_core_codec::{
@@ -15,23 +16,29 @@ use rusty_core_codec::{
     rrc::{self, SecondGnbCommand},
     xnap::{
         Activity, ActivityNotification, AddedSession, AdmittedSession, Cause, CauseMisc,
-        CauseRadioNetwork, CauseTransport, Changed, NotAdded, NotChanged, Outcome, PhoneChange,
-        RefusedSession, ReleasedSessions, SNodeAdditionRequest, SNodeAdditionRequestAcknowledge,
-        SNodeAdditionRequestReject, SNodeChangeConfirm, SNodeChangeRefuse, SNodeChangeRequired,
-        SNodeModificationConfirm, SNodeModificationRefuse, SNodeModificationRequest,
-        SNodeModificationRequestAcknowledge, SNodeModificationRequestReject,
-        SNodeModificationRequired, SNodeReconfigurationComplete, SNodeReleaseConfirm,
-        SNodeReleaseRequest, SNodeReleaseRequestAcknowledge, SNodeReleaseRequired, Sender,
-        SessionToAdd, SessionToChange, UeContextRelease, UeXnapId,
+        CauseRadioNetwork, CauseTransport, Changed, Forwarding, NotAdded, NotChanged, Outcome,
+        PhoneChange, RefusedSession, ReleasedSessions, SNodeAdditionRequest,
+        SNodeAdditionRequestAcknowledge, SNodeAdditionRequestReject, SNodeChangeConfirm,
+        SNodeChangeRefuse, SNodeChangeRequired, SNodeModificationConfirm, SNodeModificationRefuse,
+        SNodeModificationRequest, SNodeModificationRequestAcknowledge,
+        SNodeModificationRequestReject, SNodeModificationRequired, SNodeReconfigurationComplete,
+        SNodeReleaseConfirm, SNodeReleaseRequest, SNodeReleaseRequestAcknowledge,
+        SNodeReleaseRequired, Sender, SessionForwarding, SessionToAdd, SessionToChange,
+        UeContextRelease, UeXnapId, XnUAddressIndication,
     },
 };
 use rusty_core_crypto::key::KGnb;
 use rusty_core_node::{NodeId, TimerId};
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{
+    Gather as _, PduSessionId,
+    collections::{BTreeMap, BTreeSet},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Ctx, DataSession, Downlink, Event, Gnb, Message, Setup, Timer,
+    Ctx, DataSession, Downlink, Event, Gnb, Message, OverTwo, Setup, Timer,
+    forwarding::Onward,
+    user_plane::Link,
     xn::{WRONG_STATE, send_xn},
 };
 
@@ -39,6 +46,13 @@ use crate::{
 /// leaves the value to us. The first gNB may have to wait for a third one and then for the phone, so
 /// this is longer than both.
 const OVERALL_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long a session stays that goes back to the first gNB, while the guest has others here. Our
+/// choice: longer than the core takes to send the packets there, also if a message is lost.
+const LONGEST_FORWARDING: Duration = Duration::from_secs(15);
+/// How long the gNB passes on what still comes for a guest that it does not serve any more, if the first gNB does
+/// not say that it needs nothing more. Our choice: until that one has asked the core a second time (see
+/// `paths.rs`), because the answer to the first request can be lost.
+const LONGEST_FORWARDING_FOR_ALL: Duration = Duration::from_secs(40);
 /// How often the gNB says that it stops, before it forgets the guest. Our choice. The specification
 /// says so once.
 const RELEASE_TRIES: u8 = 3;
@@ -69,6 +83,15 @@ struct Guest {
     /// Whether the first gNB has heard that the guest sends and gets nothing here.
     #[serde(default)]
     is_quiet: bool,
+    /// Where the first gNB wants the packets of sessions that are about to go back.
+    #[serde(default)]
+    addresses: BTreeMap<PduSessionId, Onward>,
+    /// The sessions that have gone back, unless all have.
+    #[serde(default)]
+    gone_back: BTreeSet<PduSessionId>,
+    /// Runs while there are some.
+    #[serde(default)]
+    gone_back_timer: Option<TimerId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,12 +133,20 @@ impl Guests {
     }
 
     pub(crate) fn is_here(&self, phone: NodeId) -> bool {
-        self.phones.contains_key(&phone)
+        let guest = self.phones.get(&phone).and_then(|id| self.all.get(id));
+        guest.is_some_and(|guest| guest.stage != Stage::Left)
+    }
+
+    /// Whether this guest has gone back to its first gNB with all sessions.
+    pub(crate) fn is_over(&self, id: RanUeNgapId) -> bool {
+        self.all.get(&id).is_some_and(|guest| !guest.is_served())
     }
 
     /// How many are here.
     pub(crate) fn here(&self) -> usize {
-        self.phones.len()
+        let is_here =
+            |id: &&RanUeNgapId| self.all.get(id).is_some_and(|it| it.stage != Stage::Left);
+        self.phones.values().filter(is_here).count()
     }
 
     pub(crate) fn id_of(&self, phone: NodeId) -> Option<RanUeNgapId> {
@@ -125,6 +156,16 @@ impl Guests {
     /// The guest with this number, if it has come.
     pub(crate) fn phone_of(&self, id: RanUeNgapId) -> Option<NodeId> {
         self.all.get(&id)?.phone
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.all.is_empty()
+    }
+
+    /// Whether this was a guest that is not here any more, while the first gNB may still want its packets.
+    pub(crate) fn has_gone(&self, id: RanUeNgapId) -> bool {
+        let guest = self.all.get(&id);
+        guest.is_some_and(|guest| guest.phone.is_none() && !guest.is_served())
     }
 
     /// The guest that another gNB talks about. It may not know the number from here yet.
@@ -155,7 +196,7 @@ impl Guests {
         let guest = self.all.remove(&id)?;
         self.numbers.remove(&guest.second_id);
         self.leave(&guest, id);
-        if let Some(timer) = guest.timer {
+        for timer in guest.timer.into_iter().chain(guest.gone_back_timer) {
             ctx.cancel_timer(timer);
         }
         Some(guest)
@@ -184,7 +225,12 @@ impl Guest {
             stage => stage,
         };
         if self.stage != Stage::Served {
-            self.timer = Some(ctx.set_timer(OVERALL_TIMEOUT, Timer::Guest(id)));
+            let time = if self.stage == Stage::Left {
+                LONGEST_FORWARDING_FOR_ALL
+            } else {
+                OVERALL_TIMEOUT
+            };
+            self.timer = Some(ctx.set_timer(time, Timer::Guest(id)));
         }
     }
 
@@ -202,6 +248,20 @@ impl Gnb {
         served.filter_map(|guest| Some((guest.phone?, guest.first)))
     }
 
+    /// Each phone for which this gNB is the second one, is about to be, or was until just now, with the number under
+    /// which it has its [`Self::tunnels`].
+    pub fn as_second(&self) -> impl Iterator<Item = (RanUeNgapId, OverTwo)> {
+        self.guests.all.iter().map(|(id, guest)| {
+            let over_two = OverTwo {
+                other: guest.first,
+                first_id: guest.first_id,
+                second_id: Some(guest.second_id),
+                phone: guest.phone,
+            };
+            (*id, over_two)
+        })
+    }
+
     /// How many phones the gNB keeps a number for because it is or was their second gNB.
     #[must_use]
     pub fn known_guests(&self) -> usize {
@@ -214,7 +274,12 @@ impl Gnb {
         phone: NodeId,
     ) -> impl Iterator<Item = (PduSessionId, &DataSession)> {
         let id = self.guests.phones.get(&phone);
-        id.into_iter().flat_map(|id| self.sessions.of(*id))
+        let guest = id.and_then(|id| Some((*id, self.guests.all.get(id)?)));
+        let guest = guest.filter(|(_, guest)| guest.is_served());
+        guest.into_iter().flat_map(|(id, guest)| {
+            let sessions = self.sessions.of(id);
+            sessions.filter(|(session, _)| !guest.gone_back.contains(session))
+        })
     }
 
     /// Another gNB wants this one to serve a phone too (§8.3.1.2). It does if at least one of the
@@ -254,7 +319,7 @@ impl Gnb {
             refuse(Cause::RadioNetwork(cause), ctx);
             return;
         }
-        let (added, refused) = self.serve_sessions(id, request.sessions);
+        let (added, refused) = self.serve_sessions(id, request.sessions, ctx);
         if added.is_empty() {
             let cause = refused.first().and_then(|session| session.cause);
             refuse(cause.unwrap_or(Cause::Misc(CauseMisc::Unspecified)), ctx);
@@ -268,6 +333,9 @@ impl Gnb {
             stage: EXPECTED,
             timer: None,
             is_quiet: false,
+            addresses: BTreeMap::new(),
+            gone_back: BTreeSet::new(),
+            gone_back_timer: None,
         };
         guest.enter(id, EXPECTED, ctx);
         self.guests.all.insert(id, guest);
@@ -297,20 +365,28 @@ impl Gnb {
         &mut self,
         id: RanUeNgapId,
         sessions: Vec<SessionToAdd>,
+        ctx: &mut Ctx<'_>,
     ) -> (Vec<AddedSession>, Vec<RefusedSession>) {
+        for SessionToAdd(session) in &sessions {
+            let guest = self.guests.all.get_mut(&id);
+            // It comes again as a new one.
+            if guest.is_some_and(|guest| guest.gone_back.remove(&session.session)) {
+                self.remove_session(id, session.session, true, ctx);
+            }
+        }
         let sessions = sessions.into_iter().map(|SessionToAdd(session)| session);
         let (new, known): (Vec<_>, Vec<_>) =
             sessions.partition(|it| self.sessions.get(id, it.session).is_none());
         // The request has come twice. Both answers are the same, because the first gNB takes the one
         // that it gets first, and that can be this one.
         let known = known.into_iter().filter_map(|known| {
-            let data = self.sessions.get(id, known.session)?;
+            let here = self.sessions.get(id, known.session)?;
             Some(AddedSession {
                 session: known.session,
-                downlink: self.tunnel_to(data.downlink),
-                forwarding: None,
+                downlink: self.tunnel_to(here.downlink),
+                forwarding: self.accepted_forwarding(here.downlink, known.forwarding),
                 failed_flows: Vec::new(),
-                protected: data.report(),
+                protected: here.report(),
             })
         });
         let known: Vec<_> = known.collect();
@@ -383,6 +459,7 @@ impl Gnb {
         ctx.send(phone, Message::Downlink(Downlink::Arrived));
         ctx.emit(|| Event::GuestArrived { phone });
         self.use_connection(id, ctx);
+        self.deliver_forwarded(phone, id, ctx);
     }
 
     /// A guest has not sent or got anything for a while. Only the first gNB can let it go (§8.3.11.2).
@@ -455,13 +532,11 @@ impl Gnb {
         } = change;
         // They are gone also if they were not here.
         let released: Vec<_> = to_release.iter().map(|it| it.session).collect();
-        for session in &released {
-            self.remove_session(id, *session, ctx);
-        }
+        self.send_back(id, &released, ctx);
         let (changed, not_changed): (Vec<_>, Vec<_>) = to_change
             .into_iter()
             .partition(|it| self.change_session(id, it));
-        let (added, refused) = self.serve_sessions(id, to_add);
+        let (added, refused) = self.serve_sessions(id, to_add, ctx);
         let changed: Vec<_> = changed.iter().map(|it| it.session).collect();
         let not_changed = not_changed.iter().map(|it| it.session);
         let not_changed: Vec<_> = not_changed
@@ -493,6 +568,10 @@ impl Gnb {
     /// Changes a session as the core wants. Returns whether the guest has it, with these flows.
     fn change_session(&mut self, id: RanUeNgapId, change: &SessionToChange) -> bool {
         // An address that this gNB cannot use is as good as no session.
+        let guest = self.guests.all.get(&id);
+        if guest.is_some_and(|guest| guest.gone_back.contains(&change.session)) {
+            return false;
+        }
         let is_usable = |uplink: &Tunnel| self.upf_at(uplink.address).is_some();
         let is_usable = change.uplink.iter().all(is_usable);
         let Some(data) = self.sessions.get_mut(id, change.session) else {
@@ -540,9 +619,12 @@ impl Gnb {
         let Some((id, guest)) = self.guests.served(phone) else {
             return false;
         };
-        let sessions: BTreeSet<_> = sessions.iter().copied().collect();
+        let sessions: BTreeSet<_> = sessions.iter().copied().gather();
         let mut wanted = sessions.iter();
-        let has_all = wanted.all(|session| self.sessions.get(id, *session).is_some());
+        let has_all = wanted.all(|session| {
+            let is_here = self.sessions.get(id, *session).is_some();
+            is_here && !guest.gone_back.contains(session)
+        });
         if sessions.is_empty() || !has_all {
             return false;
         }
@@ -565,9 +647,10 @@ impl Gnb {
         answer: &SNodeModificationConfirm,
         ctx: &mut Ctx<'_>,
     ) {
-        let named = self
-            .guests
-            .find(gnb, answer.first_id, Some(answer.second_id));
+        let (first_id, second_id) = (answer.first_id, answer.second_id);
+        let released = answer.released.as_ref().map(|it| &it.0);
+        self.note_where(gnb, (first_id, second_id), of_sessions(released), ctx);
+        let named = self.guests.find(gnb, first_id, Some(second_id));
         let Some((id, guest)) = named.filter(|(_, guest)| guest.is_served()) else {
             ctx.emit(|| Event::Unexpected { from: gnb });
             return;
@@ -578,9 +661,7 @@ impl Gnb {
         };
         let sessions = sessions.clone();
         guest.enter(id, Stage::Served, ctx);
-        for session in sessions {
-            self.remove_session(id, session, ctx);
-        }
+        self.send_back(id, &sessions, ctx);
         ctx.emit(|| Event::GuestChanged { gnb });
     }
 
@@ -665,12 +746,13 @@ impl Gnb {
         answer: &SNodeChangeConfirm,
         ctx: &mut Ctx<'_>,
     ) {
-        let named = self
-            .guests
-            .find(gnb, answer.first_id, Some(answer.second_id));
-        // It says so only once, so this counts even if this gNB does not wait for it any more.
+        let (first_id, second_id) = (answer.first_id, answer.second_id);
+        let moved = answer.moved.iter().flat_map(|it| &it.0);
+        let moved = moved.filter_map(|it| Some((it.session, it.forwarding.as_ref()?)));
+        self.note_where(gnb, (first_id, second_id), moved, ctx);
+        let named = self.guests.find(gnb, first_id, Some(second_id));
         if let Some((id, _)) = named.filter(|(_, guest)| guest.is_served()) {
-            self.stop_serving(id, Stage::Left, ctx);
+            self.stop_serving(id, ctx);
         } else {
             ctx.emit(|| Event::Unexpected { from: gnb });
         }
@@ -703,7 +785,7 @@ impl Gnb {
         let named = self.guests.find(gnb, first_id, second_id);
         let number = named.as_ref().map(|(_, guest)| guest.second_id);
         if let Some((id, _)) = named {
-            self.stop_serving(id, Stage::Left, ctx);
+            self.stop_serving(id, ctx);
         } else if !self.links.is_up(gnb) || self.handovers.is_new(gnb, first_id, ctx.now()) {
             // It is ignored (§8.3.6.4), and so is the request to serve the phone if that comes later.
             ctx.emit(|| Event::Unexpected { from: gnb });
@@ -719,42 +801,165 @@ impl Gnb {
         send_xn(gnb, answer, ctx);
     }
 
-    /// The gNB stops serving a guest. The first gNB knows that, or is told until it does.
-    fn stop_serving(&mut self, id: RanUeNgapId, stage: Stage, ctx: &mut Ctx<'_>) {
-        self.handovers.stop_expecting(id);
+    /// The first gNB says where it wants the packets of sessions that go back soon (§8.2.6.2).
+    pub(crate) fn note_addresses(
+        &mut self,
+        gnb: NodeId,
+        message: &XnUAddressIndication,
+        ctx: &mut Ctx<'_>,
+    ) {
+        let named = (message.target_id, message.source_id);
+        let sessions = message.sessions.iter();
+        let sessions = sessions.filter_map(|it| Some((it.session, it.forwarding.as_ref()?)));
+        if !self.note_where(gnb, named, sessions, ctx) {
+            ctx.emit(|| Event::Unexpected { from: gnb });
+        }
+    }
+
+    /// The first gNB wants the packets of these sessions there. It says so only once, so this counts whatever
+    /// this gNB waits for, and also if it has given the sessions back already. Returns whether there is such a guest.
+    fn note_where<'a>(
+        &mut self,
+        gnb: NodeId,
+        (first_id, second_id): (UeXnapId, UeXnapId),
+        sessions: impl Iterator<Item = (PduSessionId, &'a Forwarding)>,
+        ctx: &mut Ctx<'_>,
+    ) -> bool {
+        let Some((id, guest)) = self.guests.find(gnb, first_id, Some(second_id)) else {
+            return false;
+        };
+        let mut late = Vec::new();
+        for (session, forwarding) in sessions {
+            let Some(there) = Onward::to(forwarding) else {
+                continue;
+            };
+            guest.addresses.insert(session, there);
+            if guest.stage == Stage::Left || guest.gone_back.contains(&session) {
+                late.push(session);
+            }
+        }
+        self.send_packets_back(id, &late, ctx);
+        true
+    }
+
+    /// The first gNB serves these sessions again.
+    fn send_back(&mut self, id: RanUeNgapId, sessions: &[PduSessionId], ctx: &mut Ctx<'_>) {
+        self.send_packets_back(id, sessions, ctx);
+        let here = sessions.iter().copied();
+        let here: Vec<_> = here
+            .filter(|session| self.sessions.get(id, *session).is_some())
+            .collect();
+        let Some(guest) = self.guests.all.get_mut(&id).filter(|_| !here.is_empty()) else {
+            return;
+        };
+        guest.gone_back.extend(here);
+        let timer = ctx.set_timer(LONGEST_FORWARDING, Timer::GuestSessions(id));
+        if let Some(before) = guest.gone_back_timer.replace(timer) {
+            ctx.cancel_timer(before);
+        }
+    }
+
+    /// Sends the packets that still come for these sessions to the first gNB, if that wants them.
+    fn send_packets_back(&mut self, id: RanUeNgapId, sessions: &[PduSessionId], ctx: &mut Ctx<'_>) {
+        for session in sessions {
+            let Some(data) = self.sessions.get(id, *session) else {
+                continue;
+            };
+            let downlink = data.downlink;
+            let Some(guest) = self.guests.all.get_mut(&id) else {
+                return;
+            };
+            let phone = guest.phone;
+            if let Some(there) = guest.addresses.remove(session) {
+                let to = (Link::Xn, guest.first);
+                self.send_away((downlink, phone), to, there, (None, false), ctx);
+            }
+            if phone.is_none() {
+                self.stop_keeping(downlink, None, ctx);
+            }
+        }
+    }
+
+    /// Nothing more comes for the sessions that have gone back.
+    pub(crate) fn guest_sessions_expired(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
         let Some(guest) = self.guests.all.get_mut(&id) else {
             return;
         };
+        guest.gone_back_timer = None;
+        for session in core::mem::take(&mut guest.gone_back) {
+            self.remove_session(id, session, true, ctx);
+        }
+    }
+
+    /// The first gNB serves all sessions of a guest from now on. They stay here until that one needs
+    /// nothing more.
+    fn stop_serving(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
+        let Some(guest) = self.guests.all.get_mut(&id) else {
+            return;
+        };
+        if guest.stage == Stage::Left {
+            return;
+        }
         let was_served = guest.is_served();
-        guest.enter(id, stage, ctx);
-        let guest = guest.clone();
-        self.guests.leave(&guest, id);
-        self.remove_sessions(id, false, ctx);
-        self.connections.note_quiet(id);
+        guest.enter(id, Stage::Left, ctx);
+        let (gnb, phone) = (guest.first, guest.phone);
+        self.handovers.stop_expecting(id);
+        let sessions: Vec<_> = self.sessions.of(id).map(|(session, _)| session).collect();
+        self.send_packets_back(id, &sessions, ctx);
         if was_served {
-            let (gnb, phone) = (guest.first, guest.phone);
+            self.connections.note_quiet(id);
             ctx.emit(|| Event::GuestLeft { gnb, phone });
         }
     }
 
-    /// The gNB does not serve this phone any more, and the first one hears of it (§8.3.7.2). Returns
-    /// whether it was a guest.
+    /// The phone does not use this gNB as its second one any more, and the first one hears of it
+    /// (§8.3.7.2). Returns whether it did.
     pub(crate) fn leave_phone(
         &mut self,
         phone: NodeId,
         cause: CauseRadioNetwork,
         ctx: &mut Ctx<'_>,
     ) -> bool {
-        let Some(id) = self.guests.phones.get(&phone).copied() else {
+        let Some(id) = self.guests.phones.remove(&phone) else {
             return false;
         };
-        self.leave_guest(id, cause, ctx);
-        true
+        let was_served = self.leave_guest(id, cause, ctx);
+        if let Some(guest) = self.guests.all.get_mut(&id) {
+            guest.phone = None;
+        }
+        was_served
     }
 
-    fn leave_guest(&mut self, id: RanUeNgapId, cause: CauseRadioNetwork, ctx: &mut Ctx<'_>) {
-        self.stop_serving(id, Stage::Leaving(1), ctx);
+    /// The gNB does not want to serve this guest any more. It goes on until the first one knows.
+    /// Returns whether there is one.
+    pub(crate) fn stop_for_guest(
+        &mut self,
+        phone: NodeId,
+        cause: CauseRadioNetwork,
+        ctx: &mut Ctx<'_>,
+    ) -> bool {
+        let id = self.guests.id_of(phone);
+        id.is_some_and(|id| self.leave_guest(id, cause, ctx))
+    }
+
+    /// Returns whether the gNB did not want to leave the guest before.
+    fn leave_guest(
+        &mut self,
+        id: RanUeNgapId,
+        cause: CauseRadioNetwork,
+        ctx: &mut Ctx<'_>,
+    ) -> bool {
+        let guest = self.guests.all.get_mut(&id);
+        let Some(guest) = guest.filter(|guest| guest.is_served()) else {
+            return false;
+        };
+        guest.enter(id, Stage::Leaving(1), ctx);
+        let (gnb, phone) = (guest.first, guest.phone);
+        self.handovers.stop_expecting(id);
+        self.connections.note_quiet(id);
+        ctx.emit(|| Event::GuestLeft { gnb, phone });
         self.say_stop(id, cause, ctx);
+        true
     }
 
     fn say_stop(&self, id: RanUeNgapId, cause: CauseRadioNetwork, ctx: &mut Ctx<'_>) {
@@ -775,12 +980,13 @@ impl Gnb {
         answer: &SNodeReleaseConfirm,
         ctx: &mut Ctx<'_>,
     ) {
-        let named = self
-            .guests
-            .find(gnb, answer.first_id, Some(answer.second_id));
+        let (first_id, second_id) = (answer.first_id, answer.second_id);
+        let released = answer.released.as_ref().map(|it| &it.0);
+        self.note_where(gnb, (first_id, second_id), of_sessions(released), ctx);
+        let named = self.guests.find(gnb, first_id, Some(second_id));
         let asked = named.filter(|(_, guest)| matches!(guest.stage, Stage::Leaving(_)));
-        if let Some((id, guest)) = asked {
-            guest.enter(id, Stage::Left, ctx);
+        if let Some((id, _)) = asked {
+            self.stop_serving(id, ctx);
         } else {
             ctx.emit(|| Event::Unexpected { from: gnb });
         }
@@ -804,8 +1010,11 @@ impl Gnb {
         true
     }
 
+    /// The core does not send anything here any more. What it has sent still goes to the first gNB (TS
+    /// 37.340 §10.4.2, step 9).
     fn forget_guest(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
-        self.stop_serving(id, Stage::Left, ctx);
+        self.stop_serving(id, ctx);
+        self.remove_sessions(id, true, ctx);
         self.guests.remove(id, ctx);
         self.connections.let_go(id);
     }
@@ -843,4 +1052,12 @@ impl Gnb {
             self.forget_guest(id, ctx);
         }
     }
+}
+
+/// Where the packets of each session go that an answer names.
+fn of_sessions(
+    named: Option<&Vec<SessionForwarding>>,
+) -> impl Iterator<Item = (PduSessionId, &Forwarding)> {
+    let named = named.into_iter().flatten();
+    named.map(|it| (it.session, &it.forwarding))
 }

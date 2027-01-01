@@ -1,15 +1,19 @@
 //! The UPFs of a network and the servers behind them, as a file describes them.
 
 use std::borrow::Borrow;
-use std::collections::{BTreeMap, BTreeSet};
 
-use rusty_core_types::Snssai;
+use rusty_core_types::{
+    Gather as _, Snssai,
+    collections::{BTreeMap, BTreeSet},
+};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_saphyr::Location;
 
 use super::timeline::ActionWord;
-use super::{File, Problems, SliceText, check_repeated_slices, no_gnb, present, without_default};
+use super::{
+    File, Problems, SliceText, check_repeated_slices, gnb_groups, present, without_default,
+};
 use crate::{
     Name, Upf, UpfChoice,
     faults::{DATA_NETWORK, UPF},
@@ -170,7 +174,7 @@ impl Reach {
     fn new(upfs: &BTreeMap<Name, Spanned<UpfFile>>) -> Self {
         let files = || upfs.values().map(|upf| &upf.value);
         Self {
-            numbers: upfs.keys().cloned().zip(0..).collect(),
+            numbers: upfs.keys().cloned().zip(0..).gather(),
             gnbs: ReachedBy::new(files().map(|upf| upf.gnbs.as_ref())),
             servers: ReachedBy::new(files().map(|upf| upf.servers.as_ref())),
             slices: ReachedBy::new(files().map(|upf| upf.slices.as_ref())),
@@ -179,6 +183,11 @@ impl Reach {
 }
 
 impl UpfFile {
+    /// The gNBs that it lists, if it does.
+    pub(super) fn gnbs_mut(&mut self) -> Option<&mut Vec<Spanned<Name>>> {
+        self.gnbs.as_mut().map(|gnbs| &mut gnbs.value)
+    }
+
     fn serves(&self, slice: Snssai) -> bool {
         let slices = self.slices.as_ref();
         slices.is_none_or(|slices| slices.value.iter().any(|other| other.value == slice))
@@ -208,17 +217,21 @@ impl File {
     }
 
     /// How many entries the lists of the UPFs have, also those that are not written.
-    pub(super) fn listed_by_upfs(&self) -> usize {
+    /// There are so many `gnbs`, and so many in each of their `groups`.
+    pub(super) fn listed_by_upfs(&self, gnbs: usize, groups: &BTreeMap<Name, u32>) -> usize {
         let of_upfs = self.upfs().into_iter().flat_map(BTreeMap::values);
         let of_upfs = of_upfs.map(|upf| {
             let length =
                 |names: Option<&Names>, all: usize| names.map_or(all, |names| names.value.len());
             let upf = &upf.value;
-            length(upf.gnbs.as_ref(), self.gnbs.len())
-                + length(upf.servers.as_ref(), self.network.servers.len() + 1)
-                + length(upf.upfs.as_ref(), 0)
+            let listed = upf.gnbs.as_ref();
+            let listed = listed.map(|names| names.value.iter().map(|name| &name.value));
+            listed
+                .map_or(gnbs, |names| gnb_groups::count(names, groups))
+                .saturating_add(length(upf.servers.as_ref(), self.network.servers.len() + 1))
+                .saturating_add(length(upf.upfs.as_ref(), 0))
         });
-        of_upfs.sum()
+        of_upfs.fold(0, usize::saturating_add)
     }
 
     /// What the UPFs reach, or `None` if there is only the usual one, which reaches everything, or
@@ -332,7 +345,7 @@ impl File {
         };
         for (at, gnb) in each(gnbs) {
             if !self.gnbs.contains_key(&gnb) {
-                problems.add(at, no_gnb(&gnb));
+                problems.add(at, self.no_gnb(&gnb));
             }
         }
         for (at, server) in each(servers) {
@@ -377,7 +390,7 @@ impl File {
         let direct = upfs.iter();
         let direct = direct.filter(|(_, upf)| upf.value.reaches_any_server());
         let mut next: Vec<_> = direct.map(|(name, _)| name).collect();
-        let mut with_way_out: BTreeSet<_> = next.iter().copied().collect();
+        let mut with_way_out: BTreeSet<_> = next.iter().copied().gather();
         while let Some(upf) = next.pop() {
             for other in connections.get(upf).into_iter().flatten().copied() {
                 if with_way_out.insert(other) {
@@ -395,6 +408,8 @@ impl File {
                 problems.add(upf.referenced, message);
             }
         }
+        // The gNBs of a group are all at one place.
+        let mut reported = BTreeSet::new();
         for (gnb, of_gnb) in &self.gnbs {
             let reached_by = reach.gnbs.of(gnb.as_str());
             let message = if reached_by.is_empty() {
@@ -410,7 +425,10 @@ impl File {
                 // The UPFs have been reported.
                 continue;
             };
-            problems.add(of_gnb.id.referenced, message);
+            let at = of_gnb.id.referenced;
+            if reported.insert((at.line(), at.column())) {
+                problems.add(at, message);
+            }
         }
     }
 
@@ -492,12 +510,17 @@ impl File {
         };
         let of_slice = |slice: &Snssai| {
             let usable = reach.slices.of(slice).and(reach.servers.of_any());
+            // The first gNB that each UPF does not reach. With large groups of gNBs, looking for it from each
+            // gNB again would take minutes.
+            let mut beyond = BTreeMap::new();
             gnbs.iter().find_map(|&from| {
                 let chosen = self.chosen_among(reach.gnbs.of(from.as_str()).and(usable));
                 chosen.into_iter().find_map(|(number, upf)| {
-                    let mut others = gnbs.iter();
-                    let to = others.find(|to| !reach.gnbs.of(to.as_str()).contains(number))?;
-                    Some((from, upf, *to))
+                    let to = *beyond.entry(number).or_insert_with(|| {
+                        let mut others = gnbs.iter();
+                        others.find(|to| !reach.gnbs.of(to.as_str()).contains(number))
+                    });
+                    Some((from, upf, *to?))
                 })
             })
         };
@@ -534,32 +557,32 @@ impl File {
             return None;
         }
         let slices = upf.slices.as_ref()?.value.iter();
-        Some(slices.map(|slice| slice.value).collect())
+        Some(slices.map(|slice| slice.value).gather())
     }
 
     /// What the UPFs reach, with everything spelled out. Empty if there is only the usual one.
     pub(super) fn all_upfs(&self) -> BTreeMap<Name, Upf> {
-        let gnbs: BTreeSet<_> = self.gnbs.keys().cloned().collect();
+        let gnbs: BTreeSet<_> = self.gnbs.keys().cloned().gather();
         let internet = Name(DATA_NETWORK.to_owned());
         let servers = self.network.servers.keys().cloned().chain([internet]);
-        let servers: BTreeSet<_> = servers.collect();
+        let servers: BTreeSet<_> = servers.gather();
         let mut connections = self.connections();
         let listed = |names: &Option<Names>, all: &BTreeSet<Name>| match names {
             None => all.clone(),
-            Some(names) => names.value.iter().map(|name| name.value.clone()).collect(),
+            Some(names) => names.value.iter().map(|name| name.value.clone()).gather(),
         };
         let upfs = self.upfs().into_iter().flatten().map(|(name, upf)| {
             let connected = connections.remove(name).unwrap_or_default();
             let upf = Upf {
                 gnbs: listed(&upf.value.gnbs, &gnbs),
                 servers: listed(&upf.value.servers, &servers),
-                upfs: connected.into_iter().cloned().collect(),
+                upfs: connected.into_iter().cloned().gather(),
                 slices: self.chosen_slices(&upf.value),
                 weight: upf.value.weight.as_ref().map_or(1, |weight| weight.value),
             };
             (name.clone(), upf)
         });
-        let mut upfs: BTreeMap<_, _> = upfs.collect();
+        let mut upfs: BTreeMap<_, _> = upfs.gather();
         // One alone gets all data sessions.
         if upfs.len() == 1 {
             for alone in upfs.values_mut() {

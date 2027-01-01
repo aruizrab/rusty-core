@@ -1,7 +1,6 @@
 //! Phones that rest while the core takes them for connected, through the whole core (TS 23.501
 //! §5.3.3.2.5, TS 38.300 §9.2.2).
 
-use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
@@ -10,7 +9,7 @@ use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{PduSessionId, collections::BTreeMap};
 use rusty_core_ue as ue;
 
 /// Five sensors that say and get something every ten seconds.
@@ -87,6 +86,12 @@ impl Observer<AnyNode> for Counts {
                     _ => "released",
                 },
                 gnb::Event::PhonePaged { .. } => "paged",
+                gnb::Event::RestingPhoneWanted { .. } => "wanted",
+                gnb::Event::RestingPhoneGone { .. } => "gone",
+                gnb::Event::PathSwitched { .. } => "switched",
+                gnb::Event::PacketDropped(_) => "dropped",
+                gnb::Event::TunnelNotEnded(_) => "not ended",
+                gnb::Event::Unexpected { .. } => "unexpected at gnb",
                 _ => return,
             },
             Event::Phone(event) => match event {
@@ -173,14 +178,54 @@ fn a_gnb_hears_now_and_then_from_a_phone_that_rests() {
     assert_eq!((still, reached), (3 * 5, 0));
 }
 
-/// It tells nobody that it went, so the next gNB does not know it, and it starts anew there.
+/// The next gNB gets what the last one knows of it, also if the phone is in another tracking area then or a gNB
+/// calls it in the cell of another one.
 #[test]
 fn a_phone_that_rests_comes_back_elsewhere() {
-    let (counts, wrong) = run(BUSES);
+    let in_east = "000002/24, tracking_area: \"000001\"";
+    let two_areas = |yaml| edited(yaml, in_east, &in_east.replace("000001", "000002"));
+    let only_from_host = edited(BUSES, "uplink: {size: 200B}, ", "");
+    let without_traffic = edited(BUSES, "every: 7s", "every: 3h");
+    for (what, yaml) in [
+        ("one area", BUSES.to_owned()),
+        ("two areas", two_areas(BUSES)),
+        ("only from a host", only_from_host),
+        ("without traffic", two_areas(&without_traffic)),
+    ] {
+        let (counts, wrong) = run(&yaml);
+        assert_eq!(wrong, [""; 0], "{what}");
+        let [wanted, gone, switched] = ["wanted", "gone", "switched"].map(|name| counts.of(name));
+        assert!(wanted >= 10, "{what}: {wanted}");
+        assert_eq!(gone, wanted, "{what}");
+        // Some leave while they do not rest.
+        assert_eq!(switched, counts.of("released"), "{what}");
+        for nothing in [
+            "unexpected",
+            "unexpected at gnb",
+            "not resumed",
+            "not reached",
+            "amf served",
+            "paged",
+            "dropped",
+            "not ended",
+        ] {
+            assert_eq!(counts.of(nothing), 0, "{what}: {nothing}");
+        }
+    }
+    // It tells nobody that it went to a cell that can call it.
+    let (counts, wrong) = run(&without_traffic);
+    assert_eq!(wrong, [""; 0]);
+    assert_eq!(["resumed", "wanted"].map(|name| counts.of(name)), [0, 0]);
+}
+
+/// Without a connection between the two, the next gNB does not know it, and it starts anew there.
+#[test]
+fn a_phone_starts_anew_if_nobody_can_ask_its_last_gnb() {
+    let (counts, wrong) = run(&edited(BUSES, "rest_after: 1s", "rest_after: 1s, xn: []"));
     assert_eq!(wrong, [""; 0]);
     let [lost, unknown] = ["not resumed", "gnb not resumed"].map(|name| counts.of(name));
     assert!(lost >= 4, "{lost}");
-    assert_eq!(lost, unknown);
+    assert_eq!((lost, counts.of("wanted")), (unknown, 0));
     assert!(counts.of("resumed") > 20);
     assert_eq!(counts.of("unexpected"), 0);
 }
@@ -282,6 +327,10 @@ fn phones_that_rest_survive_faults() {
         "do: duplicate, who: {interface: n2}, chance: 50%",
         "do: delay, by: 700ms, who: {interface: n2}, chance: 50%",
         "do: delay, by: 700ms, who: {interface: n3}, chance: 50%",
+        "do: drop, who: {interface: xn}, chance: 30%",
+        "do: duplicate, who: {interface: xn}, chance: 50%",
+        "do: delay, by: 700ms, who: {interface: xn}, chance: 50%",
+        "do: delay, by: 3s, who: {interface: xn}, chance: 20%",
     ]
     .into_iter()
     .enumerate()
@@ -344,4 +393,51 @@ fn survives(number: usize, seed: u32, step: &str) {
     now = now.after(Duration::from_secs(20));
     sim.run_until(now, &mut counts);
     assert_eq!(counts.of("answered") as usize, phones.len(), "{what}");
+}
+
+/// A phone rests at one gNB and moves to the other before the core has something for it.
+fn at_the_other_gnb(rest_after: &str, step: &str) -> (Counts, Vec<String>) {
+    run(&format!(
+        r#"
+format: 2
+seed: 1
+network: {{plmn: 999-70, slices: ["1"], report_rests: true, periodic_update: 1min}}
+radio: {{environment: urban_macro}}
+gnbs:
+  west: {{id: 000001/24, tracking_area: "000001", position: {{x: 0, y: 0}}, rest_after: 2s}}
+  east: {{id: 000002/24, tracking_area: "000001", position: {{x: 1000, y: 0}}{rest_after}}}
+phones: {{}}
+groups:
+  bus:
+    count: 1
+    first_supi: imsi-999700000001001
+    gnbs: [west, east]
+    open_session_after: 1s
+    area: {{from: {{x: 0, y: 10}}, to: {{x: 1, y: 11}}}}
+    mobility: {{model: still}}
+timeline:
+  start: {{at: 1s, who: bus, do: register}}
+  go: {{at: 6s, who: bus, do: move, to: {{x: 1000, y: 20}}, speed: 200km/h}}
+  step: {{at: 30s, who: bus, do: {step}}}
+capture: {{interfaces: []}}
+stop: {{at: 200s}}
+"#
+    ))
+}
+
+/// The core has forgotten the phone when that comes back for the request to leave.
+#[test]
+fn a_phone_that_rests_elsewhere_can_be_removed() {
+    let (counts, wrong) = at_the_other_gnb(", rest_after: 2s", "network_deregister");
+    assert_eq!(wrong, [""; 0]);
+    assert_eq!(counts.of("gone"), 1);
+}
+
+/// Without `rest_after` there, the next gNB still says that the phone does not rest any more.
+#[test]
+fn the_core_learns_where_a_phone_stops_resting() {
+    let (counts, wrong) = at_the_other_gnb("", "ping");
+    assert_eq!(wrong, [""; 0]);
+    let counts = ["gone", "answered", "amf rests", "amf resumed"].map(|name| counts.of(name));
+    assert_eq!(counts, [1, 1, 1, 1]);
 }

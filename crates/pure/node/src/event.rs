@@ -24,6 +24,8 @@ pub struct RunEvent<'a, M: HideKeys, T, E> {
     pub node: NodeId,
     /// What happened.
     pub kind: EventKind<'a, M, T, E>,
+    /// Whether whoever runs the nodes knows why this happened although it looks like a mistake.
+    pub is_excused: bool,
 }
 
 /// What happened in a [`RunEvent`].
@@ -86,6 +88,10 @@ pub enum FaultEffect<'a, M: HideKeys> {
     },
     /// The node lost its state and starts again.
     Restarted,
+    /// The node is off from now on, and its state is lost. It gets and sends nothing.
+    Failed,
+    /// The node was off, and starts again without its state.
+    Started,
     /// The node lost its connection to another one. What tells both ends of it has this
     /// event as its cause, and so has the loss of each message under way between them.
     Disconnected {
@@ -93,7 +99,7 @@ pub enum FaultEffect<'a, M: HideKeys> {
         from: NodeId,
     },
     /// A message that the node sent was under way when the connection was lost, or waited to be sent
-    /// when the node restarted.
+    /// when the node restarted. Or its receiver is off.
     LostUnderWay {
         /// Where it was going.
         to: NodeId,

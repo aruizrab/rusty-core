@@ -297,9 +297,9 @@ These files are for after the milestone. Their numbers are our own assumptions.
 
 | File | Shows |
 |---|---|
-| [`after-the-data.yaml`](https://github.com/aruizrab/rusty-core/blob/v0.5.0/docs/adr/0023-examples/after-the-data.yaml) | Four phones watch the same video. After 1 GB, one gets slower, one less important, one pays, and one is stopped until it buys more |
-| [`month-end.yaml`](https://github.com/aruizrab/rusty-core/blob/v0.5.0/docs/adr/0023-examples/month-end.yaml) | The last hour of a month in a full cell: many use up their data, and get slower or go last, and the new period begins for everybody at once |
-| [`company.yaml`](https://github.com/aruizrab/rusty-core/blob/v0.5.0/docs/adr/0023-examples/company.yaml) | Contracts in profiles and in a mix, a flow for calls, a policy for a share of a group, and a charging function that fails |
+| [`after-the-data.yaml`](https://github.com/aruizrab/rusty-core/blob/v0.7.0/docs/adr/0023-examples/after-the-data.yaml) | Four phones watch the same video. After 1 GB, one gets slower, one less important, one pays, and one is stopped until it buys more |
+| [`month-end.yaml`](https://github.com/aruizrab/rusty-core/blob/v0.7.0/docs/adr/0023-examples/month-end.yaml) | The last hour of a month in a full cell: many use up their data, and get slower or go last, and the new period begins for everybody at once |
+| [`company.yaml`](https://github.com/aruizrab/rusty-core/blob/v0.7.0/docs/adr/0023-examples/company.yaml) | Contracts in profiles and in a mix, a flow for calls, a policy for a share of a group, and a charging function that fails |
 
 ## Changes to ADR 20, 21 and 22
 

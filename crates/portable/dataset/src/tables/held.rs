@@ -1,24 +1,30 @@
-//! Which steps of the scenario hold for a limit.
+//! Which steps of the scenario hold for a limit or a rate.
 
-use std::collections::BTreeMap;
-
+use rusty_core_codec::rate::Way;
 use rusty_core_node::{EventId, EventKind, NodeId, RunEvent};
-use rusty_core_scenario::{FaultInterface, LimitChange, Name, NamedStep};
+use rusty_core_scenario::{FaultInterface, LimitChange, Name, NamedStep, RateChange};
 use rusty_core_setup::{Event, Limit, Message, StepEvent, Timer};
+use rusty_core_types::{Snssai, collections::BTreeMap};
 
 /// A limit as rows name it.
 #[derive(Clone, Copy)]
-pub(super) enum Place {
+pub(super) enum Place<'a> {
     /// How many phones a gNB takes.
     Phones(NodeId),
     /// The limit, its node, and the other end of a link.
     Between(Limit, NodeId, Option<NodeId>),
+    /// How much a phone may send or receive in a data session of this slice.
+    SessionRate(Way, Option<Snssai>),
+    /// The same for all data sessions of a phone together.
+    PhoneRate(Way),
+    /// How much a flow with this name may carry in a data session of this slice, if both are known.
+    FlowRate(Option<&'a str>, Option<Snssai>),
 }
 
-/// The steps that change limits and hold now, in the order in which they began.
+/// The steps that change limits or rates and hold now, in the order in which they began.
 #[derive(Clone, Default)]
 pub(super) struct Held {
-    /// The number of each step that changes limits.
+    /// The number of each step that changes limits or rates.
     numbers: BTreeMap<String, usize>,
     now: Vec<HeldStep>,
 }
@@ -37,7 +43,7 @@ impl Held {
         let of_limits = steps
             .iter()
             .zip(first..)
-            .filter(|(step, _)| step.limits.is_some());
+            .filter(|(step, _)| step.limits.is_some() || step.rates.is_some());
         self.numbers
             .extend(of_limits.map(|(step, number)| (step.name.clone(), number)));
     }
@@ -53,7 +59,7 @@ impl Held {
         let holds = match said {
             StepEvent::Began { .. } | StepEvent::NextRound { .. } => true,
             StepEvent::Undone(_) => false,
-            // One that never began does not hold, and the end of the run changes nothing. A limit has no stages.
+            // One that never began does not hold, and the end of the run changes nothing. Such a step has no stages.
             StepEvent::NextStage { .. }
             | StepEvent::NeverBegan { .. }
             | StepEvent::CutShort { .. } => return,
@@ -65,44 +71,57 @@ impl Held {
         }
     }
 
-    /// The numbers of those that hold for this limit.
+    /// The numbers of those that hold for this limit, or of the one that sets this rate.
     pub(super) fn at(
         &self,
-        place: Place,
+        place: Place<'_>,
         steps: &[NamedStep],
         names: &BTreeMap<NodeId, String>,
     ) -> Vec<usize> {
         let held = self.holding(place, steps, names);
-        held.map(|held| held.number).collect()
+        held.into_iter().map(|held| held.number).collect()
     }
 
     /// The label that a row about this limit gets from the newest of them that is a fault.
     pub(super) fn label(
         &self,
-        place: Place,
+        place: Place<'_>,
         steps: &[NamedStep],
         names: &BTreeMap<NodeId, String>,
     ) -> Option<u64> {
-        let held = self.holding(place, steps, names);
+        let held = self.holding(place, steps, names).into_iter();
         let mut faults = held.filter(|held| steps.get(held.number).is_some_and(|step| step.fault));
         faults.next_back().map(|held| held.began.as_u64())
     }
 
+    /// For a rate, that is only the newest, because the others have no effect until it is over. For a limit it is
+    /// all, because each can change something else about it. The same goes for a flow without a name, because each step
+    /// can be the one that made it.
     fn holding(
         &self,
-        place: Place,
+        place: Place<'_>,
         steps: &[NamedStep],
         names: &BTreeMap<NodeId, String>,
-    ) -> impl DoubleEndedIterator<Item = &HeldStep> {
-        self.now.iter().filter(move |held| {
-            let step = steps.get(held.number);
-            let change = step.and_then(|step| step.limits.as_ref());
-            change.is_some_and(|change| is_about(change, place, names))
-        })
+    ) -> Vec<&HeldStep> {
+        let holds = |held: &&HeldStep| {
+            steps.get(held.number).is_some_and(|step| {
+                let limits = step.limits.as_ref();
+                let rates = step.rates.as_ref();
+                limits.is_some_and(|change| is_about(change, place, names))
+                    || rates.is_some_and(|change| sets(change, place))
+            })
+        };
+        if matches!(
+            place,
+            Place::SessionRate(..) | Place::PhoneRate(_) | Place::FlowRate(Some(_), _)
+        ) {
+            return self.now.iter().rfind(holds).into_iter().collect();
+        }
+        self.now.iter().filter(holds).collect()
     }
 }
 
-fn is_about(change: &LimitChange, place: Place, names: &BTreeMap<NodeId, String>) -> bool {
+fn is_about(change: &LimitChange, place: Place<'_>, names: &BTreeMap<NodeId, String>) -> bool {
     let is = |name: &Name, node| names.get(&node).is_some_and(|other| other == name.as_str());
     match (change, place) {
         (LimitChange::Cell { gnb, change }, Place::Phones(node)) => {
@@ -144,7 +163,32 @@ fn is_about(change: &LimitChange, place: Place, names: &BTreeMap<NodeId, String>
             };
             is_meant && is(function, node)
         }
-        (LimitChange::Links { .. } | LimitChange::Function { .. }, Place::Phones(_)) => false,
+        (LimitChange::Links { .. } | LimitChange::Function { .. }, Place::Phones(_))
+        | (_, Place::SessionRate(..) | Place::PhoneRate(_) | Place::FlowRate(..)) => false,
+    }
+}
+
+fn sets(change: &RateChange, place: Place<'_>) -> bool {
+    let (way, uplink, downlink) = match (change, place) {
+        (RateChange::Sessions(change), Place::SessionRate(way, slice))
+            if slice == Some(change.slice) =>
+        {
+            (way, change.uplink, change.downlink)
+        }
+        (RateChange::Phones(change), Place::PhoneRate(way)) => {
+            (way, change.uplink, change.downlink)
+        }
+        (RateChange::Flows(change), Place::FlowRate(name, slice)) => {
+            let is_there = change.slice.is_none() || slice.is_none() || change.slice == slice;
+            // Without a name, any of them can be the one.
+            let mut names = change.flows.keys();
+            return is_there && names.any(|own| name.is_none_or(|name| own.as_str() == name));
+        }
+        _ => return false,
+    };
+    match way {
+        Way::Uplink => uplink.is_some(),
+        Way::Downlink => downlink.is_some(),
     }
 }
 

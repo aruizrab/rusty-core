@@ -28,7 +28,6 @@ pub mod v1alpha1 {
 /// from it which calls and messages there are.
 pub const DEFINITION: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/definition.binpb"));
 
-use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
 
@@ -37,9 +36,10 @@ use rusty_core_dataset::{History, ReachedLimit, VERSION};
 use rusty_core_node::Observer;
 use rusty_core_playback::Playback;
 use rusty_core_setup::AnyNode;
+use rusty_core_types::collections::BTreeMap;
 
 pub use error::{Code, Error};
-use events::{Filter, MAX_SEEN};
+use events::{Filter, MAX_SEEN, Shows};
 pub use recording::{Recorded, Recording, RecordingLimits, Recordings, State};
 use run::{Run, RunLimits};
 use v1alpha1 as api;
@@ -218,8 +218,11 @@ impl Unary {
 /// well below a millisecond.
 const STEPS: u32 = 100;
 
-/// The only call with a stream of answers.
-const STREAM_EVENTS: &str = "StreamEvents";
+/// The calls with a stream of answers, and which events each of them shows.
+const STREAMS: [(&str, Shows); 2] = [
+    ("StreamEvents", Shows::Apparent),
+    ("StreamLabeledEvents", Shows::Everything),
+];
 
 /// All runs of a core, and the API to them.
 #[derive(Default)]
@@ -255,6 +258,12 @@ pub enum Next {
     Wait,
     /// It is over.
     End,
+}
+
+/// What a stream shows, if the call has one.
+fn shows(method: &str) -> Option<Shows> {
+    let mut streams = STREAMS.into_iter();
+    streams.find_map(|(name, shows)| (name == method).then_some(shows))
 }
 
 impl Control {
@@ -398,7 +407,7 @@ impl Control {
     /// Whether [`Control::subscribe`] is for this method, and not [`Control::call`].
     #[must_use]
     pub fn is_stream(method: &str) -> bool {
-        method == STREAM_EVENTS
+        shows(method).is_some()
     }
 
     /// Starts a stream of answers, which [`Control::next`] reads.
@@ -407,9 +416,7 @@ impl Control {
     ///
     /// If the call is wrong.
     pub fn subscribe(&self, method: &str, request: &[u8]) -> Result<Subscription, Error> {
-        if !Self::is_stream(method) {
-            return Err(unknown_method(method));
-        }
+        let shows = shows(method).ok_or_else(|| unknown_method(method))?;
         let request: api::StreamEventsRequest = decode(request)?;
         let newest = self.run(&request.run)?.events().count();
         if request.after > newest {
@@ -418,7 +425,7 @@ impl Control {
             return Err(Error::new(Code::OutOfRange, message));
         }
         Ok(Subscription {
-            filter: Filter::new(request.filter.unwrap_or_default())?,
+            filter: Filter::new(shows, request.filter.unwrap_or_default())?,
             run: request.run,
             cursor: request.after,
             told: request.after,

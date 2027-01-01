@@ -807,7 +807,7 @@ fn each_run_of_a_batch_is_the_same_as_alone() {
     let text = String::from_utf8(output.stdout).unwrap();
     let lines: Vec<_> = text.lines().collect();
     assert_eq!(lines.len(), 7, "{text}");
-    let mut checksums = std::collections::BTreeSet::new();
+    let mut checksums = rusty_core_types::collections::BTreeSet::new();
     for (index, line) in lines[..6].iter().enumerate() {
         let (file, name) = [(PING, "one-ping"), (RUNNABLE, "one-gnb")][index / 3];
         let name = format!("{name}-seed-{}", index % 3 + 1);
@@ -849,8 +849,8 @@ fn each_run_of_a_batch_is_the_same_as_alone() {
 
 /// Each file of the datasets in a directory and of their records, without `host.json`, which
 /// always differs.
-fn recorded(batch: &str) -> std::collections::BTreeMap<String, Vec<u8>> {
-    let mut files = std::collections::BTreeMap::new();
+fn recorded(batch: &str) -> rusty_core_types::collections::BTreeMap<String, Vec<u8>> {
+    let mut files = rusty_core_types::collections::BTreeMap::new();
     for entry in std::fs::read_dir(batch).unwrap() {
         let path = entry.unwrap().path();
         let paths = if path.is_dir() {
@@ -913,7 +913,7 @@ fn a_recording_has_its_name_only_once_it_is_complete() {
     let names = || {
         let names = std::fs::read_dir(&runs).into_iter().flatten();
         let names = names.map(|name| name.unwrap().file_name().into_string().unwrap());
-        std::collections::BTreeSet::from_iter(names)
+        rusty_core_types::collections::BTreeSet::from_iter(names)
     };
     // Long enough to look at it.
     let example = std::fs::read_to_string(THOUSAND_PHONES).unwrap();
@@ -1788,7 +1788,7 @@ fn a_fork_names_its_parent() {
     let mut one = manifest("one");
     let expected = serde_json::json!({
         "snapshot": sha256(&snapshot),
-        "until": {"time_ns": 1_500_000_000, "next_event": 157},
+        "until": {"time_ns": 1_500_000_000, "next_event": 161},
     });
     assert_eq!(one["parent"], expected);
 
@@ -2090,11 +2090,11 @@ fn an_interrupted_restore_leaves_nothing() {
 /// The last measurements come with the end.
 #[test]
 fn an_event_can_come_with_the_end() {
-    let (_, _, answers) = enter("event 309\n", &["play", PING]);
+    let (_, _, answers) = enter("event 329\n", &["play", PING]);
     assert!(answers.contains("ended at 5"), "{answers}");
     assert!(!answers.contains("before event"), "{answers}");
-    let (_, _, answers) = enter("event 310\n", &["play", PING]);
-    assert!(answers.contains("the run ended before event 310"));
+    let (_, _, answers) = enter("event 330\n", &["play", PING]);
+    assert!(answers.contains("the run ended before event 330"));
 }
 
 #[test]

@@ -1,12 +1,14 @@
 //! Tests of who is told what and when, without a network that does anything about it.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use rusty_core_node::{EventId, NodeId, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_sim::{Action, Hook, Incident, Nodes};
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{
+    PduSessionId,
+    collections::{BTreeMap, BTreeSet},
+};
 use rusty_core_ue::Command;
 
 use crate::{AnyNode, Event, Message, Simulation, StepEvent, simulation::phone_node};
@@ -41,6 +43,10 @@ struct Nobody;
 impl Nodes<AnyNode> for Nobody {
     fn node(&self, _: NodeId) -> Option<&AnyNode> {
         None
+    }
+
+    fn all(&self) -> Box<dyn Iterator<Item = (NodeId, &AnyNode)> + '_> {
+        Box::new(std::iter::empty())
     }
 }
 

@@ -314,11 +314,17 @@ fn modify_request_transfer(dropped: bool) -> Vec<u8> {
         pdu_session_aggregate_maximum_bit_rate_ul: uplink,
         ie_extensions: None,
     };
+    let released = QosFlowWithCauseItem {
+        qos_flow_identifier: QosFlowIdentifier(3),
+        cause: Cause::radioNetwork(CauseRadioNetwork::unspecified),
+        ie_extensions: None,
+    };
     let elements = [
         ie::PDUSessionAggregateMaximumBitRate::field_of::<Transfer>(ambr),
         ie::QosFlowAddOrModifyRequestList::field_of::<Transfer>(QosFlowAddOrModifyRequestList(
             flows.into(),
         )),
+        ie::QosFlowToReleaseList::field_of::<Transfer>(QosFlowListWithCause(vec![released])),
     ];
     let transfer = PDUSessionResourceModifyRequestTransfer {
         protocol_ies: ProtocolIEContainer(elements.map(Result::unwrap).into()),
@@ -798,6 +804,90 @@ fn handover() -> Vec<NGAPPDU<'static>> {
     messages.map(Result::unwrap).into()
 }
 
+fn modify_indication() -> Vec<u8> {
+    let flow = |id| AssociatedQosFlowItem {
+        qos_flow_identifier: QosFlowIdentifier(id),
+        qos_flow_mapping_indication: None,
+        ie_extensions: None,
+    };
+    encoded(&PDUSessionResourceModifyIndicationTransfer {
+        dl_qos_flow_per_tnl_information: QosFlowPerTNLInformation {
+            up_transport_layer_information: tunnel(&[192, 0, 2, 2], [0xFF; 4]),
+            associated_qos_flow_list: AssociatedQosFlowList(vec![flow(1), flow(63)]),
+            ie_extensions: None,
+        },
+        additional_dl_qos_flow_per_tnl_information: None,
+        ie_extensions: None,
+    })
+}
+
+fn modify_confirm() -> Vec<u8> {
+    let flow = |id| QosFlowModifyConfirmItem {
+        qos_flow_identifier: QosFlowIdentifier(id),
+        ie_extensions: None,
+    };
+    let failed = QosFlowWithCauseItem {
+        qos_flow_identifier: QosFlowIdentifier(63),
+        cause: Cause::radioNetwork(CauseRadioNetwork::not_supported_5QI_value),
+        ie_extensions: None,
+    };
+    encoded(&PDUSessionResourceModifyConfirmTransfer {
+        qos_flow_modify_confirm_list: QosFlowModifyConfirmList(vec![flow(1), flow(63)]),
+        ul_ngu_up_tnl_information: both_addresses(),
+        additional_ng_u_up_tnl_information: None,
+        qos_flow_failed_to_modify_list: Some(QosFlowListWithCause(vec![failed])),
+        ie_extensions: None,
+    })
+}
+
+fn not_modified() -> Vec<u8> {
+    encoded(&PDUSessionResourceModifyIndicationUnsuccessfulTransfer {
+        cause: Cause::radioNetwork(CauseRadioNetwork::unspecified),
+        ie_extensions: None,
+    })
+}
+
+/// The messages about a tunnel to a second gNB, for [`theirs`].
+fn moved_tunnel() -> Vec<NGAPPDU<'static>> {
+    let messages = [
+        build_ngap!(
+            PDUSessionResourceModifyIndication,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            PDUSessionResourceModifyListModInd(PDUSessionResourceModifyListModInd(vec![
+                PDUSessionResourceModifyItemModInd {
+                    pdu_session_id: PDUSessionID(5),
+                    pdu_session_resource_modify_indication_transfer: modify_indication().into(),
+                    ie_extensions: None,
+                }
+            ])),
+            UserLocationInformation(location()),
+        ),
+        build_ngap!(
+            PDUSessionResourceModifyConfirm,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            PDUSessionResourceModifyListModCfm(PDUSessionResourceModifyListModCfm(vec![
+                PDUSessionResourceModifyItemModCfm {
+                    pdu_session_id: PDUSessionID(5),
+                    pdu_session_resource_modify_confirm_transfer: modify_confirm().into(),
+                    ie_extensions: None,
+                }
+            ])),
+            PDUSessionResourceFailedToModifyListModCfm(PDUSessionResourceFailedToModifyListModCfm(
+                vec![PDUSessionResourceFailedToModifyItemModCfm {
+                    pdu_session_id: PDUSessionID(15),
+                    pdu_session_resource_modify_indication_unsuccessful_transfer: not_modified()
+                        .into(),
+                    ie_extensions: None,
+                }]
+            )),
+            CriticalityDiagnostics(diagnostics()),
+        ),
+    ];
+    messages.map(Result::unwrap).into()
+}
+
 /// The messages about a path switch, for [`theirs`].
 fn security_information() -> UserPlaneSecurityInformation {
     UserPlaneSecurityInformation {
@@ -1253,6 +1343,7 @@ fn theirs() -> Vec<NGAPPDU<'static>> {
     let mut messages: Vec<_> = messages.map(Result::unwrap).into();
     let last = messages.pop();
     messages.extend(handover());
+    messages.extend(moved_tunnel());
     messages.extend(path_switch());
     messages.extend(last);
     messages
@@ -1458,6 +1549,8 @@ proptest! {
         failure in common::any::setup_failure_transfer(),
         change in common::any::modify_request_transfer(),
         changed in common::any::modify_response_transfer(),
+        moved in common::any::modify_indication_transfer(),
+        confirmed in common::any::modify_confirm_transfer(),
         accepted in common::any::handover_accepted_transfer(),
         command in common::any::handover_command_transfer(),
         container in common::any::source_container(),
@@ -1484,6 +1577,8 @@ proptest! {
         prop_assert!(deviations.is_empty());
         check!(change, PDUSessionResourceModifyRequestTransfer);
         check!(changed, PDUSessionResourceModifyResponseTransfer);
+        check!(moved, PDUSessionResourceModifyIndicationTransfer);
+        check!(confirmed, PDUSessionResourceModifyConfirmTransfer);
         check!(accepted, HandoverRequestAcknowledgeTransfer);
         check!(container, SourceNGRANNodeToTargetNGRANNodeTransparentContainer);
         check!(command, HandoverCommandTransfer);

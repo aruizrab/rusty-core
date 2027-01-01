@@ -20,6 +20,7 @@ hyper-util = { version = "0.1.22", features = ["http1", "http2", "server-auto", 
 percent-encoding = "2.3.2"
 prost-reflect = { version = "0.16.5", features = ["serde"] }
 rusty-core-control = { path = "../../portable/control" }
+rusty-core-types = { path = "../../pure/types" }
 serde_json.workspace = true
 serde_path_to_error = "0.1"
 socket2 = "0.6.7"

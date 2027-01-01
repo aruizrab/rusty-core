@@ -2,7 +2,6 @@
 //!
 //! One thread runs all functions (ADR 15). Others only read the sockets and write the recording.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
@@ -22,6 +21,7 @@ use rusty_core_setup::{
 use rusty_core_sim::{Outbound, Sim};
 use rusty_core_smf as smf;
 use rusty_core_transport::{Choice, Settings, Transport};
+use rusty_core_types::collections::{BTreeMap, BTreeSet};
 use signal_hook::consts::{SIGINT, SIGTERM};
 
 use crate::failure::Failure;
@@ -186,6 +186,7 @@ impl<W: Write> Observer<AnyNode> for Observers<'_, W> {
                 supi,
                 session,
                 address,
+                ..
             })) = event.kind
         {
             gateway.opened(*supi, *session, *address);

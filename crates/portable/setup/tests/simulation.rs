@@ -1,6 +1,5 @@
 //! The real core, gNBs and phones in one simulation.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
@@ -32,7 +31,10 @@ use rusty_core_setup::{
 };
 use rusty_core_sim::Sim;
 use rusty_core_smf as smf;
-use rusty_core_types::{PduSessionId, Suci};
+use rusty_core_types::{
+    PduSessionId, Suci,
+    collections::{BTreeMap, BTreeSet},
+};
 use rusty_core_ue::{self as ue, Command};
 
 const TWO_GROUPS: &str = include_str!("../../../../scenarios/two-groups.yaml");
@@ -672,45 +674,132 @@ fn orders<'a>(steps: &[&'a str], length: usize) -> Vec<Vec<&'a str>> {
     orders
 }
 
+/// What a registered phone does before several steps at the same moment.
+#[derive(Clone, Copy, Debug)]
+struct Before {
+    opens_session: bool,
+    sleeps: bool,
+}
+
+const BEFORE: [Before; 4] = [
+    Before {
+        opens_session: false,
+        sleeps: false,
+    },
+    Before {
+        opens_session: true,
+        sleeps: false,
+    },
+    Before {
+        opens_session: false,
+        sleeps: true,
+    },
+    Before {
+        opens_session: true,
+        sleeps: true,
+    },
+];
+
+/// The run right after these steps. `None` if `validate` refuses them, for example to close what nobody
+/// opened.
+fn after_steps_at_once(before: Before, order: &[&str]) -> Option<Simulation> {
+    let at = if before.sleeps { 5000 } else { 1600 };
+    let open = before
+        .opens_session
+        .then_some("at: 1500ms, do: open_session");
+    let steps = order.iter().map(|step| format!("at: {at}ms, do: {step}"));
+    let steps: Vec<_> = open.map(str::to_owned).into_iter().chain(steps).collect();
+    let mut yaml = with_steps(&Vec::from_iter(steps.iter().map(String::as_str)));
+    if before.sleeps {
+        let gnb = "tracking_area: \"000001\"\n";
+        assert!(yaml.contains(gnb));
+        yaml = yaml.replace(gnb, &format!("{gnb}    inactivity_timer: 1s\n"));
+        yaml = yaml.replace("stop:\n  at: 2s", "stop:\n  at: 17s");
+    }
+    Scenario::parse(&yaml).ok()?;
+    let mut simulation = simulation(&yaml);
+    // A phone that slept has the time to ask again for a session that it should not have.
+    let after = if before.sleeps { 11_000 } else { 400 };
+    let end = Time::from_nanos((at + after) * 1_000_000);
+    simulation.sim.run_until(end, &mut ());
+    Some(simulation)
+}
+
 /// Every order of up to four steps of a registered phone, with and without a session
-/// before them. The run decides what is right.
+/// before them, awake and asleep. The run decides what is right.
 #[test]
 fn knows_what_steps_at_the_same_time_do_to_a_data_session() {
-    const STEPS: [&str; 4] = [
+    const STEPS: [&str; 5] = [
         "register",
         "open_session",
         "close_session",
         "network_close_session",
+        "ping",
     ];
     let orders = orders(&STEPS, 4);
     let mut outcomes = [0; 2];
-    for before in [&[][..], &["at: 1500ms, do: open_session".to_owned()]] {
+    for before in BEFORE {
         for order in &orders {
-            let steps = order.iter().map(|step| format!("at: 1600ms, do: {step}"));
-            let steps: Vec<_> = before.iter().cloned().chain(steps).collect();
-            let yaml = with_steps(&Vec::from_iter(steps.iter().map(String::as_str)));
-            // `validate` refuses to close what nobody opened.
-            if Scenario::parse(&yaml).is_err() {
+            let Some(simulation) = after_steps_at_once(before, order) else {
                 continue;
-            }
-            let mut simulation = simulation(&yaml);
+            };
             let id = node(&simulation, "phone-1");
-            simulation
-                .sim
-                .run_until(Time::from_nanos(2_000_000_000), &mut ());
             let Some(AnyNode::Phone(phone)) = simulation.sim.node(id) else {
                 panic!("no phone");
             };
+            // A phone that sleeps does not hear that the network released a session.
+            let in_core = simulation.sessions_in_core();
             let open: BTreeSet<_> = phone
                 .data_sessions()
+                .filter(|(number, _)| in_core.contains(&(phone.supi(), *number)))
                 .map(|(number, _)| (id, number))
                 .collect();
-            assert_eq!(simulation.expected().sessions, open, "{steps:?}");
-            assert!(phone.is_registered(), "{steps:?}");
+            let expected = &simulation.expected().sessions;
+            assert_eq!(*expected, open, "{before:?} {order:?}");
+            assert_eq!(simulation.outcome().1, [""; 0], "{before:?} {order:?}");
+            assert!(phone.is_registered(), "{before:?} {order:?}");
             outcomes[open.len()] += 1;
         }
     }
     assert!(outcomes.iter().all(|count| *count > 10), "{outcomes:?}");
+}
+
+/// The phone still takes the session for open, so it does not ask for it.
+#[test]
+fn a_run_fails_if_only_the_phone_still_has_the_session_that_it_should_open() {
+    let yaml = with_steps(&[
+        "at: 1500ms, do: open_session",
+        "at: 5s, do: network_close_session",
+        "at: 6s, do: open_session",
+    ]);
+    let gnb = "tracking_area: \"000001\"\n";
+    let yaml = yaml.replace(gnb, &format!("{gnb}    inactivity_timer: 1s\n"));
+    let mut simulation = simulation(&yaml.replace("stop:\n  at: 2s", "stop:\n  at: 7s"));
+    simulation
+        .sim
+        .run_until(Time::from_nanos(7_000_000_000), &mut ());
+    let failed = "the core does not have data session 1 of phone-1 any more";
+    assert_eq!(simulation.outcome().1, [failed]);
+}
+
+/// The session should end and does not exist, because the core refused it. The phone asks at once, and again
+/// after that fails too.
+#[test]
+fn asks_again_for_a_session_that_it_lacks_when_it_should_close_and_open_it() {
+    for close in ["close_session", "network_close_session"] {
+        let yaml = with_steps(&[
+            "at: 1500ms, for: 60s, who: {interface: n4}, do: drop",
+            "at: 2s, do: open_session",
+            &format!("at: 40s, do: {close}"),
+            "at: 40s, do: open_session",
+        ]);
+        let yaml = yaml.replace("who: phone-1, at: 1500ms, for", "at: 1500ms, for");
+        let mut simulation = simulation(&yaml.replace("stop:\n  at: 2s", "stop:\n  at: 300s"));
+        simulation
+            .sim
+            .run_until(Time::from_nanos(300_000_000_000), &mut ());
+        assert_eq!(simulation.sessions_in_core().len(), 1, "{close}");
+    }
 }
 
 /// Such a phone registers a moment later than it is told to. The run decides what is right.
@@ -838,7 +927,7 @@ fn a_phone_without_a_data_session_gets_no_answer() {
 }
 
 /// Every order of a ping and up to two other steps of a registered phone, with and without a
-/// session before them. The run decides what is right.
+/// session before them, awake and asleep. The run decides what is right.
 #[test]
 fn knows_what_steps_at_the_same_time_do_to_a_ping() {
     const STEPS: [&str; 8] = [
@@ -854,29 +943,22 @@ fn knows_what_steps_at_the_same_time_do_to_a_ping() {
     let mut orders = orders(&STEPS, 3);
     orders.retain(|order| order.contains(&"ping"));
     let mut outcomes = [0; 4];
-    for before in [&[][..], &["at: 1500ms, do: open_session".to_owned()]] {
+    for before in BEFORE {
         for order in &orders {
-            let steps = order.iter().map(|step| format!("at: 1600ms, do: {step}"));
-            let steps: Vec<_> = before.iter().cloned().chain(steps).collect();
-            let yaml = with_steps(&Vec::from_iter(steps.iter().map(String::as_str)));
-            // `validate` refuses to close what nobody opened.
-            if Scenario::parse(&yaml).is_err() {
+            let Some(simulation) = after_steps_at_once(before, order) else {
                 continue;
-            }
-            let mut simulation = simulation(&yaml);
+            };
             let id = node(&simulation, "phone-1");
-            let end = Time::from_nanos(1_700_000_000);
-            simulation.sim.run_until(end, &mut ());
             let Some(AnyNode::Phone(phone)) = simulation.sim.node(id) else {
                 panic!("no phone");
             };
             let answers = phone.answered_pings();
             let expected = simulation.expected().answered_pings.get(&id).copied();
-            assert_eq!(expected.unwrap_or(0), answers, "{steps:?}");
+            assert_eq!(expected.unwrap_or(0), answers, "{before:?} {order:?}");
             assert_eq!(
                 simulation.expected().uncounted_pings,
                 [].into(),
-                "{steps:?}"
+                "{before:?} {order:?}"
             );
             outcomes[usize::try_from(answers).unwrap()] += 1;
         }

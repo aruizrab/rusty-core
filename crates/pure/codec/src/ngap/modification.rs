@@ -1,4 +1,5 @@
-//! What the messages about a change of a session carry (TS 38.413 §9.2.1.5 and §9.2.1.6).
+//! What the messages about a change of a session carry (TS 38.413 §9.2.1.5, §9.2.1.6, §9.2.1.8 and
+//! §9.2.1.9).
 
 use alloc::vec::Vec;
 
@@ -7,12 +8,16 @@ use rusty_core_types::{PduSessionId, Qfi};
 
 use super::{
     Cause, Criticality, EncodeError, NasPdu, QosFlow, Transfer, TransferError, TriggeringMessage,
+    Tunnel,
     aper::{Aper, Decoder, Read, Unreadable, Write, begin_sequence, write_list},
     elements::message_list,
     error::Header,
     handover::{read_listed_flows, write_listed_flows},
     ies::{self, Presence, Sending},
-    session::{FlowToModify, MAX_SESSIONS, check_length, read_failed_flows, write_failed_flows},
+    session::{
+        FlowToModify, MAX_FLOWS, MAX_SESSIONS, check_length, read_failed_flows,
+        read_tunnel_with_flows, write_failed_flows, write_tunnel_with_flows,
+    },
 };
 use crate::session::Ambr;
 
@@ -55,8 +60,7 @@ message_list! {
 
 /// What the SMF wants to be different in a session (TS 38.413 §9.3.4.3).
 ///
-/// To move or add tunnels and to release flows is not implemented. A request for that is
-/// not understood.
+/// To move or add tunnels is not implemented. A request for that is not understood.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModifyRequestTransfer {
     /// The most that its flows without a guaranteed rate may use together, if that changes.
@@ -64,11 +68,27 @@ pub struct ModifyRequestTransfer {
     /// The flows to add or to change, at most 64. Each replaces all that the gNB knows about
     /// a flow with this number.
     pub flows: Vec<QosFlow>,
+    /// The flows to give up, and why, at most 64.
+    pub released: Vec<(Qfi, Cause)>,
+}
+
+/// A `QosFlowListWithCause`.
+struct Released(Vec<(Qfi, Cause)>);
+
+impl Aper for Released {
+    fn read(from: &mut Decoder<'_>) -> Read<Self> {
+        read_failed_flows(from, true).map(Self)
+    }
+
+    fn write(&self, to: &mut Writer<'_>) -> Write {
+        write_failed_flows(&self.0, to)
+    }
 }
 
 impl ModifyRequestTransfer {
     const AMBR: u16 = 130;
     const FLOWS: u16 = 135;
+    const RELEASED: u16 = 137;
 
     /// Only gives the errors something to point to. It is not part of the octets.
     const HEADER: Header = Header {
@@ -88,11 +108,13 @@ impl ModifyRequestTransfer {
         let mut ies = ies::Received::read(Self::HEADER, octets)?;
         let ambr = ies.value(Self::AMBR, reject, optional)?;
         let flows: Option<Vec<FlowToModify>> = ies.value(Self::FLOWS, reject, optional)?;
-        ies.finish(&[Self::AMBR, Self::FLOWS])?;
+        let released: Option<Released> = ies.value(Self::RELEASED, reject, optional)?;
+        ies.finish(&[Self::AMBR, Self::FLOWS, Self::RELEASED])?;
         let flows = flows.unwrap_or_default().into_iter();
         Ok(Self {
             ambr,
             flows: flows.map(|FlowToModify(flow)| flow).collect(),
+            released: released.map_or_else(Vec::new, |Released(flows)| flows),
         })
     }
 
@@ -100,7 +122,7 @@ impl ModifyRequestTransfer {
     ///
     /// # Errors
     ///
-    /// If there are more than 64 flows.
+    /// If there are more than 64 flows of a kind.
     pub fn encode(&self) -> Result<Transfer, EncodeError> {
         let (reject, optional) = (Criticality::Reject, Presence::Optional);
         let flows: Vec<_> = self.flows.iter().copied().map(FlowToModify).collect();
@@ -108,6 +130,9 @@ impl ModifyRequestTransfer {
         let mut ies = Sending::default();
         ies.value(("ambr", Self::AMBR), reject, optional, self.ambr.as_ref())?;
         ies.value(("flows", Self::FLOWS), reject, optional, flows.as_ref())?;
+        let released = (!self.released.is_empty()).then(|| Released(self.released.clone()));
+        let place = ("released", Self::RELEASED);
+        ies.value(place, reject, optional, released.as_ref())?;
         ies.elements().map(Transfer)
     }
 }
@@ -146,6 +171,88 @@ impl Aper for ModifyResponseTransfer {
         if has_flows {
             write_listed_flows(&self.flows, to)?;
         }
+        write_failed_flows(&self.failed_flows, to)
+    }
+}
+
+/// Where the gNB wants the packets of a session from now on (TS 38.413 §9.3.4.6).
+///
+/// The flows of a session could go to several tunnels. That is not implemented (#1053) and counts as not
+/// understood.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModifyIndicationTransfer {
+    /// Where the UPF sends what goes to the phone.
+    pub downlink: Tunnel,
+    /// The flows that use the tunnel, 1 to 64.
+    pub flows: Vec<Qfi>,
+}
+
+impl Aper for ModifyIndicationTransfer {
+    fn read(from: &mut Decoder<'_>) -> Read<Self> {
+        from.sequence(|from, [more_tunnels]| {
+            let (downlink, flows) = read_tunnel_with_flows(from)?;
+            if more_tunnels {
+                return Err(Unreadable::NotUnderstood);
+            }
+            Ok(Self { downlink, flows })
+        })
+    }
+
+    fn write(&self, to: &mut Writer<'_>) -> Write {
+        begin_sequence(to, [false]);
+        write_tunnel_with_flows(&self.downlink, &self.flows, to)
+    }
+}
+
+/// The UPF sends them there (TS 38.413 §9.3.4.7).
+///
+/// More tunnels answer a request that [`ModifyIndicationTransfer`] cannot make. They count as not
+/// understood.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModifyConfirmTransfer {
+    /// The flows that use the new tunnel, 1 to 64.
+    pub flows: Vec<Qfi>,
+    /// Where the gNB sends what comes from the phone.
+    pub uplink: Tunnel,
+    /// The flows that stay as they were, and why, at most 64.
+    pub failed_flows: Vec<(Qfi, Cause)>,
+}
+
+/// `QosFlowModifyConfirmItem`.
+struct Confirmed(Qfi);
+
+impl Aper for Confirmed {
+    fn read(from: &mut Decoder<'_>) -> Read<Self> {
+        from.sequence(|from, []| Aper::read(from).map(Self))
+    }
+
+    fn write(&self, to: &mut Writer<'_>) -> Write {
+        begin_sequence(to, []);
+        self.0.write(to)
+    }
+}
+
+impl Aper for ModifyConfirmTransfer {
+    fn read(from: &mut Decoder<'_>) -> Read<Self> {
+        from.sequence(|from, [more_tunnels, has_failed]| {
+            let flows = from.list::<Confirmed>(MAX_FLOWS)?.into_iter();
+            let uplink = Aper::read(from)?;
+            if more_tunnels {
+                return Err(Unreadable::NotUnderstood);
+            }
+            Ok(Self {
+                flows: flows.map(|Confirmed(flow)| flow).collect(),
+                uplink,
+                failed_flows: read_failed_flows(from, has_failed)?,
+            })
+        })
+    }
+
+    fn write(&self, to: &mut Writer<'_>) -> Write {
+        begin_sequence(to, [false, !self.failed_flows.is_empty()]);
+        let flows: Vec<_> = self.flows.iter().copied().map(Confirmed).collect();
+        write_list(&flows, MAX_FLOWS, to)?;
+        self.uplink.write(to)?;
         write_failed_flows(&self.failed_flows, to)
     }
 }

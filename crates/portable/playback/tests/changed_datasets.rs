@@ -200,16 +200,20 @@ fn a_fault_that_was_added_and_struck_nothing_makes_it_invalid() {
     run.play_to(4900);
     run.change("timeline: {idle: {at: 50ms, do: drop, who: {interface: n2}, for: 1ms}}");
     run.play_to(5000);
-    let report = file(&run.finish(), "validation.json");
+    let dataset = run.finish();
+    let report = file(&dataset, "validation.json");
     assert_eq!(report["valid"], false);
     assert!(report.to_string().contains("fault `idle` struck nothing"));
+    assert_eq!(dataset.problems, ["faults: fault `idle` struck nothing"]);
+    let hint = "scenario: validation.json says what did not go as it should";
+    assert_eq!(dataset.apparent_problems, [hint]);
 }
 
 /// Nobody can say what comes out of a run once its network has limits, whoever set them. The phone cannot leave twice.
 #[test]
 fn a_limit_that_was_added_counts_as_one_from_the_start() {
     let leave = "one: {at: 100ms, who: phone-1, do: deregister}, two: {at: 900ms, who: phone-1, do: deregister}";
-    let slow = "slow: {at: 0s, who: gnb-1, do: change_limits, delay: 1ms}";
+    let slow = "slow: {at: 0s, who: gnb-1, do: change_limits, delay: 1s}";
     let finish = |steps: &str| {
         let mut run = Recorded::new(Playback::new(&scenario()).unwrap());
         run.play_to(3000);

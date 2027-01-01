@@ -68,6 +68,7 @@ fn habits(parts: Vec<Part>, starts_at: Duration) -> Habits {
         name: name.into(),
         lasts: lasts * 1_000_000_000,
         apps: apps.into(),
+        misbehaves: None,
     });
     Habits {
         plan: Arc::new(Plan {

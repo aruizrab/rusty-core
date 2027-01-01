@@ -14,7 +14,7 @@ mod updates;
 mod usage;
 mod wake;
 
-use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
+use alloc::{boxed::Box, vec::Vec};
 use core::{net::Ipv4Addr, time::Duration};
 
 use rusty_core_codec::{
@@ -34,13 +34,15 @@ use rusty_core_codec::{
     },
 };
 use rusty_core_node::{Ctx, NodeId, Time, TimerId};
-use rusty_core_types::{Dnn, GnbId, PduSessionId, Plmn, SmallMap, Snssai, Supi};
+use rusty_core_types::{
+    Dnn, GnbId, PduSessionId, Plmn, SmallMap, Snssai, Supi, collections::BTreeMap,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     Event, Message, NotSent, Operation, Smf, Timer,
     policy::{Terms, Wish, refusal_by_upf},
-    pool::Pool,
+    pool::{Pool, first_place},
 };
 use handover::Handover;
 use modification::{Notice, Policy};
@@ -52,10 +54,12 @@ use usage::Counting;
 /// All data sessions of an SMF, and what they need.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct DataSessions {
-    contexts: BTreeMap<SmContextRef, DataSession>,
+    contexts: BTreeMap<SmContextRef, Box<DataSession>>,
     /// The latest context for each session of a phone. A phone without any has no entry.
     by_phone: BTreeMap<Supi, SmallMap<PduSessionId, SmContextRef>>,
     user_planes: BTreeMap<Seid, UserPlane>,
+    /// The place in each range of the first address that a phone gets.
+    first_place: u64,
     /// For each UPF, the addresses that its phones have.
     pools: BTreeMap<Snssai, BTreeMap<Dnn, BTreeMap<NodeId, Pool>>>,
     /// Requests to other functions on whose answers a session depends.
@@ -97,6 +101,10 @@ struct DataSession {
     question: Option<RequestId>,
     /// Whether packets for the phone wait in the UPF, as far as the SMF knows.
     data_waits: bool,
+    /// How often in a row a gNB could not set the session up again.
+    in_vain: u8,
+    /// Whether the UPF drops packets for the phone, for a while after that.
+    drops: bool,
     /// The last request to call the phone for them that has no answer yet.
     call: Option<RequestId>,
     user_plane: Option<Seid>,
@@ -106,7 +114,7 @@ struct DataSession {
     registration: Option<RequestId>,
     /// What the PCF decided, if there is one.
     policy: Option<Box<Policy>>,
-    /// A handover, which can only go on while the session is active.
+    /// A handover, which can only go on while the session can move ([`Stage::can_move`]).
     handover: Option<Box<Handover>>,
     /// A tunnel through the UPF from the old gNB to the new one, during a handover and for a while
     /// after it.
@@ -128,8 +136,9 @@ enum Stage {
         create: Asker,
         /// What it may do without a PCF.
         terms: Terms,
-        /// What the PCF decided since it answered, if that arrived first.
-        newer: Option<Notice>,
+        /// What the PCF decided since it answered, if that arrived first. That is rare and large, and each
+        /// session needs room for its largest stage.
+        newer: Option<Box<Notice>>,
     },
     /// The UPF was asked to create the user plane.
     Creating {
@@ -149,8 +158,8 @@ enum Stage {
     Connecting {
         /// The request of the AMF, which waits for an answer.
         update: Asker,
-        /// If that is because the phone moved there without the AMF, what the gNB wants to know.
-        switch: Option<Switched>,
+        /// Why, which decides what the gNB is told.
+        way: Way,
         /// The AMF wants to take the tunnel down already.
         then_suspend: Option<Asker>,
         /// The phone is back already, so that the AMF wants a tunnel to another gNB after that.
@@ -189,15 +198,8 @@ enum Way {
     HandedOver,
     /// The phone moved there without the AMF.
     Switched(Switched),
-}
-
-impl Way {
-    const fn switch(self) -> Option<Switched> {
-        match self {
-            Self::Switched(switch) => Some(switch),
-            Self::SetUp | Self::HandedOver => None,
-        }
-    }
+    /// The gNB of the phone wants that. It can be the tunnel of another gNB that serves the phone too.
+    Moved,
 }
 
 /// What a gNB is told to which a phone moved without the AMF.
@@ -209,22 +211,21 @@ struct Switched {
 }
 
 impl Stage {
-    /// The updates of the AMF that wait for the UPF, and which of them are about a phone that
-    /// moved without the AMF.
-    fn updates(&self) -> impl Iterator<Item = (Asker, Option<Switched>)> + use<> {
+    /// The updates of the AMF that wait for the UPF, and those of them that a gNB started.
+    fn updates(&self) -> impl Iterator<Item = (Asker, Option<Way>)> + use<> {
         let other = |update: Asker| (update, None);
         let updates = match *self {
             Self::Connecting {
                 update,
-                switch,
+                way,
                 then_suspend,
                 then_activate,
                 ref then_connect,
             } => {
                 let next = then_connect.as_ref();
-                let next = next.map(|next| (next.0, next.2.switch()));
+                let next = next.map(|next| (next.0, Some(next.2)));
                 [
-                    Some((update, switch)),
+                    Some((update, Some(way))),
                     then_suspend.map(other),
                     then_activate.map(other),
                     next,
@@ -251,6 +252,22 @@ impl Stage {
                 | Self::Suspended
                 | Self::Activating
         )
+    }
+
+    /// Whether the phone can take the session to another gNB. The UPF can still be busy with a tunnel that the
+    /// old one wanted.
+    fn can_move(&self) -> bool {
+        match self {
+            Self::Active => true,
+            Self::Connecting {
+                way: Way::Moved,
+                then_suspend: None,
+                then_activate: None,
+                then_connect,
+                ..
+            } => (then_connect.as_ref()).is_none_or(|next| next.2 == Way::Moved),
+            _ => false,
+        }
     }
 
     /// Whether a gNB may have the session.
@@ -325,10 +342,11 @@ enum End {
 }
 
 impl DataSessions {
-    /// Names from before a restart must not come again, or late messages would find the
-    /// wrong session.
-    pub(crate) fn start(&mut self, first_id: u64) {
+    /// Names and addresses from before a restart must not come again, or late messages and packets
+    /// would find the wrong session.
+    pub(crate) fn start(&mut self, first_id: u64, since: Duration) {
         self.next_id = first_id;
+        self.first_place = first_place(since);
     }
 
     /// What the next request of this SMF will have at least.
@@ -672,14 +690,26 @@ impl Smf {
         if let Some(session) = self.data_sessions.contexts.get_mut(&id) {
             // The UPF sends to the gNB what waited.
             session.data_waits &= stage != Stage::Active;
+            if stage == Stage::Active {
+                session.in_vain = 0;
+            }
+            session.drops &= matches!(stage, Stage::Suspending { .. } | Stage::Suspended);
             // A late answer to a call must not count for the next time that the phone sleeps.
             if stage != Stage::Suspended
                 && let Some(call) = session.call.take()
             {
                 self.data_sessions.calls.remove(&call);
             }
+            // The old gNB can have another tunnel while the phone gets ready to go to a new one.
+            let moves_tunnel = match (&session.stage, &stage) {
+                (_, Stage::Connecting { way, .. })
+                | (Stage::Connecting { way, .. }, Stage::Active) => *way == Way::Moved,
+                _ => false,
+            };
+            if !moves_tunnel {
+                session.handover = None;
+            }
             session.stage = stage;
-            session.handover = None;
             if let Some(policy) = session.policy.as_deref_mut() {
                 policy.abort();
             }
@@ -705,6 +735,7 @@ impl Smf {
                 self.offer(id, offer, ctx);
             }
             Stage::Releasing(_) => self.release_is_late(id, ctx),
+            Stage::Suspended if session.drops => self.stop_dropping(id, ctx),
             Stage::Suspended => self.wake_phone(id, ctx),
             // The gNB or the AMF did not answer, or an answer was lost.
             Stage::Activating => self.give_up_activating(id, None, ctx),
@@ -843,9 +874,9 @@ impl Smf {
         }
         let is_counted = self.stop_counting(id, ctx);
         if let Some(policy) = data.policy.as_ref().filter(|_| !is_counted) {
-            self.delete_policy(policy.reference, None, ctx);
+            self.delete_policy(policy.reference, Vec::new(), ctx);
         }
-        Some(data)
+        Some(*data)
     }
 
     /// Ends a session that the AMF knows, or waits for.

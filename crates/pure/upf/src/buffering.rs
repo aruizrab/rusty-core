@@ -1,7 +1,7 @@
 //! Keeps packets for a phone that no gNB serves at the moment (TS 29.244 §5.2.3.1 and §5.2.4),
 //! and tells the SMF about them.
 
-use alloc::{boxed::Box, collections::BTreeSet, vec, vec::Vec};
+use alloc::{boxed::Box, vec, vec::Vec};
 
 use rusty_core_codec::{
     pfcp::{
@@ -12,7 +12,7 @@ use rusty_core_codec::{
     traffic::{Example, IpPacket},
 };
 use rusty_core_node::Ctx;
-use rusty_core_types::Qfi;
+use rusty_core_types::{Qfi, collections::BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -211,6 +211,9 @@ impl Upf {
             self.waiting -= waiting.memory();
             match sent {
                 Ok(sent) => self.sent((id, waiting.pdr, Way::Downlink), &packet, sent, ctx),
+                Err(DropReason::GateClosed) => {
+                    self.stop((id, Way::Downlink), packet.amount(), ctx);
+                }
                 Err(reason) => self.drop(Some(id), reason, packet.amount(), ctx),
             }
         }

@@ -1,13 +1,14 @@
 import { type Signal, useSignal } from "@preact/signals";
 import { useLayoutEffect, useMemo, useRef } from "preact/hooks";
 import type { Capture, Messages } from "../run/capture.ts";
+import { partOfAll } from "../run/parts.ts";
 import { kindNumber as kinds, NONE, type Run } from "../run/run.ts";
 import { answersLostBefore, causesOf, lostBefore } from "../run/view.ts";
 import { duration, nameOf } from "../text.ts";
 import { keyOf, type Open, opened } from "./between.ts";
 import { Card } from "./card.tsx";
 import { Hand } from "./fingers.ts";
-import { fitWithWords, roomFor, type View, wordsAt } from "./fit.ts";
+import { fitWithWords, roomFor, wordsAt } from "./fit.ts";
 import { useFrom } from "./follow.ts";
 import { linesNow, linksOfPhones, strikesNow } from "./lines.ts";
 import { Aside, Away, Coverage, Crowd, Legend } from "./map.tsx";
@@ -18,6 +19,7 @@ import { changesOf, Past, type Status, statusOf } from "./past.ts";
 import type { Play } from "./play.ts";
 import { Sign } from "./sign.tsx";
 import { isForFingers } from "./touch.ts";
+import { Tools, useSheet, useView } from "./view.tsx";
 import { phonesOnMap } from "./where.ts";
 import { Windows } from "./windows.tsx";
 
@@ -99,19 +101,7 @@ export function NetworkCanvas({
     return place ? { ...mark, x: place[0], y: place[1] } : mark;
   });
 
-  const box = useRef<SVGSVGElement>(null);
-  const size = useSignal({ width: 900, height: 420 });
-  useLayoutEffect(() => {
-    const element = box.current;
-    if (!element) return;
-    const observer = new ResizeObserver(() => {
-      size.value = { width: element.clientWidth, height: element.clientHeight };
-    });
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [size]);
-  /** Undefined shows everything, whatever the size of the window. */
-  const chosenView = useSignal<View | undefined>(undefined);
+  const { box, size } = useSheet();
   const active = marks.find(({ key }) => key === selected.value);
   // The list of a group stands next to the network, if there is room.
   const hasList = active?.isGroup === true && size.value.width > 560;
@@ -122,49 +112,16 @@ export function NetworkCanvas({
   // The scale and the colors are below each other if it is narrow.
   const room = roomFor(size.value.height, above, net.plot ? (isNarrow ? 46 : 24) : 0);
   const fitting = fitWithWords(net, marks, { width: size.value.width - (hasList ? 285 : 0), height: room.height });
-  const view = chosenView.value ?? { ...fitting, y: fitting.y + above };
+  const fitted = { ...fitting, y: fitting.y + above };
+  const { view, zoom, pan, hold, showAll } = useView(box, size.value, fitted, isPart);
 
-  const zoom = (by: number, x = size.value.width / 2, y = size.value.height / 2) => {
-    const now = chosenView.value ?? view;
-    const next = Math.min(Math.max(now.zoom * by, 0.2), 4);
-    const share = next / now.zoom;
-    chosenView.value = { x: x - (x - now.x) * share, y: y - (y - now.y) * share, zoom: next };
-  };
-  const pan = (x: number, y: number) => {
-    const now = chosenView.value ?? view;
-    chosenView.value = { ...now, x: now.x + x, y: now.y + y };
-  };
   const move = (key: string, x: number, y: number) => {
     const mark = marks.find((other) => other.key === key);
     if (!mark || mark.isPlaced) return;
     // What fits must not change while something is dragged.
-    chosenView.value = view;
+    hold();
     moved.value = new Map(moved.value).set(key, [mark.x + x / view.zoom, mark.y + y / view.zoom]);
   };
-  const wheel = useRef((_event: WheelEvent) => {});
-  wheel.current = (event) => {
-    if (isPart && !event.ctrlKey && !event.metaKey) return;
-    event.preventDefault();
-    const { left, top } = (event.currentTarget as Element).getBoundingClientRect();
-    const lines = event.deltaMode === 0 ? event.deltaY : event.deltaY * 30;
-    zoom(Math.exp(-Math.min(Math.max(lines, -100), 100) / 400), event.clientX - left, event.clientY - top);
-  };
-  useLayoutEffect(() => {
-    const element = box.current;
-    const listen = (event: WheelEvent) => wheel.current(event);
-    // Preact adds passive listeners, which cannot keep the page from scrolling.
-    element?.addEventListener("wheel", listen, { passive: false });
-    // Two fingers are for the network, also where one scrolls the page.
-    const keep = (event: TouchEvent) => {
-      if (event.touches.length > 1 && event.cancelable) event.preventDefault();
-    };
-    element?.addEventListener("touchmove", keep, { passive: false });
-    return () => {
-      element?.removeEventListener("wheel", listen);
-      element?.removeEventListener("touchmove", keep);
-    };
-  }, []);
-
   const hand = useRef(new Hand());
   useLayoutEffect(() => {
     // Wherever it is lifted: what was below a finger can be gone by then, and the mouse can be outside of the canvas.
@@ -372,7 +329,7 @@ export function NetworkCanvas({
           {order.map(([mark, at]) => (
             <MarkOf
               key={mark.key}
-              run={run}
+              part={partOfAll(run, mark.nodes)}
               mark={mark}
               status={statuses[at] as Status}
               isSelected={mark.key === selected.value}
@@ -411,25 +368,19 @@ export function NetworkCanvas({
           {net.plot && room.hasLegend && <Legend plot={net.plot} zoom={view.zoom} isNarrow={isNarrow} />}
         </div>
       )}
-      <div class={hasList ? "tools aside" : "tools"}>
-        <button type="button" aria-label="Zoom in" title="Zoom in" onClick={() => zoom(1.25)}>
-          <Sign d="M8 3V13M3 8H13" />
-        </button>
-        <button type="button" aria-label="Zoom out" title="Zoom out" onClick={() => zoom(0.8)}>
-          <Sign d="M3 8H13" />
-        </button>
+      <Tools isAside={hasList} zoom={zoom}>
         <button
           type="button"
           aria-label="Tidy up"
           title="Tidy up: show everything, at its first place"
           onClick={() => {
             moved.value = new Map();
-            chosenView.value = undefined;
+            showAll();
           }}
         >
           <Sign d="M2 6V2H6M10 2H14V6M14 10V14H10M6 14H2V10" />
         </button>
-      </div>
+      </Tools>
       {active && (
         <Card
           key={active.key}

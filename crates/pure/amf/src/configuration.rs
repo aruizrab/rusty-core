@@ -3,7 +3,7 @@
 //!
 //! A phone without a connection learns it when it comes back.
 
-use alloc::{boxed::Box, collections::BTreeSet, vec, vec::Vec};
+use alloc::{boxed::Box, vec, vec::Vec};
 
 use rusty_core_codec::{
     nas::{ConfigurationUpdateCommand, RefusedSlice},
@@ -11,7 +11,7 @@ use rusty_core_codec::{
     sbi::{SubscribedSlices, nsmf},
 };
 use rusty_core_node::{Ctx, TimerId};
-use rusty_core_types::{PduSessionId, Snssai, Supi, Tai};
+use rusty_core_types::{Gather as _, PduSessionId, Snssai, Supi, Tai, collections::BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -180,8 +180,8 @@ impl Amf {
         let has: BTreeSet<_> = (self.phones.registration_at(id)?.allowed_slices)
             .iter()
             .copied()
-            .collect();
-        let is_same = allowed.iter().copied().collect::<BTreeSet<_>>() == has;
+            .gather();
+        let is_same = allowed.iter().copied().gather::<BTreeSet<_>>() == has;
         (!is_same || is_in_doubt).then_some(NewSlices {
             area,
             names_area,

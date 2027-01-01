@@ -2,7 +2,6 @@
 
 use std::time::Duration;
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 use std::num::NonZeroU8;
 
@@ -14,10 +13,13 @@ use rusty_core_data_network::{self as data_network, DataNetwork};
 use rusty_core_eir::{self as eir, Eir};
 use rusty_core_node::NodeId;
 use rusty_core_nssf::{self as nssf, Nssf};
-use rusty_core_pcf::Pcf;
+use rusty_core_pcf::{Allowance, FlowsOfPhones, Pcf};
 use rusty_core_scenario::UserTraffic;
 use rusty_core_smf::UpfChoice;
-use rusty_core_types::{AmfId, GnbId, Guami, Imei, Plmn, Snssai, Supi};
+use rusty_core_types::{
+    AmfId, Gather as _, GnbId, Guami, Imei, Plmn, ServingNetworkName, Snssai, Supi,
+    collections::{BTreeMap, BTreeSet},
+};
 use rusty_core_udm::{HomeNetworkKey, Subscriber, Udm};
 use rusty_core_upf::Upf;
 
@@ -55,6 +57,10 @@ pub(crate) const PCF_NAME: &str = "pcf";
 pub(crate) const EIR_NAME: &str = "eir";
 
 /// What differs between the cores of two runs.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "what a core has and does, which is independent"
+)]
 pub(crate) struct Core<'a> {
     pub(crate) plmn: Plmn,
     pub(crate) slices: &'a [Snssai],
@@ -62,6 +68,8 @@ pub(crate) struct Core<'a> {
     pub(crate) has_nssf: bool,
     /// Whether a PCF decides what data sessions may do.
     pub(crate) has_pcf: bool,
+    /// Which streams the PCF gives flows of their own.
+    pub(crate) flows: FlowsOfPhones,
     /// The devices that may not use the network, if there is a register that knows them.
     pub(crate) prohibited_devices: Option<BTreeSet<Imei>>,
     pub(crate) ciphering: NasAlgorithm,
@@ -72,6 +80,8 @@ pub(crate) struct Core<'a> {
     /// Whether gNBs may let phones rest.
     pub(crate) rest: amf::Rest,
     pub(crate) subscribers: BTreeMap<Supi, Subscriber>,
+    /// How much data the contracts of phones include, for those that include some.
+    pub(crate) allowances: Vec<(Supi, Allowance)>,
     pub(crate) home_network_keys: BTreeMap<NonZeroU8, HomeNetworkKey>,
     /// The gNBs that may attach, or all.
     pub(crate) allowed_gnbs: Option<BTreeSet<GnbId>>,
@@ -79,6 +89,8 @@ pub(crate) struct Core<'a> {
     pub(crate) limits: Option<amf::Limits>,
     /// Whether there can be strangers on N3.
     pub(crate) checks_senders: bool,
+    /// Whether UPFs drop what is above the rates that the core tells them.
+    pub(crate) enforces_rates: bool,
     /// At least one, in the order of their nodes.
     pub(crate) upfs: Vec<UpfPlace>,
     /// What decides which of them a session gets.
@@ -101,16 +113,19 @@ impl Core<'_> {
             slices,
             has_nssf,
             has_pcf,
+            flows,
             prohibited_devices,
             ciphering,
             periodic_update,
             session_inactivity_timer,
             rest,
             subscribers,
+            allowances,
             home_network_keys,
             allowed_gnbs,
             limits,
             checks_senders,
+            enforces_rates,
             upfs,
             upf_choice,
             user_traffic,
@@ -139,7 +154,7 @@ impl Core<'_> {
         })?;
         let ausf = Ausf::new(ausf::Config {
             udm: UDM,
-            serving_networks: BTreeSet::from([plmn.into()]),
+            serving_networks: std::iter::once(ServingNetworkName::from(plmn)).gather(),
         });
         let udm = Udm::new(subscribers, home_network_keys);
         let smf = user_plane::smf(
@@ -154,21 +169,12 @@ impl Core<'_> {
             ),
             epoch,
         );
-        let hosts = servers.iter().map(|server| {
-            let host = DataNetwork::new(data_network::Config {
-                // Each UPF knows itself which servers it reaches.
-                upfs: upfs.iter().map(|upf| upf.node).collect(),
-                host: server.address,
-                // Only simulated phones send any. Strangers could ask for more than there is time for.
-                takes_orders: !checks_senders,
-            });
-            let host = AnyNode::DataNetwork(Box::new(host));
-            (server.node, server.name.clone(), host)
-        });
-        let hosts: Vec<_> = hosts.collect();
+        // Only simulated phones say what to send. Strangers could ask for more than there is time for.
+        let hosts = hosts(&servers, &upfs, !checks_senders);
         let upfs = upfs.into_iter().map(|place| {
             let (node, name) = (place.node, place.name.clone());
-            let upf = Upf::new(user_plane::upf(place, &servers, checks_senders, SMF, epoch));
+            let does = (checks_senders, enforces_rates);
+            let upf = Upf::new(user_plane::upf(place, &servers, does, SMF, epoch));
             (node, name, AnyNode::Upf(Box::new(upf)))
         });
         let mut nodes = vec![
@@ -182,12 +188,14 @@ impl Core<'_> {
         if has_nssf {
             let nssf = Nssf::new(nssf::Config {
                 plmn,
-                slices: slices.iter().copied().collect(),
+                slices: slices.iter().copied().gather(),
             });
             nodes.push((NSSF, NSSF_NAME.to_owned(), AnyNode::Nssf(Box::new(nssf))));
         }
         if has_pcf {
-            let pcf = AnyNode::Pcf(Box::new(Pcf::new()));
+            let mut pcf = Pcf::with_allowances(allowances);
+            pcf.know_flows(flows);
+            let pcf = AnyNode::Pcf(Box::new(pcf));
             nodes.push((PCF, PCF_NAME.to_owned(), pcf));
         }
         if let Some(prohibited) = prohibited_devices {
@@ -196,4 +204,23 @@ impl Core<'_> {
         }
         Ok(nodes)
     }
+}
+
+/// The servers in the data network. `takes_orders` says whether phones can tell them what to send.
+fn hosts(
+    servers: &[Server],
+    upfs: &[UpfPlace],
+    takes_orders: bool,
+) -> Vec<(NodeId, String, AnyNode)> {
+    let hosts = servers.iter().map(|server| {
+        let host = DataNetwork::new(data_network::Config {
+            // Each UPF knows itself which servers it reaches.
+            upfs: upfs.iter().map(|upf| upf.node).gather(),
+            host: server.address,
+            takes_orders,
+        });
+        let host = AnyNode::DataNetwork(Box::new(host));
+        (server.node, server.name.clone(), host)
+    });
+    hosts.collect()
 }

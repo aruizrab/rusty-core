@@ -1,7 +1,6 @@
 //! How steps of a scenario change limits during a run.
 
 use std::{
-    collections::BTreeMap,
     num::{NonZeroU32, NonZeroU64},
     time::Duration,
 };
@@ -12,6 +11,7 @@ use rusty_core_scenario::{
     CellChange, FaultInterface, FunctionChange, LimitChange, LinkChange, Name, NewLimit, Quantity,
     Scenario, What,
 };
+use rusty_core_types::{Gather as _, Random, collections::BTreeMap};
 use serde::{Deserialize, Serialize};
 
 use super::{CellLimits, FunctionLimits, LinkKind, LinkLimits, links::Place};
@@ -54,7 +54,7 @@ pub(super) enum About {
 struct OfCell {
     downlink: Option<New>,
     uplink: Option<New>,
-    delay: Option<New>,
+    delay: Option<NewDelay>,
     queue: Option<New>,
     phones: Option<New>,
 }
@@ -62,7 +62,7 @@ struct OfCell {
 #[derive(Clone, Copy, Serialize, Deserialize)]
 struct OfLink {
     rate: Option<New>,
-    delay: Option<New>,
+    delay: Option<NewDelay>,
     queue: Option<New>,
 }
 
@@ -82,6 +82,14 @@ enum New {
     Share(u16),
     Is(u64),
     NoLimit,
+}
+
+/// A delay while a step holds.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+enum NewDelay {
+    Share(u16),
+    Is(Random),
+    None,
 }
 
 impl Changes {
@@ -216,14 +224,14 @@ impl Changes {
             )
             .and_then(NonZeroU32::new)
             .unwrap_or(NonZeroU32::MAX);
-            limits.time = change_delay(limits.time, usual.time, change.time);
+            limits.time = change_time(limits.time, usual.time, change.time);
             match change.time {
                 // Everything becomes slower or faster than usual, also what an older step has set.
                 Some(New::Share(_)) => {
                     let times = usual.times.iter();
                     let times = times
-                        .map(|(name, &time)| (name.clone(), change_delay(time, time, change.time)));
-                    limits.times = times.collect();
+                        .map(|(name, &time)| (name.clone(), change_time(time, time, change.time)));
+                    limits.times = times.gather();
                 }
                 Some(New::Is(_) | New::NoLimit) => limits.times.clear(),
                 None => {}
@@ -266,7 +274,7 @@ impl From<&CellChange> for OfCell {
         Self {
             downlink: change.downlink.map(|new| New::of(new, BitRate::get)),
             uplink: change.uplink.map(|new| New::of(new, BitRate::get)),
-            delay: change.delay.map(|new| New::of(new, nanos)),
+            delay: change.delay.map(NewDelay::from),
             queue: change.queue.map(|new| New::of(new, |octets| octets)),
             phones: change.phones.map(|new| New::of(new, u64::from)),
         }
@@ -277,7 +285,7 @@ impl From<&LinkChange> for OfLink {
     fn from(change: &LinkChange) -> Self {
         Self {
             rate: change.rate.map(|new| New::of(new, BitRate::get)),
-            delay: change.delay.map(|new| New::of(new, nanos)),
+            delay: change.delay.map(NewDelay::from),
             queue: change.queue.map(|new| New::of(new, |octets| octets)),
         }
     }
@@ -307,6 +315,16 @@ impl New {
     }
 }
 
+impl From<NewLimit<Random>> for NewDelay {
+    fn from(new: NewLimit<Random>) -> Self {
+        match new {
+            NewLimit::Share(percent) => Self::Share(percent),
+            NewLimit::Is(delay) => Self::Is(delay),
+            NewLimit::None => Self::None,
+        }
+    }
+}
+
 /// `now` is what holds if this step does not change it.
 fn change_number(now: Option<u64>, usual: Option<u64>, new: Option<New>) -> Option<u64> {
     match new {
@@ -331,7 +349,7 @@ fn change_rate(
     change_number(now, usual, new).and_then(NonZeroU64::new)
 }
 
-fn change_delay(now: Duration, usual: Duration, new: Option<New>) -> Duration {
+fn change_time(now: Duration, usual: Duration, new: Option<New>) -> Duration {
     // No time and no delay are the same.
     let there = |delay| Some(nanos(delay)).filter(|&nanos| nanos > 0);
     let nanos = change_number(there(now), there(usual), new);
@@ -340,4 +358,13 @@ fn change_delay(now: Duration, usual: Duration, new: Option<New>) -> Duration {
 
 fn nanos(time: Duration) -> u64 {
     u64::try_from(time.as_nanos()).unwrap_or(u64::MAX)
+}
+
+fn change_delay(now: Random, usual: Random, new: Option<NewDelay>) -> Random {
+    match new {
+        None => now,
+        Some(NewDelay::Share(percent)) => usual.share(percent),
+        Some(NewDelay::Is(delay)) => delay,
+        Some(NewDelay::None) => Random::default(),
+    }
 }

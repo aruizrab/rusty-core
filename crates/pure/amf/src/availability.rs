@@ -1,10 +1,7 @@
 //! What the AMF asks the NSSF and hears from it (TS 29.531), if there is one: which slices a
 //! phone gets, and which there are in each tracking area at the moment.
 
-use alloc::{
-    collections::{BTreeMap, BTreeSet},
-    vec::Vec,
-};
+use alloc::vec::Vec;
 use core::{cmp::Ordering, time::Duration};
 
 use rusty_core_codec::{
@@ -20,7 +17,10 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::key::KGnb;
 use rusty_core_node::{Ctx, NodeId, Time, TimerId};
-use rusty_core_types::{Snssai, Tac, Tai};
+use rusty_core_types::{
+    Gather as _, Snssai, Tac, Tai,
+    collections::{BTreeMap, BTreeSet},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -88,8 +88,8 @@ impl Availability {
     /// Takes over what the NSSF says about all areas of the last report. Returns whether that is new.
     fn take(&mut self, authorized: &[AreaSlices]) -> bool {
         let areas = authorized.iter();
-        let areas = areas.map(|area| (area.area.tac, area.slices.iter().copied().collect()));
-        let authorized: BTreeMap<_, _> = areas.collect();
+        let areas = areas.map(|area| (area.area.tac, area.slices.iter().copied().gather()));
+        let authorized: BTreeMap<_, _> = areas.gather();
         let is_new = (&self.authorized, &self.known) != (&authorized, &self.reported);
         self.authorized = authorized;
         self.known.clone_from(&self.reported);
@@ -111,8 +111,7 @@ impl Amf {
             supported.entry(*area).or_default().extend(slices);
         }
         supported.retain(|_, slices| !slices.is_empty());
-        self.availability
-            .report(supported.keys().copied().collect());
+        self.availability.report(supported.keys().copied().gather());
         let originated = ctx.now().since(Time::ZERO);
         if supported.is_empty() {
             // A report cannot be empty (TS 29.531 §6.2.6.2.2).

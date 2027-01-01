@@ -1,0 +1,167 @@
+//! Phones that misbehave by themselves now and then, through the whole core.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "clippy.toml allows it in tests, but not in what tests call"
+)]
+
+use std::time::Duration;
+
+use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
+use rusty_core_scenario::Scenario;
+use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
+use rusty_core_types::collections::BTreeMap;
+use rusty_core_ue as ue;
+
+const SECOND: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Debug, PartialEq)]
+enum Seen {
+    Behaves(String),
+    Misbehaves,
+    Registered,
+    Opened,
+    Sent,
+}
+
+/// What each phone did from when on.
+#[derive(Default)]
+struct Log {
+    seen: BTreeMap<NodeId, Vec<(Duration, Seen)>>,
+}
+
+impl Observer<AnyNode> for Log {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        let EventKind::Reported(Event::Phone(report)) = event.kind else {
+            return;
+        };
+        let seen = match report {
+            ue::Event::Behaves { behavior, .. } => Seen::Behaves(behavior.to_string()),
+            ue::Event::Misbehaves(_) => Seen::Misbehaves,
+            ue::Event::Registered { .. } => Seen::Registered,
+            ue::Event::SessionOpened { .. } => Seen::Opened,
+            ue::Event::BurstSent { .. } => Seen::Sent,
+            _ => return,
+        };
+        let all = self.seen.entry(event.node).or_default();
+        all.push((event.time.since(Time::ZERO), seen));
+    }
+}
+
+/// Runs a network with these keys until the end. Nothing may count as wrong then.
+fn run(rest: &str) -> (Simulation, Log) {
+    let yaml = format!(
+        r#"
+format: 2
+seed: 1
+network: {{plmn: 999-70, slices: ["1"]}}
+gnbs:
+  town: {{id: 000001/24, tracking_area: "000001"}}
+phones: {{}}
+capture: {{interfaces: []}}
+{rest}"#
+    );
+    let scenario = Scenario::parse(&yaml).unwrap_or_else(|error| panic!("{yaml}{error:?}"));
+    let mut simulation = Simulation::new(&scenario).unwrap();
+    let mut log = Log::default();
+    let end = Time::ZERO.after(scenario.stop.at);
+    simulation.sim.run_until(end, &mut log);
+    assert_eq!(simulation.outcome().1, [""; 0], "{yaml}");
+    assert_eq!(simulation.wrong_steps(), [""; 0], "{yaml}");
+    (simulation, log)
+}
+
+/// An attack begins and ends with its turn. Then the phone registers, opens its session and goes on with
+/// what it did, whatever it did to the core before.
+#[test]
+fn a_phone_goes_back_to_work_after_each_attack() {
+    for way in ["replay", "flood", "malformed", "wrong_keys", "take_over"] {
+        let (simulation, log) = run(&format!(
+            r#"
+starts_at: "10:00"
+groups:
+  cameras:
+    count: 10
+    first_supi: imsi-999700000001001
+    gnbs: [town]
+    open_session_after: 1s
+    behaviors:
+      work: {{lasts: 1min, traffic: {{app: {{every: 5s, first: 1s, uplink: {{packets: 1, octets: 90}}}}}}}}
+      attack: {{lasts: 20s, misbehave: {{do: {way}, every: 100ms}}}}
+    habits:
+      infected: {{from: "10:00", spend: {{work: "60%", attack: "40%"}}}}
+      healed: {{from: "10:20", spend: {{work: "100%"}}}}
+timeline:
+  start: {{at: 0s, who: cameras, do: register, over: 1s}}
+stop: {{at: 21min}}
+"#
+        ));
+        assert_eq!(log.seen.len(), 10);
+        let mut attacks = 0;
+        for (phone, seen) in &log.seen {
+            let mut is_attacking = false;
+            let mut before: Option<&(Duration, Seen)> = None;
+            for event in seen {
+                match &event.1 {
+                    Seen::Behaves(behavior) => is_attacking = behavior == "attack",
+                    Seen::Misbehaves => {
+                        attacks += 1;
+                        // It says that first, at the same time.
+                        let begins = (event.0, Seen::Behaves("attack".to_owned()));
+                        assert_eq!(before, Some(&begins), "{way}");
+                    }
+                    Seen::Sent => assert!(!is_attacking, "{way} {event:?}"),
+                    Seen::Registered | Seen::Opened => {}
+                }
+                before = Some(event);
+            }
+            let last = seen
+                .iter()
+                .rfind(|(_, seen)| matches!(seen, Seen::Behaves(_)));
+            let (at, behavior) = last.unwrap();
+            assert_eq!(*behavior, Seen::Behaves("work".to_owned()), "{way}");
+            assert!(at.abs_diff(SECOND * 1200) <= SECOND, "{way} {at:?}");
+            let sent = seen
+                .iter()
+                .filter(|(at, seen)| *at > SECOND * 1200 && *seen == Seen::Sent);
+            assert_eq!(sent.count(), 12, "{way}");
+            let Some(AnyNode::Phone(phone)) = simulation.sim.node(*phone) else {
+                panic!("not a phone");
+            };
+            assert!(simulation.is_registered(phone), "{way}");
+            assert_eq!(phone.data_sessions().count(), 1, "{way}");
+        }
+        assert!(attacks > 60, "{way} {attacks}");
+    }
+}
+
+/// What a step says counts. The habit shows whenever the timeline wants the phone in the network.
+#[test]
+fn a_step_wins_over_an_attack() {
+    let (_, log) = run(r"
+groups:
+  bots:
+    count: 1
+    first_supi: imsi-999700000001001
+    gnbs: [town]
+    behaviors: {attack: {misbehave: {do: flood, every: 1s}}}
+timeline:
+  start: {at: 1s, who: bots, do: register}
+  quiet: {at: 10s, who: bots, do: change_traffic, traffic: none, for: 10s}
+  leave: {at: 30s, who: bots, do: deregister}
+  return: {at: 40s, who: bots, do: register}
+  other: {at: 50s, who: bots, do: malformed, every: 1s, times: 3}
+  again: {at: 60s, who: bots, do: register}
+  gone: {at: 70s, who: bots, do: vanish, for: 10s}
+stop: {at: 90s}
+");
+    let seen = log.seen.into_values().next().unwrap();
+    let times = |wanted: &Seen| {
+        let all = seen.iter().filter(|(_, seen)| seen == wanted);
+        all.map(|(at, _)| at.as_secs()).collect::<Vec<_>>()
+    };
+    assert_eq!(times(&Seen::Registered), [1, 10, 40, 60, 80]);
+    let attack = Seen::Behaves("attack".to_owned());
+    assert_eq!(times(&attack), [1, 20, 40, 60, 80]);
+    assert_eq!(times(&Seen::Misbehaves), [1, 20, 40, 50, 60, 80]);
+}

@@ -88,7 +88,7 @@ mod rules;
 mod sessions;
 mod usage;
 
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::boxed::Box;
 use core::{net::Ipv4Addr, time::Duration};
 
 use rusty_core_codec::pfcp::{
@@ -96,7 +96,10 @@ use rusty_core_codec::pfcp::{
     delivery::{Arrival, Datagram, Delivery, Failure, ReplyTo},
 };
 use rusty_core_node::{Ctx, Input, Node, NodeId, Time};
-use rusty_core_types::Teid;
+use rusty_core_types::{
+    Teid,
+    collections::{BTreeMap, BTreeSet},
+};
 use serde::{Deserialize, Serialize};
 
 use association::Association;
@@ -223,7 +226,7 @@ pub struct Upf {
     delivery: Delivery<Purpose>,
     associations: BTreeMap<NodeId, Association>,
     /// By the identifier that the UPF chose.
-    sessions: BTreeMap<Seid, Session>,
+    sessions: BTreeMap<Seid, Box<Session>>,
     /// The session that each tunnel belongs to.
     tunnels: BTreeMap<Teid, Seid>,
     /// The sessions that packets to each address of a phone may belong to.
@@ -263,7 +266,7 @@ impl Upf {
 
     /// The sessions, by the identifier that the UPF chose.
     pub fn sessions(&self) -> impl Iterator<Item = (Seid, &Session)> {
-        self.sessions.iter().map(|(&id, session)| (id, session))
+        self.sessions.iter().map(|(&id, session)| (id, &**session))
     }
 
     /// The session whose packets arrive in this tunnel.
@@ -386,6 +389,11 @@ impl Node for Upf {
     type Message = Message;
     type Timer = Timer;
     type Event = Event;
+
+    /// Its configuration can have changed since the state for a restart was made.
+    fn restart_after(&mut self, before: &Self) {
+        self.config.enforces_rates |= before.config.enforces_rates;
+    }
 
     fn handle(&mut self, input: Input<Message, Timer>, ctx: &mut Ctx<'_, Self>) {
         match input {

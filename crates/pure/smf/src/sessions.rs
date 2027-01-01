@@ -167,11 +167,17 @@ impl Smf {
         self.modify(id, self.changes_for(change), ctx)
     }
 
+    /// Whether the UPF still has to answer what it was asked about a session.
+    pub(crate) fn is_changing_plane(&self, id: Seid) -> bool {
+        let state = self.sessions.get(&id).map(|session| &session.state);
+        matches!(state, Some(State::Modifying { .. }))
+    }
+
     /// What to ask of the UPF. With a new tunnel or if asked to, it waits for the whole time again before
     /// it reports that nothing comes, even if it did so already.
     fn changes_for(&self, change: PlaneChange) -> SessionModificationRequest {
-        let changes = SessionModificationRequest::from(change);
         let watches = matches!(change, PlaneChange::Towards(..) | PlaneChange::WatchAgain);
+        let changes = SessionModificationRequest::from(change);
         SessionModificationRequest {
             inactivity_timer: self.inactivity_timer().filter(|_| watches),
             ..changes
@@ -489,15 +495,15 @@ impl Smf {
         self.user_plane_changed(id, &Change::Gone, ctx);
     }
 
-    /// A UPF answers something that the SMF gave up, or asked in its former life. If that created a
-    /// session, nobody else would ever delete it.
+    /// A UPF answers something that the SMF gave up, or asked in its former life, or got an answer to
+    /// already. If that created a session, nobody else would ever delete it. A second one for a session
+    /// that works would even take the packets for its phone.
     pub(crate) fn answered_late(
         &mut self,
         upf: NodeId,
         response: pfcp::Message,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        let is_known = |id| self.sessions.contains_key(&id);
         let is_asked = matches!(
             self.associations.get(&upf),
             Some(Association::Requested { .. } | Association::Up { .. })
@@ -506,12 +512,19 @@ impl Smf {
             Body::SessionEstablishmentResponse(created) if created.cause.is_accepted() => created,
             _ => return ctx.emit(|| Event::Ignored),
         };
-        // It can be a copy of an answer that arrived before. If the UPF has not been asked for an
-        // association since, that deletes everything.
         let Some(FSeid { seid: remote, .. }) = created.up_seid else {
             return ctx.emit(|| Event::Ignored);
         };
-        if response.header.session.is_none_or(is_known) || !is_asked {
+        let known = response.header.session.map(|id| self.sessions.get(&id));
+        let is_copy = match known {
+            // The UPF says who answers, but not about what.
+            None => true,
+            // The UPF gives each session a name of its own.
+            Some(Some(session)) => session.remote().is_none_or(|known| known == remote),
+            Some(None) => false,
+        };
+        // If the UPF has not been asked for an association since, that deletes everything.
+        if is_copy || !is_asked {
             return ctx.emit(|| Event::Ignored);
         }
         let (request, purpose) = (SessionDeletionRequest {}, Purpose::DeleteUnknown);
@@ -569,12 +582,7 @@ impl Smf {
             cause = Cause::SessionContextNotFound;
             ctx.emit(|| Event::Refused(cause));
         }
-        let remote = session.and_then(|session| match session.state {
-            State::Establishing { .. } => None,
-            State::Ready(remote) | State::Modifying { remote, .. } | State::Deleting(remote) => {
-                Some(remote)
-            }
-        });
+        let remote = session.and_then(Session::remote);
         let response = SessionReportResponse {
             cause,
             offending_element: None,

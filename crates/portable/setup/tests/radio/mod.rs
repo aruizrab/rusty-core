@@ -1,6 +1,5 @@
 //! A radio of our own with one phone, for a core that is outside of its scheduler.
 
-use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 
 use rusty_core_codec::ngap::{NodeName, TunnelAddress};
@@ -11,7 +10,7 @@ use rusty_core_node::{NodeId, Time};
 use rusty_core_scenario::{Configuration, KeyFile};
 use rusty_core_setup::{AMF, AnyNode, Between, UPF};
 use rusty_core_sim::Sim;
-use rusty_core_types::{PduSessionId, Supi};
+use rusty_core_types::{PduSessionId, Supi, collections::BTreeMap};
 use rusty_core_ue::{self as ue, Command, ConcealmentKey, Phone};
 
 pub(crate) const GNB: NodeId = NodeId::new(100, 1);
@@ -51,7 +50,7 @@ pub(crate) fn radio(
         upfs: BTreeMap::from([(configuration.n3_address, UPF)]),
         inactivity_timer: None,
         most_phones: None,
-        neighbors: std::collections::BTreeMap::new(),
+        neighbors: rusty_core_types::collections::BTreeMap::new(),
     });
     radio
         .insert(GNB, AnyNode::Gnb(Box::new(gnb.unwrap())), Time::ZERO)

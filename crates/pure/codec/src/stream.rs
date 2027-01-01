@@ -285,6 +285,34 @@ impl Schedule {
         (all, Some(place))
     }
 
+    /// Counts the bursts from this place on that have the first so many packets, but no more bursts than
+    /// [`AT_ONCE`](Self::AT_ONCE), if they are not all alike.
+    #[must_use]
+    pub fn count_packets(&self, place: Place, packets: u64) -> Amount {
+        let bursts = (place.burst..=u64::MAX).take(Self::AT_ONCE);
+        let mut all = Amount::default();
+        for burst in bursts {
+            let Some(burst) = self.stream.downlink(self.key, burst) else {
+                break;
+            };
+            let amount = burst.amount();
+            if self.stream.downlink.is_some_and(Size::is_fixed)
+                && matches!(self.stream.every, Random::Fixed(_))
+            {
+                let bursts = packets.div_ceil(amount.packets.max(1));
+                return Amount {
+                    packets: amount.packets.saturating_mul(bursts),
+                    octets: amount.octets.saturating_mul(bursts),
+                };
+            }
+            if all.packets >= packets {
+                break;
+            }
+            all = all.plus(amount);
+        }
+        all
+    }
+
     /// The place before its next burst.
     #[must_use]
     pub const fn beginning(&self) -> Place {

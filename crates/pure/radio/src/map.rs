@@ -1,7 +1,8 @@
-use alloc::{collections::BTreeSet, sync::Arc, vec::Vec};
+use alloc::{sync::Arc, vec::Vec};
 use core::fmt;
 
 use libm::{exp10, log10, sqrt};
+use rusty_core_types::{Gather as _, collections::BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -236,7 +237,7 @@ impl RadioMap {
         for cell in &cells {
             cell.check(environment)?;
         }
-        let ids: BTreeSet<u64> = cells.iter().map(|cell| cell.id).collect();
+        let ids: BTreeSet<u64> = cells.iter().map(|cell| cell.id).gather();
         if ids.len() < cells.len() {
             return Err(InvalidCell::Id);
         }

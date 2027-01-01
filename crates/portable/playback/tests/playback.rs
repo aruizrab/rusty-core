@@ -5,7 +5,6 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::collections::BTreeMap;
 use std::time::Duration;
 
 use rusty_core_dataset::{Dataset, Recorder, VERSION};
@@ -14,6 +13,7 @@ use rusty_core_playback::{
     Place, Playback, Progress, RestoreError, Restoring, Snapshot, StartError, Until,
 };
 use rusty_core_setup::{AnyNode, Event, Message, Timer};
+use rusty_core_types::collections::BTreeMap;
 
 const REGISTRATION: &str = include_str!("../../../../scenarios/one-registration.yaml");
 const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");

@@ -1,14 +1,14 @@
 //! Mobility and periodic registration update (TS 24.501 §5.5.1.3): a registered phone tells what
 //! changed, or that it is still there, and stays registered.
 
-use alloc::{collections::BTreeSet, vec::Vec};
+use alloc::vec::Vec;
 
 use rusty_core_codec::{
     nas::{GmmCause, RefusedSlice, RegistrationKind, RegistrationRequest},
     ngap::AmfUeNgapId,
 };
 use rusty_core_node::Ctx;
-use rusty_core_types::Snssai;
+use rusty_core_types::{Gather as _, Snssai, collections::BTreeSet};
 
 use crate::{
     Amf,
@@ -121,7 +121,7 @@ impl Amf {
                 allowed,
             };
         }
-        let had: BTreeSet<_> = registration.allowed_slices.iter().copied().collect();
+        let had: BTreeSet<_> = registration.allowed_slices.iter().copied().gather();
         // The AMF does not know why the phone did not get other slices, so it does not name them.
         let requested = requested.iter().copied();
         let requested: Vec<_> = requested.filter(|slice| had.contains(slice)).collect();

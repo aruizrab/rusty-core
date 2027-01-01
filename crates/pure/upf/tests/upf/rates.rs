@@ -8,10 +8,11 @@ use rusty_core_codec::{
         ApplyAction, BitRates, Cause, CreateQer, GateStatus, PdrId, QerId, RemoveQer,
         SessionEstablishmentRequest, UpdateQer, delivery::Datagram,
     },
+    rate::Way,
     traffic::{Amount, Example, IpPacket, TunnelDatagram},
 };
 use rusty_core_node::{Input, NodeId};
-use rusty_core_upf::{DropReason, Event, Message, Traffic};
+use rusty_core_upf::{Event, Message, Traffic};
 
 use crate::{bench::*, forwarding::*};
 
@@ -67,18 +68,35 @@ fn sends_downlink(upf: &mut Running, stands_for: Example) -> Vec<(NodeId, Messag
     upf.bench.input(Input::Message { from, message })
 }
 
-fn above(upf: &Running, amount: Amount) -> Event {
-    Event::Dropped {
-        session: Some(upf.id),
-        reason: DropReason::AboveRate,
+fn above(upf: &Running, way: Way, amount: Amount) -> Event {
+    Event::AboveRate {
+        session: upf.id,
+        phone: Some(PHONE),
+        way,
+        flow: None,
         amount,
     }
+}
+
+/// Nothing of this packet goes on.
+#[track_caller]
+fn refuses(upf: &mut Running, way: Way, packet: Vec<u8>) {
+    let amount = Amount {
+        packets: 1,
+        octets: packet.len() as u64,
+    };
+    let sent = match way {
+        Way::Uplink => upf.uplink(&packet),
+        Way::Downlink => upf.downlink(packet),
+    };
+    assert_eq!(sent, []);
+    assert_eq!(upf.bench.events, [above(upf, way, amount)]);
 }
 
 /// So many of the packets of a message that came last were dropped, and the others went on in a message to the
 /// network or the gNB.
 #[track_caller]
-fn passed(upf: &Running, sent: &[(NodeId, Message)], expected: u64, dropped: u64) {
+fn passed(upf: &Running, way: Way, sent: &[(NodeId, Message)], expected: u64, dropped: u64) {
     let stands_for = match sent {
         [] => None,
         [
@@ -91,7 +109,7 @@ fn passed(upf: &Running, sent: &[(NodeId, Message)], expected: u64, dropped: u64
         other => panic!("{other:?}"),
     };
     assert_eq!(stands_for, (expected > 0).then(|| many(expected)));
-    let events = (dropped > 0).then(|| above(upf, packets(dropped)));
+    let events = (dropped > 0).then(|| above(upf, way, packets(dropped)));
     assert_eq!(upf.bench.events, Vec::from_iter(events));
 }
 
@@ -115,15 +133,15 @@ fn packets_above_the_rate_are_dropped_in_their_direction() {
     for _ in 0..15 {
         upf.forwards_uplink(&from_phone());
     }
-    upf.drops_uplink(&from_phone(), DropReason::AboveRate);
+    refuses(&mut upf, Way::Uplink, from_phone());
     for _ in 0..23 {
         upf.forwards_downlink(to_phone(), AT_GNB, 9);
     }
-    upf.drops_downlink(to_phone(), Some(upf.id), DropReason::AboveRate);
+    refuses(&mut upf, Way::Downlink, to_phone());
     // A packet takes 128 ms from the phone.
     wait(&mut upf, 127);
     upf.forwards_uplink(&from_phone());
-    upf.drops_uplink(&from_phone(), DropReason::AboveRate);
+    refuses(&mut upf, Way::Uplink, from_phone());
     let expected = Traffic {
         uplink: packets(16),
         downlink: packets(23),
@@ -141,9 +159,9 @@ fn nothing_is_dropped_if_nobody_wants_that() {
     });
     let mut upf = Running::on(Bench::associated(), request);
     let sent = sends_uplink(&mut upf, many(9999));
-    passed(&upf, &sent, 9999, 0);
+    passed(&upf, Way::Uplink, &sent, 9999, 0);
     let sent = sends_downlink(&mut upf, many(9999));
-    passed(&upf, &sent, 9999, 0);
+    passed(&upf, Way::Downlink, &sent, 9999, 0);
 }
 
 /// The first ones that fit go on.
@@ -151,14 +169,14 @@ fn nothing_is_dropped_if_nobody_wants_that() {
 fn a_message_for_many_packets_goes_on_for_some() {
     let mut upf = running(RATES);
     let sent = sends_uplink(&mut upf, many(100));
-    passed(&upf, &sent, 15, 85);
+    passed(&upf, Way::Uplink, &sent, 15, 85);
     let sent = sends_uplink(&mut upf, many(100));
-    passed(&upf, &sent, 0, 100);
+    passed(&upf, Way::Uplink, &sent, 0, 100);
     wait(&mut upf, 1000);
     let sent = sends_uplink(&mut upf, many(100));
-    passed(&upf, &sent, 8, 92);
+    passed(&upf, Way::Uplink, &sent, 8, 92);
     let sent = sends_downlink(&mut upf, many(23));
-    passed(&upf, &sent, 23, 0);
+    passed(&upf, Way::Downlink, &sent, 23, 0);
     let expected = Traffic {
         uplink: packets(23),
         downlink: packets(23),
@@ -187,8 +205,8 @@ fn detection_rules_can_share_a_rate() {
         upf.forwards_uplink(&web);
     }
     upf.forwards_uplink(&web);
-    upf.drops_uplink(&web, DropReason::AboveRate);
-    upf.drops_uplink(&from_phone(), DropReason::AboveRate);
+    refuses(&mut upf, Way::Uplink, web.clone());
+    refuses(&mut upf, Way::Uplink, from_phone());
 }
 
 /// The lowest of several rates counts, and what it drops uses nothing of the others.
@@ -204,7 +222,7 @@ fn a_packet_keeps_to_all_its_rates() {
         request.pdrs[0].qers = vec![QerId(1), QerId(3), QerId(2), QerId(1)];
     });
     let sent = sends_uplink(&mut upf, many(100));
-    passed(&upf, &sent, 15, 85);
+    passed(&upf, Way::Uplink, &sent, 15, 85);
     // Without the lower one, the higher one still has room for 1,000 - 480 octets.
     let request = with(modification(), |request| {
         request.remove_qers = vec![RemoveQer { id: QerId(2) }];
@@ -212,7 +230,7 @@ fn a_packet_keeps_to_all_its_rates() {
     let id = upf.id;
     assert_eq!(upf.bench.modify(id, request).cause, Cause::RequestAccepted);
     let sent = sends_uplink(&mut upf, many(100));
-    passed(&upf, &sent, 16, 84);
+    passed(&upf, Way::Uplink, &sent, 16, 84);
 }
 
 #[test]
@@ -220,7 +238,7 @@ fn a_new_rate_counts_at_once() {
     let mut upf = running(RATES);
     let id = upf.id;
     let sent = sends_uplink(&mut upf, many(100));
-    passed(&upf, &sent, 15, 85);
+    passed(&upf, Way::Uplink, &sent, 15, 85);
     let faster = BitRates {
         uplink: 200,
         downlink: 0,
@@ -232,8 +250,8 @@ fn a_new_rate_counts_at_once() {
     wait(&mut upf, 1000);
     // A bit more than one second at the new rate, because the packets before did not use all of the two.
     let sent = sends_uplink(&mut upf, many(9999));
-    passed(&upf, &sent, 843, 9156);
-    upf.drops_downlink(to_phone(), Some(id), DropReason::AboveRate);
+    passed(&upf, Way::Uplink, &sent, 843, 9156);
+    refuses(&mut upf, Way::Downlink, to_phone());
 }
 
 /// The rule can have a window of its own (TS 29.244 §8.2.115).
@@ -245,7 +263,7 @@ fn a_rule_can_say_how_long_to_measure() {
         request.qers = vec![qer];
     });
     let sent = sends_uplink(&mut upf, many(100));
-    passed(&upf, &sent, 3, 97);
+    passed(&upf, Way::Uplink, &sent, 3, 97);
 }
 
 /// What a closed gate drops does not count.
@@ -257,7 +275,7 @@ fn only_what_passes_counts() {
         request.qers = vec![closed];
     });
     let id = upf.id;
-    upf.drops_uplink(&from_phone(), DropReason::GateClosed);
+    upf.stops(Way::Uplink, from_phone());
     let gate = GateStatus {
         uplink_open: true,
         downlink_open: true,
@@ -270,7 +288,7 @@ fn only_what_passes_counts() {
     });
     assert_eq!(upf.bench.modify(id, request).cause, Cause::RequestAccepted);
     let sent = sends_uplink(&mut upf, many(100));
-    passed(&upf, &sent, 15, 85);
+    passed(&upf, Way::Uplink, &sent, 15, 85);
 }
 
 /// Packets that waited for a phone count when they go on, not when they come.
@@ -300,7 +318,10 @@ fn packets_that_waited_keep_to_the_rate() {
         (to, Message::N3(datagram))
     };
     assert_eq!(sent[1..], [to_gnb(20), to_gnb(3)]);
-    let expected = [Event::SessionModified(id), above(&upf, packets(17))];
+    let expected = [
+        Event::SessionModified(id),
+        above(&upf, Way::Downlink, packets(17)),
+    ];
     assert_eq!(upf.bench.events, expected);
 }
 
@@ -310,7 +331,7 @@ fn a_new_rule_starts_anew() {
     let mut upf = running(RATES);
     let id = upf.id;
     let sent = sends_uplink(&mut upf, many(100));
-    passed(&upf, &sent, 15, 85);
+    passed(&upf, Way::Uplink, &sent, 15, 85);
     let remove = with(modification(), |request| {
         request.remove_qers = vec![RemoveQer { id: QerId(1) }];
     });
@@ -321,5 +342,5 @@ fn a_new_rule_starts_anew() {
     });
     assert_eq!(upf.bench.modify(id, create).cause, Cause::RequestAccepted);
     let sent = sends_uplink(&mut upf, many(100));
-    passed(&upf, &sent, 15, 85);
+    passed(&upf, Way::Uplink, &sent, 15, 85);
 }

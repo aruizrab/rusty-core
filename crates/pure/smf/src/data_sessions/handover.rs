@@ -1,6 +1,8 @@
 //! Moves the tunnel of a session to another gNB when its phone moves over N2 (TS 23.502
 //! §4.9.1.3, TS 29.502 §5.2.2.3.4) or moved over Xn (TS 23.502 §4.9.1.2, TS 29.502 §5.2.2.3.3).
 //! Packets go to the old gNB until the phone is at the new one.
+//!
+//! The gNB of a phone can also have them sent to another gNB while the phone stays (TS 23.502 §4.14.1).
 
 use alloc::{boxed::Box, vec::Vec};
 
@@ -8,9 +10,9 @@ use rusty_core_codec::{
     nas::{NasContainer, sm::SmCause},
     ngap::{
         Cause, CauseRadioNetwork, HandoverAcceptedTransfer, HandoverCommandTransfer,
-        HandoverRefusedTransfer, HandoverRequiredTransfer, PathNotSwitchedTransfer,
-        PathSwitchTransfer, PathSwitchedTransfer, SetupFailureTransfer, SetupRequestTransfer,
-        Transfer,
+        HandoverRefusedTransfer, HandoverRequiredTransfer, ModifyConfirmTransfer,
+        ModifyIndicationTransfer, PathNotSwitchedTransfer, PathSwitchTransfer,
+        PathSwitchedTransfer, SetupFailureTransfer, SetupRequestTransfer, Transfer,
     },
     pfcp::Tunnel,
     sbi::nsmf::{Error, FromGnb, HandoverState, SmContextRef, ToGnb, Updated},
@@ -125,7 +127,7 @@ impl Smf {
             return Err(refused(Error::N2SmError));
         };
         let session = self.data_sessions.contexts.get(&id);
-        let session = session.filter(|session| session.stage == Stage::Active);
+        let session = session.filter(|session| session.stage.can_move());
         let for_gnb = session.and_then(|session| session.for_gnb.clone());
         let for_gnb = for_gnb.ok_or_else(|| refused(Error::SystemFailure))?;
         self.set_handover(id, Some(Handover::Preparing { has_direct_path }));
@@ -190,6 +192,8 @@ impl Smf {
     /// Execution, steps 7 to 11: from now on, packets go to the new gNB.
     fn complete_handover(&mut self, id: SmContextRef, update: Asker, ctx: &mut Ctx<'_, Self>) {
         let session = self.data_sessions.contexts.get(&id);
+        let session = session.filter(|session| session.stage.can_move());
+        let is_busy = session.is_some_and(|session| session.stage != Stage::Active);
         let prepared = session.and_then(|session| Some((session.user_plane?, session)));
         let Some((seid, Some(Handover::Prepared { tunnel, .. }))) =
             prepared.map(|(seid, session)| (seid, session.handover.as_deref().copied()))
@@ -198,7 +202,12 @@ impl Smf {
             self.answer_update(update, Err(update_error(Error::SystemFailure)), ctx);
             return self.apply_policy(id, ctx);
         };
-        self.connect(id, seid, tunnel, (update, Way::HandedOver), ctx);
+        let way = Way::HandedOver;
+        if is_busy {
+            self.connect_next(id, (update, tunnel, way), ctx);
+        } else {
+            self.connect(id, seid, tunnel, (update, way), ctx);
+        }
     }
 
     /// The phone moved to another gNB, which got the session from the old one. If the answer is
@@ -216,7 +225,11 @@ impl Smf {
             Some((rules::gnb_tunnel(switch.downlink, switch.flows)?, switched))
         });
         let Some((tunnel, switched)) = accepted else {
-            return self.answer_update(update, Err(not_switched(Error::N2SmError)), ctx);
+            return self.answer_update(
+                update,
+                Err(not_switched(ToGnb::PathNotSwitched, Error::N2SmError)),
+                ctx,
+            );
         };
         let session = self.data_sessions.contexts.get_mut(&id);
         match session.map(|session| (&mut session.stage, session.user_plane)) {
@@ -248,11 +261,45 @@ impl Smf {
                     .data_sessions
                     .contexts
                     .get(&id)
-                    .and_then(|session| session.path_switched(switched));
+                    .and_then(|session| session.for_asking_gnb(Way::Switched(switched)));
                 self.answer_update(update, Ok(Updated { nas: None, gnb }), ctx);
                 self.tell_of_release_soon(id, ctx);
             }
-            _ => self.answer_update(update, Err(not_switched(Error::SystemFailure)), ctx),
+            _ => {
+                let error = not_switched(ToGnb::PathNotSwitched, Error::SystemFailure);
+                self.answer_update(update, Err(error), ctx);
+            }
+        }
+    }
+
+    /// The gNB of the phone wants its packets in another tunnel, which can be that of another gNB
+    /// (TS 23.502 §4.14.1, step 2). If the answer is an error, nothing changes.
+    pub(super) fn move_tunnel(
+        &mut self,
+        id: SmContextRef,
+        update: Asker,
+        transfer: &Transfer,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let wanted = ModifyIndicationTransfer::decode(&transfer.0).ok();
+        let tunnel = wanted.and_then(|wanted| rules::gnb_tunnel(wanted.downlink, wanted.flows));
+        let way = Way::Moved;
+        let Some(tunnel) = tunnel else {
+            return self.answer_update(update, Err(way.refused(Error::N2SmError)), ctx);
+        };
+        let session = self.data_sessions.contexts.get(&id);
+        match session.map(|session| (&session.stage, session.user_plane)) {
+            Some((Stage::Active, Some(seid))) => self.connect(id, seid, tunnel, (update, way), ctx),
+            Some((
+                Stage::Connecting {
+                    then_suspend: None,
+                    then_activate: None,
+                    ..
+                },
+                _,
+            )) => self.connect_next(id, (update, tunnel, way), ctx),
+            // The gNB does not have the session, or not for long.
+            _ => self.answer_update(update, Err(way.refused(Error::SystemFailure)), ctx),
         }
     }
 
@@ -324,8 +371,8 @@ impl Smf {
         };
         let earlier = then_connect.replace(Box::new(next));
         let (then_suspend, then_activate) = (then_suspend.take(), then_activate.take());
-        if let Some(outdated) = earlier.map(|earlier| earlier.0) {
-            self.answer_update(outdated, Err(not_switched(Error::SystemFailure)), ctx);
+        if let Some((outdated, _, way)) = earlier.map(|earlier| *earlier) {
+            self.answer_update(outdated, Err(way.refused(Error::SystemFailure)), ctx);
         }
         if let Some(done) = then_suspend {
             self.answer_update(done, Ok(Updated::default()), ctx);
@@ -337,13 +384,27 @@ impl Smf {
 }
 
 impl DataSession {
-    /// What a gNB gets once the UPF sends packets there. The UPF still has the tunnel that the
-    /// session had from the beginning.
-    pub(super) fn path_switched(&self, switch: Switched) -> Option<ToGnb> {
+    /// What a gNB gets that asked for another tunnel, once the UPF uses it. The UPF still has the
+    /// tunnel that the session had from the beginning.
+    pub(super) fn for_asking_gnb(&self, way: Way) -> Option<ToGnb> {
+        if matches!(way, Way::SetUp | Way::HandedOver) {
+            return None;
+        }
         let Transfer(for_gnb) = self.for_gnb.as_ref()?;
         let SetupRequestTransfer {
-            uplink, security, ..
+            uplink,
+            security,
+            flows,
+            ..
         } = SetupRequestTransfer::decode(for_gnb).ok()?;
+        let Way::Switched(switch) = way else {
+            let transfer = ModifyConfirmTransfer {
+                flows: flows.iter().map(|flow| flow.id).collect(),
+                uplink,
+                failed_flows: Vec::new(),
+            };
+            return transfer.encode().ok().map(ToGnb::TunnelMoved);
+        };
         let transfer = PathSwitchedTransfer {
             uplink: Some(uplink),
             security: security.filter(|_| switch.corrects_security),
@@ -365,13 +426,25 @@ pub(super) fn refused(error: Error) -> NotUpdated {
     }
 }
 
-/// The packets for a phone that has moved cannot follow it. Its new gNB is told so.
-pub(super) fn not_switched(error: Error) -> NotUpdated {
+impl Way {
+    /// It does not happen, and the gNB is told so.
+    pub(super) fn refused(self, error: Error) -> NotUpdated {
+        let answer = match self {
+            Self::Moved => ToGnb::TunnelNotMoved,
+            Self::SetUp | Self::HandedOver | Self::Switched(_) => ToGnb::PathNotSwitched,
+        };
+        not_switched(answer, error)
+    }
+}
+
+/// Packets cannot go through the tunnel that a gNB wants, which is told so. Both answers have the
+/// same content (TS 38.413 §9.3.4.20, §9.3.4.22).
+pub(super) fn not_switched(answer: fn(Transfer) -> ToGnb, error: Error) -> NotUpdated {
     let cause = Cause::RadioNetwork(CauseRadioNetwork::Unspecified);
     let transfer = PathNotSwitchedTransfer { cause };
     NotUpdated {
         // Encoding never fails.
-        gnb: transfer.encode().ok().map(ToGnb::PathNotSwitched),
+        gnb: transfer.encode().ok().map(answer),
         ..update_error(error)
     }
 }

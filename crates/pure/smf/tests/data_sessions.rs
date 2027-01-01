@@ -9,7 +9,7 @@
 #[expect(dead_code, reason = "other tests use the rest")]
 mod common;
 
-use std::{cell::RefCell, collections::BTreeMap, net::Ipv4Addr, rc::Rc, time::Duration};
+use std::{cell::RefCell, net::Ipv4Addr, rc::Rc, time::Duration};
 
 use common::{INTERNET, Network, UDM, UPF, deliver, smf_config};
 use rusty_core_codec::{
@@ -26,9 +26,9 @@ use rusty_core_codec::{
     ngap::{
         self, BearerForwarding, Cause, CauseNas, CauseRadioNetwork, FlowToMove,
         HandoverAcceptedTransfer, HandoverCommandTransfer, HandoverRefusedTransfer,
-        HandoverRequiredTransfer, PathNotSwitchedTransfer, PathSwitchTransfer,
-        PathSwitchedTransfer, ReleaseCommandTransfer, SetupFailureTransfer, SetupRequestTransfer,
-        SetupResponseTransfer, Transfer, TunnelAddress,
+        HandoverRequiredTransfer, ModifyConfirmTransfer, ModifyIndicationTransfer,
+        PathNotSwitchedTransfer, PathSwitchTransfer, PathSwitchedTransfer, ReleaseCommandTransfer,
+        SetupFailureTransfer, SetupRequestTransfer, SetupResponseTransfer, Transfer, TunnelAddress,
     },
     pfcp::{
         self, Addresses, ApplyAction, BitRates, FarId, LocalTunnel, NetworkInstance,
@@ -55,8 +55,12 @@ use rusty_core_node::NodeId;
 use rusty_core_smf::{
     self as smf, AddressRange, Anchor, Command, DataNetwork, Event, Message, NotForwarded, Smf,
 };
-use rusty_core_types::{Dnn, PduSessionId, Qfi, Supi, Teid};
+use rusty_core_types::{Dnn, GnbId, PduSessionId, Qfi, Supi, Teid, collections::BTreeMap};
 use rusty_core_upf as upf;
+
+/// The PCF wants flows for some packets of a session.
+#[path = "data_sessions/flows.rs"]
+mod flows;
 
 /// The PCF decides what a session may do, and changes that.
 #[path = "data_sessions/policy.rs"]
@@ -444,6 +448,7 @@ impl Core {
             gnb,
             user_plane: None,
             handover: None,
+            location: None,
             release: None,
             after: None,
         };
@@ -468,6 +473,7 @@ impl Core {
             gnb: None,
             user_plane: None,
             handover: None,
+            location: None,
             release: Some(ReleaseCause::SliceNotAvailable),
             after: None,
         };
@@ -481,6 +487,7 @@ impl Core {
             gnb: None,
             user_plane: Some(to),
             handover: None,
+            location: None,
             release: None,
             after: None,
         };
@@ -500,6 +507,7 @@ impl Core {
             gnb,
             user_plane: None,
             handover: Some(to),
+            location: None,
             release: None,
             after: None,
         };
@@ -874,6 +882,7 @@ fn a_phone_gets_an_ipv4_session_after_local_policy() {
         supi: supi(1),
         session: number(),
         address: FIRST,
+        flows: vec![],
     };
     assert_eq!(core.reported(), [opened]);
 }
@@ -2307,6 +2316,7 @@ fn a_late_word_about_the_tunnel_does_not_undo_a_later_one() {
         gnb_is_ready(),
         gnb_failed(),
         has_moved(1),
+        wants_tunnel(NEW_GNB, 1),
         FromGnb::NoPathSwitch(Transfer(vec![])),
         FromGnb::LetGo(Transfer(vec![])),
     ];
@@ -2320,12 +2330,20 @@ fn a_late_word_about_the_tunnel_does_not_undo_a_later_one() {
     let before = core.last;
     core.last -= 50;
     for what in late {
-        let is_switch = matches!(what, FromGnb::PathSwitch(_));
+        let (is_switch, is_move) = (
+            matches!(what, FromGnb::PathSwitch(_)),
+            matches!(what, FromGnb::MoveTunnel(_)),
+        );
         core.update_from(AMF, context, None, Some(what));
         let answer = assert_overtaken(&mut core);
         assert_eq!(
             matches!(answer, Some(ToGnb::PathNotSwitched(_))),
             is_switch,
+            "{answer:?}"
+        );
+        assert_eq!(
+            matches!(answer, Some(ToGnb::TunnelNotMoved(_))),
+            is_move,
             "{answer:?}"
         );
     }
@@ -2357,6 +2375,46 @@ fn a_late_handover_does_not_begin_after_its_end() {
     core.last = before;
     core.hand_over(context, HandoverState::Preparing, Some(wants_to_move()))
         .unwrap();
+}
+
+/// The same while the UPF is busy with another tunnel of the old gNB, after each step of a handover.
+#[test]
+fn a_late_word_does_not_disturb_a_handover_while_the_upf_is_busy() {
+    let steps = [
+        (HandoverState::Preparing, Some(wants_to_move())),
+        (HandoverState::Prepared, Some(takes_over(1))),
+        (HandoverState::Completed, None),
+    ];
+    let late: [fn(&mut Core, SmContextRef); 3] = [
+        |core, context| core.update_from(AMF, context, None, Some(wants_tunnel(GNB, 1))),
+        Core::suspend,
+        |core, context| core.say_in_handover(context, HandoverState::Cancelled, None),
+    ];
+    for arrives in late {
+        for moment in 0..steps.len() {
+            let mut core = Core::new();
+            let context = core.opened(1);
+            core.network.fate = common::lose_first(common::MODIFICATION, 1);
+            core.update_from(AMF, context, None, Some(wants_tunnel(GNB, 1)));
+            for (number, (state, said)) in steps.iter().enumerate() {
+                core.last += 100;
+                core.say_in_handover(context, *state, said.clone());
+                if number == moment {
+                    let before = core.last;
+                    core.last -= 50;
+                    arrives(&mut core, context);
+                    core.last = before;
+                }
+            }
+            core.network.run(SECONDS * 15);
+            let answers = core.all_updated();
+            let errors = answers.iter().filter_map(|answer| answer.as_ref().err());
+            let errors: Vec<_> = errors.map(|error| error.error).collect();
+            assert_eq!(errors, [nsmf::Error::TimedOutRequest], "{moment}");
+            assert_eq!(answers.len(), 5);
+            assert_eq!(gnb_of_upf(&core), Some(NEW_GNB), "{moment}");
+        }
+    }
 }
 
 /// A session that is being set up does not move, so the word of its gNB still counts.
@@ -2423,10 +2481,42 @@ fn a_restart_forgets_all_sessions() {
     assert_eq!(answer.unwrap_err().error, nsmf::Error::ContextNotFound);
 }
 
+/// Late packets for the old session must not reach the phone that has the new one.
+#[test]
+fn an_address_does_not_come_again_right_after_a_restart() {
+    let address = |core: &mut Core| {
+        let (_, transfer) = core.offered(1);
+        let Body::EstablishmentAccept(accept) = read(transfer.operation.nas.as_ref()).1 else {
+            panic!("no session");
+        };
+        accept.address.unwrap()
+    };
+    let last = Ipv4Addr::new(10, 45, 255, 254);
+    let mut large = internet();
+    large.anchors[0].addresses = AddressRange::new(FIRST, last).unwrap();
+    let networks = BTreeMap::from([("internet".parse().unwrap(), large)]);
+    let config = smf::Config {
+        networks: [("1".parse().unwrap(), networks)].into(),
+        ..smf_config()
+    };
+    let mut core = Core::with(config.clone());
+    let old = address(&mut core);
+    assert_eq!(old, PduAddress::V4(FIRST));
+    core.network.restart_smf(config, SECONDS * 2);
+    core.network.settle();
+    assert_ne!(address(&mut core), old);
+}
+
 /// Packets for the phone wait, and those from it can still come.
 fn assert_suspended(core: &Core) {
     let waits = ApplyAction::BUFF | ApplyAction::NOCP;
     assert_eq!(core.rules().fars[&FarId(2)].action, waits);
+    assert_eq!(core.rules().fars[&FarId(1)].action, ApplyAction::FORW);
+}
+
+/// Nobody hears of packets for the phone.
+fn assert_drops(core: &Core) {
+    assert_eq!(core.rules().fars[&FarId(2)].action, ApplyAction::DROP);
     assert_eq!(core.rules().fars[&FarId(1)].action, ApplyAction::FORW);
 }
 
@@ -2680,12 +2770,13 @@ fn a_session_stays_if_its_tunnel_does_not_come_back() {
     core.activate(context);
     assert_eq!(core.updated().0, Ok(again(&transfer)));
     assert_eq!(core.gnb_says(context, gnb_failed()), (DONE, vec![]));
-    assert_suspended(&core);
-    // The connection ends before the gNB answers.
+    assert_drops(&core);
+    // The phone may try again. The connection ends before the gNB answers.
     core.activate(context);
     assert_eq!(core.updated().0, Ok(again(&transfer)));
     core.suspend(context);
     assert_eq!(core.updated(), (DONE, vec![]));
+    assert_suspended(&core);
     core.activate(context);
     assert_eq!(core.updated().0, Ok(again(&transfer)));
     core.gnb_says(context, gnb_is_ready()).0.unwrap();
@@ -3079,7 +3170,10 @@ fn a_late_answer_to_a_call_does_not_count_for_the_next_one() {
 fn packets_are_lost_if_the_gnb_does_not_take_the_session() {
     for is_answered in [true, false] {
         let (mut core, context, _) = suspended();
-        for _ in 0..2 {
+        let mut tries = 0;
+        // The AMF hears of them less and less often. The last one is after a gNB took the session.
+        for wait in [10, 20, 40, 60, 60, 10] {
+            let wait = SECONDS * wait;
             assert_eq!(dropped(&data_arrives(&mut core)), 0);
             let call = core.transfer();
             if is_answered {
@@ -3087,11 +3181,119 @@ fn packets_are_lost_if_the_gnb_does_not_take_the_session() {
             }
             assert_eq!(core.gnb_says(context, gnb_failed()), (DONE, vec![]));
             assert_eq!(dropped(&core.network.settle().1), 1);
+            core.network
+                .run(wait.checked_sub(Duration::from_millis(1)).unwrap());
+            assert_drops(&core);
+            assert_eq!(dropped(&data_arrives(&mut core)), 1);
+            core.network.run(Duration::from_millis(1));
+            core.network.settle();
             assert_suspended(&core);
-            core.network.run(SECONDS * 60);
             assert_eq!(core.sent(), []);
+            tries += 1;
+            if tries == 5 {
+                core.activate(context);
+                core.updated().0.unwrap();
+                core.gnb_says(context, gnb_is_ready()).0.unwrap();
+                core.suspend(context);
+                core.updated().0.unwrap();
+            }
         }
     }
+}
+
+/// The AMF says when the phone is at another gNB, which may do better.
+#[test]
+fn packets_can_come_again_as_soon_as_the_phone_is_elsewhere() {
+    let moved = |core: &mut Core, context| {
+        let operation = UpdateSmContext {
+            context,
+            nas: None,
+            gnb: None,
+            user_plane: None,
+            handover: None,
+            location: GnbId::new(2, 24).ok(),
+            release: None,
+            after: None,
+        };
+        core.send_update(AMF, operation);
+    };
+    let (mut core, context, _) = suspended();
+    for is_early in [false, false, true] {
+        core.activate(context);
+        core.updated().0.unwrap();
+        core.update_from(AMF, context, None, Some(gnb_failed()));
+        if !is_early {
+            core.network.settle();
+            assert_drops(&core);
+        }
+        moved(&mut core, context);
+        core.network.settle();
+        assert_suspended(&core);
+        core.sent();
+    }
+    data_arrives(&mut core);
+    core.transfer();
+    // The next wait is a first one again.
+    core.gnb_says(context, gnb_failed()).0.unwrap();
+    core.network.run(SECONDS * 9);
+    assert_drops(&core);
+    core.network.run(SECONDS);
+    core.network.settle();
+    assert_suspended(&core);
+    // It changes nothing for packets that wait, and for a session that the phone already wants back.
+    data_arrives(&mut core);
+    core.transfer();
+    moved(&mut core, context);
+    assert_eq!(core.updated(), (DONE, vec![]));
+    core.gnb_says(context, gnb_failed()).0.unwrap();
+    assert_drops(&core);
+    core.activate(context);
+    core.updated().0.unwrap();
+    moved(&mut core, context);
+    assert_eq!(core.updated(), (DONE, vec![]));
+    assert_drops(&core);
+    core.gnb_says(context, gnb_is_ready()).0.unwrap();
+    moved(&mut core, context);
+    assert_eq!(core.updated(), (DONE, vec![]));
+    assert_eq!(core.rules().fars[&FarId(2)].action, ApplyAction::FORW);
+}
+
+/// The phone was going to another gNB, which can take the session at once. Or the gNB still had the
+/// session, and the AMF has it let go of that one before the next try.
+#[test]
+fn packets_can_come_again_at_once_if_the_next_try_can_work() {
+    for cause in [
+        CauseRadioNetwork::XnHandoverTriggered,
+        CauseRadioNetwork::MultiplePduSessionIdInstances,
+    ] {
+        let (mut core, context, _) = suspended();
+        core.activate(context);
+        core.updated().0.unwrap();
+        let failure = SetupFailureTransfer {
+            cause: Cause::RadioNetwork(cause),
+            diagnostics: None,
+        };
+        let failure = FromGnb::NotSetUp(failure.encode().unwrap());
+        core.gnb_says(context, failure).0.unwrap();
+        assert_suspended(&core);
+        data_arrives(&mut core);
+        assert_eq!(core.transfer().operation.notify, Some(context));
+    }
+}
+
+/// The phone itself may ask while the UPF drops packets for it. The end of that time then changes nothing.
+#[test]
+fn a_phone_can_come_back_while_its_packets_are_dropped() {
+    let (mut core, context, _) = suspended();
+    core.activate(context);
+    core.updated().0.unwrap();
+    core.gnb_says(context, gnb_failed()).0.unwrap();
+    assert_drops(&core);
+    core.activate(context);
+    core.updated().0.unwrap();
+    core.gnb_says(context, gnb_is_ready()).0.unwrap();
+    core.network.run(SECONDS * 60);
+    assert_eq!(core.rules().fars[&FarId(2)].action, ApplyAction::FORW);
 }
 
 /// The UDM is asked at the same time whether the session can stay, and its answer counts too.
@@ -3291,6 +3493,7 @@ fn a_session_without_a_tunnel_does_not_move() {
         gnb: None,
         user_plane: None,
         handover: Some(HandoverState::Cancelled),
+        location: None,
         release: None,
         after: None,
     };
@@ -3459,6 +3662,7 @@ impl Core {
             gnb,
             user_plane: None,
             handover: Some(to),
+            location: None,
             release: None,
             after: None,
         };
@@ -4239,6 +4443,200 @@ fn a_tunnel_that_cannot_follow_stays() {
     assert_eq!(answers[1], DONE);
     let error = answers[0].as_ref().unwrap_err().error;
     assert_eq!(error, nsmf::Error::SystemFailure);
+    assert_suspended(&core);
+}
+
+/// The gNB of the phone wants its packets there, in a tunnel for this flow.
+fn wants_tunnel(address: Ipv4Addr, flow: u8) -> FromGnb {
+    let transfer = ModifyIndicationTransfer {
+        downlink: ngap::Tunnel {
+            address: TunnelAddress::V4(address),
+            teid: if address == GNB { AT_GNB } else { Teid(78) },
+        },
+        flows: vec![Qfi::new(flow).unwrap()],
+    };
+    FromGnb::MoveTunnel(transfer.encode().unwrap())
+}
+
+/// TS 23.502 §4.14.1: another gNB serves the phone too, and then does not any more. The UPF ends the
+/// tunnel before each time.
+#[test]
+fn a_gnb_can_have_packets_sent_to_another_one() {
+    let mut core = Core::new();
+    let (context, transfer) = core.offered(1);
+    core.answer_transfer(&transfer, Ok(Transferred::Initiated));
+    core.gnb_says(context, gnb_is_ready()).0.unwrap();
+    let Some(ToGnb::SetUp(set_up)) = again(&transfer).gnb else {
+        panic!("{transfer:?}");
+    };
+    let confirm = ModifyConfirmTransfer {
+        flows: vec![Qfi::new(1).unwrap()],
+        uplink: SetupRequestTransfer::decode(&set_up.0).unwrap().uplink,
+        failed_flows: Vec::new(),
+    };
+    let answer = Updated {
+        nas: None,
+        gnb: Some(ToGnb::TunnelMoved(confirm.encode().unwrap())),
+    };
+    for (to, ended) in [(NEW_GNB, AT_GNB), (GNB, Teid(78))] {
+        let said = core.gnb_says(context, wants_tunnel(to, 1));
+        assert_eq!(said, (Ok(answer.clone()), vec![]));
+        assert_eq!(gnb_of_upf(&core), Some(to));
+        assert_eq!(ended_tunnels(&mut core), [ended]);
+    }
+}
+
+/// The gNB changes its mind before the UPF has answered. Then the connection ends.
+#[test]
+fn a_gnb_can_want_another_tunnel_soon() {
+    let mut core = Core::new();
+    let context = core.opened(1);
+    core.network.fate = common::lose_first(common::MODIFICATION, 1);
+    let wants = |core: &mut Core, address| {
+        core.update_from(AMF, context, None, Some(wants_tunnel(address, 1)));
+        RequestId(core.last)
+    };
+    let first = wants(&mut core, NEW_GNB);
+    let second = wants(&mut core, NEW_GNB);
+    let last = wants(&mut core, GNB);
+    assert!(matches!(
+        &core.sent()[..],
+        [(_, Message::Nsmf(nsmf::Message::UpdateSmContextResponse(response)))]
+            if response.id == second && is_not_moved(&response.result)
+    ));
+    core.network.run(SECONDS * 15);
+    let answers = core.sent().into_iter().map(|(_, message)| match message {
+        Message::Nsmf(nsmf::Message::UpdateSmContextResponse(response)) => {
+            assert!(matches!(
+                response.result.unwrap().gnb,
+                Some(ToGnb::TunnelMoved(_))
+            ));
+            response.id
+        }
+        other => panic!("{other:?}"),
+    });
+    assert_eq!(answers.collect::<Vec<_>>(), [first, last]);
+    assert_eq!(gnb_of_upf(&core), Some(GNB));
+
+    core.network.fate = common::lose_first(common::MODIFICATION, 1);
+    wants(&mut core, NEW_GNB);
+    core.suspend(context);
+    let late = wants(&mut core, GNB);
+    assert!(matches!(
+        &core.sent()[..],
+        [(_, Message::Nsmf(nsmf::Message::UpdateSmContextResponse(response)))]
+            if response.id == late && is_not_moved(&response.result)
+    ));
+    core.network.run(SECONDS * 15);
+    assert_suspended(&core);
+}
+
+/// The old gNB wants another tunnel at any time during a handover, and the UPF answers at once or late. The phone
+/// moves with the session, and its packets follow.
+#[test]
+fn another_tunnel_does_not_stop_a_handover() {
+    let third = Ipv4Addr::new(192, 0, 2, 3);
+    let steps = [
+        (HandoverState::Preparing, Some(wants_to_move())),
+        (HandoverState::Prepared, Some(takes_over(1))),
+        (HandoverState::Completed, None),
+    ];
+    for moment in 0..steps.len() {
+        for is_quick in [false, true] {
+            let mut core = Core::new();
+            let context = core.opened(1);
+            for (number, (state, said)) in steps.iter().enumerate() {
+                if number == moment {
+                    core.update_from(AMF, context, None, Some(wants_tunnel(third, 1)));
+                    if is_quick {
+                        core.network.run(SECONDS);
+                    }
+                    core.update_from(AMF, context, None, Some(wants_tunnel(GNB, 1)));
+                }
+                core.say_in_handover(context, *state, said.clone());
+            }
+            core.network.run(SECONDS * 15);
+            let answers = core.all_updated();
+            let refused = answers.iter().filter(|answer| answer.is_err()).count();
+            // The UPF is slow, so the second tunnel is outdated before it gets to that.
+            let outdated = usize::from(!is_quick);
+            assert_eq!((answers.len(), refused), (5, outdated), "{answers:?}");
+            assert_eq!(gnb_of_upf(&core), Some(NEW_GNB), "{moment}");
+        }
+    }
+}
+
+/// While the UPF is busy with the tunnel, the phone loses its connection, comes back, or moves without the
+/// AMF. Then the handover is over, or does not begin.
+#[test]
+fn what_comes_after_another_tunnel_counts() {
+    let busy = |begins: bool| {
+        let mut core = Core::new();
+        let context = core.opened(1);
+        core.network.fate = common::lose_first(common::MODIFICATION, 1);
+        core.update_from(AMF, context, None, Some(wants_tunnel(NEW_GNB, 1)));
+        if begins {
+            core.hand_over(context, HandoverState::Preparing, Some(wants_to_move()))
+                .unwrap();
+            core.hand_over(context, HandoverState::Prepared, Some(takes_over(1)))
+                .unwrap();
+        }
+        (core, context)
+    };
+    let events: [fn(&mut Core, SmContextRef); 3] =
+        [Core::suspend, Core::activate, |core, context| {
+            core.update_from(AMF, context, None, Some(has_moved(1)));
+        }];
+    for happens in events {
+        let (mut core, context) = busy(true);
+        happens(&mut core, context);
+        let answer = core.hand_over(context, HandoverState::Completed, None);
+        assert_eq!(answer.unwrap_err().error, nsmf::Error::SystemFailure);
+
+        let (mut core, context) = busy(false);
+        happens(&mut core, context);
+        let answer = core.hand_over(context, HandoverState::Preparing, Some(wants_to_move()));
+        assert_not_moved(answer, nsmf::Error::SystemFailure);
+    }
+
+    // Nor before the UPF has the first tunnel.
+    let mut core = Core::new();
+    let (context, transfer) = core.offered(1);
+    core.answer_transfer(&transfer, Ok(Transferred::Initiated));
+    core.network.fate = common::lose_first(common::MODIFICATION, 1);
+    core.update_from(AMF, context, None, Some(gnb_is_ready()));
+    let answer = core.hand_over(context, HandoverState::Preparing, Some(wants_to_move()));
+    assert_not_moved(answer, nsmf::Error::SystemFailure);
+}
+
+fn is_not_moved(result: &Result<Updated, UpdateError>) -> bool {
+    let Err(UpdateError {
+        gnb: Some(ToGnb::TunnelNotMoved(transfer)),
+        ..
+    }) = result
+    else {
+        return false;
+    };
+    PathNotSwitchedTransfer::decode(&transfer.0).is_ok()
+}
+
+#[test]
+fn a_gnb_does_not_always_get_the_tunnel_that_it_wants() {
+    let mut core = Core::new();
+    let context = core.opened(1);
+    let garbage = FromGnb::MoveTunnel(Transfer(vec![]));
+    // The session has another flow.
+    for said in [garbage, wants_tunnel(NEW_GNB, 2)] {
+        let (answer, sent) = core.gnb_says(context, said);
+        assert_eq!(sent, []);
+        assert!(is_not_moved(&answer), "{answer:?}");
+        assert_eq!(answer.unwrap_err().error, nsmf::Error::N2SmError);
+    }
+    assert_eq!(gnb_of_upf(&core), Some(GNB));
+
+    let (mut core, context, _) = suspended();
+    let (answer, _) = core.gnb_says(context, wants_tunnel(NEW_GNB, 1));
+    assert!(is_not_moved(&answer), "{answer:?}");
     assert_suspended(&core);
 }
 

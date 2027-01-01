@@ -59,20 +59,26 @@ jobs:
       - run: cargo run --locked -- sim scenarios/crowd.yaml
       - run: cargo run --locked -- sim scenarios/dead-battery.yaml
       - run: cargo run --locked -- sim scenarios/on-the-move.yaml
+      - run: cargo run --locked -- sim scenarios/two-gnbs.yaml
       - run: cargo run --locked -- sim scenarios/slices.yaml
       - run: cargo run --locked -- sim scenarios/slice-outages.yaml
       - run: cargo run --locked -- sim scenarios/policy-changes.yaml
+      - run: cargo run --locked -- sim scenarios/contracts.yaml
+      - run: cargo run --locked -- sim scenarios/calls.yaml
+      - run: cargo run --locked -- sim scenarios/included-data.yaml
       - run: cargo run --locked -- sim scenarios/crowded-cell.yaml
       - run: cargo run --locked -- sim scenarios/busy-core.yaml
       - run: cargo run --locked -- sim scenarios/traffic.yaml
       - run: cargo run --locked -- sim scenarios/apps.yaml
       - run: cargo run --locked -- sim scenarios/show.yaml
       - run: cargo run --locked -- sim scenarios/day.yaml
+      - run: cargo run --locked -- sim scenarios/infected-cameras.yaml
       - run: cargo run --locked -- sim scenarios/several-upfs.yaml
       - run: cargo run --locked -- sim scenarios/moving-phones.yaml
       - run: cargo run --locked -- sim scenarios/single-phones.yaml
       - run: cargo run --locked -- sim scenarios/crash-at-handover.yaml
       - run: cargo run --locked -- sim scenarios/faults.yaml
+      - run: cargo run --locked -- sim scenarios/power-cut.yaml
       - run: cargo run --locked -- sim scenarios/misbehaving-phones.yaml
       - run: cargo doc --workspace --all-features --no-deps --locked
         env:

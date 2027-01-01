@@ -5,12 +5,12 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::collections::BTreeMap;
 use std::time::Duration;
 
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
+use rusty_core_types::collections::BTreeMap;
 use rusty_core_ue as ue;
 
 const NETWORK: &str = r#"
@@ -56,7 +56,11 @@ impl Observer<AnyNode> for Log {
 
 /// Runs the network with these keys until the end. Everybody has to get all packets then.
 fn run(rest: &str) -> Log {
-    let yaml = format!("{NETWORK}{rest}");
+    run_in(NETWORK, rest)
+}
+
+fn run_in(network: &str, rest: &str) -> Log {
+    let yaml = format!("{network}{rest}");
     let scenario = Scenario::parse(&yaml).unwrap_or_else(|error| panic!("{yaml}{error:?}"));
     let mut simulation = Simulation::new(&scenario).unwrap();
     let mut log = Log {
@@ -256,4 +260,39 @@ fn nothing_else_changes_the_turns() {
         assert_eq!(after(turns), expected);
         assert_eq!(after(&away.behaves[phone]), expected);
     }
+}
+
+/// A phone is about to send when its turn ends, but has no connection yet. It still does.
+#[test]
+fn what_waits_for_a_connection_outlasts_the_turn() {
+    let town = r#"tracking_area: "000001""#;
+    let network = NETWORK.replace(town, &format!("{town}, inactivity_timer: 5s"));
+    let log = run_in(
+        &network,
+        r#"
+starts_at: "10:00"
+groups:
+  people:
+    count: 1
+    first_supi: imsi-999700000001001
+    gnbs: [town]
+    open_session_after: 1s
+    behaviors:
+      work: {traffic: {mail: {every: 58800ms, uplink: {packets: 1, octets: 100}}}}
+      rest: {}
+    habits:
+      morning: {from: "10:00", spend: {work: "100%"}}
+      later: {from: "10:01", spend: {rest: "100%"}}
+timeline:
+  join: {at: 0s, who: people, do: register}
+  slow: {at: 30s, who: {interface: n2}, do: delay, by: 200ms}
+stop: {at: 120s}
+"#,
+    );
+    let sent: Vec<_> = log.sent["people-1"].iter().map(|(at, _)| *at).collect();
+    let minute = Duration::from_mins(1);
+    assert!(
+        matches!(sent[..], [at] if (minute..minute + Duration::from_secs(1)).contains(&at)),
+        "{sent:?}"
+    );
 }

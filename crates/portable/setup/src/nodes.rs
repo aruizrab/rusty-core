@@ -17,7 +17,7 @@ use rusty_core_codec::{
 use rusty_core_data_network::{self as data_network, DataNetwork};
 use rusty_core_eir::{self as eir, Eir};
 use rusty_core_gnb::{self as gnb, Downlink, Gnb, Uplink};
-use rusty_core_node::{Ctx, HideKeys, Input, Node, NodeId};
+use rusty_core_node::{Ctx, Effect, HideKeys, Input, Node, NodeId};
 use rusty_core_nssf::{self as nssf, Nssf};
 use rusty_core_pcf::{self as pcf, Pcf};
 use rusty_core_smf::{self as smf, Smf};
@@ -119,7 +119,7 @@ pub enum Message {
     /// What the operator of the NSSF makes it do.
     NssfCommand(nssf::Command),
     /// What the operator of the PCF makes it do.
-    PcfCommand(pcf::Command),
+    PcfCommand(Box<pcf::Command>),
     /// What the operator of a gNB makes it do.
     GnbCommand(gnb::Command),
 }
@@ -148,6 +148,7 @@ impl HideKeys for Message {
             Self::Nausf(message) => Self::Nausf(Box::new(message.without_keys())),
             Self::Nnssf(message) => Self::Nnssf(Box::new(message.without_keys())),
             Self::Npcf(message) => Self::Npcf(Box::new(message.without_keys())),
+            Self::PcfCommand(command) => Self::PcfCommand(Box::new(command.without_keys())),
             Self::Neir(message) => Self::Neir(message.without_keys()),
             Self::Nsmf(message) => Self::Nsmf(Box::new(message.without_keys())),
             Self::Nudm(message) => Self::Nudm(Box::new(message.without_keys())),
@@ -189,23 +190,6 @@ impl HideKeys for Message {
                     areas: _,
                     except: _,
                 },
-            )
-            | Self::PcfCommand(
-                pcf::Command::Change {
-                    slice: _,
-                    change:
-                        pcf::Change {
-                            uplink: _,
-                            downlink: _,
-                            five_qi: _,
-                        },
-                }
-                | pcf::Command::Revert { slice: _ }
-                | pcf::Command::LimitPhones(pcf::Limit {
-                    uplink: _,
-                    downlink: _,
-                })
-                | pcf::Command::EndLimit,
             )
             | Self::GnbCommand(
                 gnb::Command::AddNeighbor {
@@ -262,6 +246,8 @@ pub enum Timer {
     Amf(amf::Timer),
     /// A timer of the AUSF.
     Ausf(ausf::Timer),
+    /// A timer of the PCF.
+    Pcf(pcf::Timer),
     /// A timer of the SMF.
     Smf(smf::Timer),
     /// A timer of the UPF.
@@ -315,6 +301,11 @@ pub enum Event {
     Limit(LimitEvent),
 }
 
+const _: () = assert!(
+    size_of::<Effect<Message, Timer, Event>>() <= 128,
+    "the compiler calls a function to copy it, each time that a node does something"
+);
+
 impl Node for AnyNode {
     type Message = Message;
     type Timer = Timer;
@@ -325,7 +316,16 @@ impl Node for AnyNode {
             (Self::Gnb(gnb), Self::Gnb(before)) => gnb.restart_after(before),
             (Self::Nssf(nssf), Self::Nssf(before)) => nssf.restart_after(before),
             (Self::Pcf(pcf), Self::Pcf(before)) => pcf.restart_after(before),
+            (Self::Upf(upf), Self::Upf(before)) => upf.restart_after(before),
             _ => {}
+        }
+    }
+
+    fn start_after(&mut self, before: &Self) {
+        match (self, before) {
+            (Self::Gnb(gnb), Self::Gnb(before)) => gnb.start_after(before),
+            // Only gNBs can be off.
+            (node, before) => node.restart_after(before),
         }
     }
 
@@ -352,7 +352,7 @@ impl Node for AnyNode {
                 }
             }
             Self::Pcf(pcf) => {
-                if let Some(input) = accept(input, to_pcf, |_| None, ctx) {
+                if let Some(input) = accept(input, to_pcf, pcf_timer, ctx) {
                     ctx.delegate(|ctx| pcf.handle(input, ctx));
                 }
             }
@@ -534,7 +534,7 @@ fn to_nssf(message: Message) -> Option<nssf::Message> {
 fn to_pcf(message: Message) -> Option<pcf::Message> {
     match message {
         Message::Npcf(message) => Some(pcf::Message::Npcf(*message)),
-        Message::PcfCommand(command) => Some(pcf::Message::Command(command)),
+        Message::PcfCommand(command) => Some(pcf::Message::Command(*command)),
         Message::N2(_)
         | Message::N2Lost
         | Message::Xn(_)
@@ -742,7 +742,8 @@ fn amf_timer(timer: Timer) -> Option<amf::Timer> {
         | Timer::Upf(_)
         | Timer::Gnb(_)
         | Timer::DataNetwork(_)
-        | Timer::Phone(_) => None,
+        | Timer::Phone(_)
+        | Timer::Pcf(_) => None,
     }
 }
 
@@ -754,7 +755,8 @@ fn ausf_timer(timer: Timer) -> Option<ausf::Timer> {
         | Timer::Upf(_)
         | Timer::Gnb(_)
         | Timer::DataNetwork(_)
-        | Timer::Phone(_) => None,
+        | Timer::Phone(_)
+        | Timer::Pcf(_) => None,
     }
 }
 
@@ -766,7 +768,8 @@ fn smf_timer(timer: Timer) -> Option<smf::Timer> {
         | Timer::Upf(_)
         | Timer::Gnb(_)
         | Timer::DataNetwork(_)
-        | Timer::Phone(_) => None,
+        | Timer::Phone(_)
+        | Timer::Pcf(_) => None,
     }
 }
 
@@ -778,7 +781,8 @@ fn upf_timer(timer: Timer) -> Option<upf::Timer> {
         | Timer::Smf(_)
         | Timer::Gnb(_)
         | Timer::DataNetwork(_)
-        | Timer::Phone(_) => None,
+        | Timer::Phone(_)
+        | Timer::Pcf(_) => None,
     }
 }
 
@@ -790,7 +794,8 @@ fn gnb_timer(timer: Timer) -> Option<gnb::Timer> {
         | Timer::Smf(_)
         | Timer::Upf(_)
         | Timer::DataNetwork(_)
-        | Timer::Phone(_) => None,
+        | Timer::Phone(_)
+        | Timer::Pcf(_) => None,
     }
 }
 
@@ -802,7 +807,8 @@ fn phone_timer(timer: Timer) -> Option<ue::Timer> {
         | Timer::Smf(_)
         | Timer::Upf(_)
         | Timer::DataNetwork(_)
-        | Timer::Gnb(_) => None,
+        | Timer::Gnb(_)
+        | Timer::Pcf(_) => None,
     }
 }
 
@@ -810,6 +816,20 @@ fn data_network_timer(timer: Timer) -> Option<data_network::Timer> {
     match timer {
         Timer::DataNetwork(timer) => Some(timer),
         Timer::Amf(_)
+        | Timer::Ausf(_)
+        | Timer::Smf(_)
+        | Timer::Upf(_)
+        | Timer::Gnb(_)
+        | Timer::Phone(_)
+        | Timer::Pcf(_) => None,
+    }
+}
+
+fn pcf_timer(timer: Timer) -> Option<pcf::Timer> {
+    match timer {
+        Timer::Pcf(timer) => Some(timer),
+        Timer::Amf(_)
+        | Timer::DataNetwork(_)
         | Timer::Ausf(_)
         | Timer::Smf(_)
         | Timer::Upf(_)
@@ -860,13 +880,19 @@ fn downlink_to_phone(downlink: Downlink) -> ue::Downlink {
         },
         Downlink::SecondServes(sessions) => ue::Downlink::SecondServes(sessions),
         Downlink::LeaveSecond => ue::Downlink::LeaveSecond,
+        Downlink::Silence => ue::Downlink::Silence,
+        Downlink::Signal => ue::Downlink::Signal,
         Downlink::Page(identity) => ue::Downlink::Page(identity),
         Downlink::Rest {
             identity,
             update_every,
+            neighbors,
+            chaining_count,
         } => ue::Downlink::Rest {
             identity,
             update_every,
+            neighbors,
+            chaining_count,
         },
         Downlink::CallResting(identity) => ue::Downlink::CallResting(identity),
         Downlink::Resumed => ue::Downlink::Resumed,
@@ -916,13 +942,19 @@ fn downlink_from_phone(downlink: ue::Downlink) -> Downlink {
         },
         ue::Downlink::SecondServes(sessions) => Downlink::SecondServes(sessions),
         ue::Downlink::LeaveSecond => Downlink::LeaveSecond,
+        ue::Downlink::Silence => Downlink::Silence,
+        ue::Downlink::Signal => Downlink::Signal,
         ue::Downlink::Page(identity) => Downlink::Page(identity),
         ue::Downlink::Rest {
             identity,
             update_every,
+            neighbors,
+            chaining_count,
         } => Downlink::Rest {
             identity,
             update_every,
+            neighbors,
+            chaining_count,
         },
         ue::Downlink::CallResting(identity) => Downlink::CallResting(identity),
         ue::Downlink::Resumed => Downlink::Resumed,
@@ -958,6 +990,7 @@ fn uplink_from_phone(uplink: ue::Uplink) -> Uplink {
             packet,
         },
         ue::Uplink::HearsBetter(gnb) => Uplink::HearsBetter(gnb),
+        ue::Uplink::HearsSecond { others, is_weak } => Uplink::HearsSecond { others, is_weak },
         ue::Uplink::Arrive {
             identity,
             code,
@@ -970,8 +1003,13 @@ fn uplink_from_phone(uplink: ue::Uplink) -> Uplink {
         ue::Uplink::UsesSecond { identity } => Uplink::UsesSecond { identity },
         ue::Uplink::LostSecond { identity } => Uplink::LostSecond { identity },
         ue::Uplink::Listen(identity) => Uplink::Listen(identity),
-        ue::Uplink::Resume { identity, cause } => Uplink::Resume {
+        ue::Uplink::Resume {
             identity,
+            cause,
+            code,
+        } => Uplink::Resume {
+            identity,
+            code,
             cause: match cause {
                 ue::ResumeCause::Called => gnb::ResumeCause::Called,
                 ue::ResumeCause::Signaling => gnb::ResumeCause::Signaling,
@@ -979,6 +1017,8 @@ fn uplink_from_phone(uplink: ue::Uplink) -> Uplink {
                 ue::ResumeCause::Update => gnb::ResumeCause::Update,
             },
         },
+        ue::Uplink::ListenForCall(identity) => Uplink::ListenForCall(identity),
+        ue::Uplink::StopListeningForCall(identity) => Uplink::StopListeningForCall(identity),
         ue::Uplink::StopListening(identity) => Uplink::StopListening(identity),
         ue::Uplink::Silence => Uplink::Silence,
         ue::Uplink::Release => Uplink::Release,
@@ -1011,6 +1051,7 @@ fn uplink_to_phone(uplink: Uplink) -> ue::Uplink {
             packet,
         },
         Uplink::HearsBetter(gnb) => ue::Uplink::HearsBetter(gnb),
+        Uplink::HearsSecond { others, is_weak } => ue::Uplink::HearsSecond { others, is_weak },
         Uplink::Arrive {
             identity,
             code,
@@ -1023,8 +1064,13 @@ fn uplink_to_phone(uplink: Uplink) -> ue::Uplink {
         Uplink::UsesSecond { identity } => ue::Uplink::UsesSecond { identity },
         Uplink::LostSecond { identity } => ue::Uplink::LostSecond { identity },
         Uplink::Listen(identity) => ue::Uplink::Listen(identity),
-        Uplink::Resume { identity, cause } => ue::Uplink::Resume {
+        Uplink::Resume {
             identity,
+            cause,
+            code,
+        } => ue::Uplink::Resume {
+            identity,
+            code,
             cause: match cause {
                 gnb::ResumeCause::Called => ue::ResumeCause::Called,
                 gnb::ResumeCause::Signaling => ue::ResumeCause::Signaling,
@@ -1032,6 +1078,8 @@ fn uplink_to_phone(uplink: Uplink) -> ue::Uplink {
                 gnb::ResumeCause::Update => ue::ResumeCause::Update,
             },
         },
+        Uplink::ListenForCall(identity) => ue::Uplink::ListenForCall(identity),
+        Uplink::StopListeningForCall(identity) => ue::Uplink::StopListeningForCall(identity),
         Uplink::StopListening(identity) => ue::Uplink::StopListening(identity),
         Uplink::Silence => ue::Uplink::Silence,
         Uplink::Release => ue::Uplink::Release,
@@ -1098,14 +1146,14 @@ impl From<eir::Message> for Message {
 
 impl From<pcf::Command> for Message {
     fn from(command: pcf::Command) -> Self {
-        Self::PcfCommand(command)
+        Self::PcfCommand(Box::new(command))
     }
 }
 
 impl From<pcf::Message> for Message {
     fn from(message: pcf::Message) -> Self {
         match message {
-            pcf::Message::Command(command) => Self::PcfCommand(command),
+            pcf::Message::Command(command) => Self::PcfCommand(Box::new(command)),
             pcf::Message::Npcf(message) => Self::Npcf(Box::new(message)),
         }
     }
@@ -1220,7 +1268,7 @@ impl From<eir::Timer> for Timer {
 
 impl From<pcf::Timer> for Timer {
     fn from(timer: pcf::Timer) -> Self {
-        match timer {}
+        Self::Pcf(timer)
     }
 }
 

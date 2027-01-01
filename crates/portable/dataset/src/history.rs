@@ -1,13 +1,13 @@
 //! What a recording that starts in the middle of a run has to know of what happened before.
 
-use std::collections::BTreeMap;
 use std::io;
 
 use rusty_core_crypto::Direction;
 use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_node::{EventId, EventKind, NodeId, RunEvent};
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{Event, Message, Simulation, Timer, antennas, nas_ciphering};
+use rusty_core_setup::{Event, Message, Simulation, Timer, nas_ciphering, places};
+use rusty_core_types::collections::BTreeMap;
 
 use crate::decrypt::Decrypter;
 use crate::keys::Authentications;
@@ -44,7 +44,7 @@ impl History {
         let capture = &scenario.capture;
         let has_secrets = capture.export_keys || capture.decrypted_n1;
         Self {
-            rows: Rows::new(simulation.steps.clone(), antennas(scenario)),
+            rows: Rows::new(simulation.steps.clone(), places(scenario)),
             secrets: has_secrets.then(|| Secrets {
                 authentications: Authentications::new(scenario),
                 decrypter: Decrypter::new(nas_ciphering(scenario)),

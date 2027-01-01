@@ -6,7 +6,6 @@
     reason = "each test file uses its own part of this"
 )]
 
-use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::time::Duration;
 
@@ -17,6 +16,7 @@ use rusty_core_sctp::packet::{Builder, Chunk, Init, Packet, Parameter, Parameter
 use rusty_core_sctp::{
     Action, AssociationId, CloseReason, Config, Ctx, Datagram, Endpoint, Event, Message,
 };
+use rusty_core_types::collections::BTreeMap;
 
 pub(crate) const NGAP: u32 = 60;
 pub(crate) const AMF_PORT: u16 = 38412;

@@ -1,17 +1,19 @@
 //! What there is when a recording starts in the middle of a run.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 
 use rusty_core_amf::OnN2;
 use rusty_core_codec::nas::sm::PduAddress;
 use rusty_core_codec::pfcp::Seid;
-use rusty_core_gnb::Tunnels;
+use rusty_core_gnb::{Gnb, OverTwo, Tunnels};
 use rusty_core_node::NodeId;
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{Antenna, AnyNode, Simulation, antennas};
+use rusty_core_setup::{Antenna, AnyNode, Simulation, places};
 use rusty_core_smf::InUpf;
-use rusty_core_types::{PduSessionId, Supi, Teid};
+use rusty_core_types::{
+    Gather as _, PduSessionId, Supi, Teid,
+    collections::{BTreeMap, BTreeSet},
+};
 use rusty_core_ue::Phone;
 use serde::Serialize;
 
@@ -34,6 +36,7 @@ pub(crate) struct Start {
     phones: Vec<PhoneNow>,
     /// Those of all gNBs and the AMF, so a phone can have two while it changes its gNB.
     connections: Vec<Connection>,
+    second_gnbs: Vec<SecondGnb>,
     passed_on: Vec<PassedOn>,
     network_sessions: Vec<NetworkSession>,
 }
@@ -51,6 +54,9 @@ struct OtherNode {
     /// Whether the AMF accepted it. Only of a gNB.
     #[serde(skip_serializing_if = "Option::is_none")]
     ready: Option<bool>,
+    /// Whether it failed and has not started again, so that it has nothing.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    off: bool,
 }
 
 #[derive(Serialize)]
@@ -88,6 +94,22 @@ struct Connection {
     #[serde(skip_serializing_if = "Option::is_none")]
     target_ue_xnap_id: Option<u32>,
     /// None if only the AMF has the connection.
+    data_sessions: Vec<OnN3>,
+}
+
+/// What two gNBs have for a phone that uses both, is about to, or did until just now.
+#[derive(Serialize)]
+struct SecondGnb {
+    gnb: String,
+    first_gnb: String,
+    /// Unless neither of them knows who it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    phone: Option<String>,
+    /// What the first and the second gNB call the phone on Xn (TS 38.423 §9.2.3.16).
+    first_ue_xnap_id: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    second_ue_xnap_id: Option<u32>,
+    /// Those that the second gNB has.
     data_sessions: Vec<OnN3>,
 }
 
@@ -154,11 +176,12 @@ struct OnN3 {
     from_gnb_teid: Option<Teid>,
 }
 
-/// An old gNB passes on what still comes for a phone that has left.
+/// A gNB passes on what still comes for a session that another gNB has now.
 #[derive(Serialize)]
 struct PassedOn {
     gnb: String,
-    phone: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    phone: Option<String>,
     gnb_teid: Teid,
     to: String,
     to_teid: Teid,
@@ -175,7 +198,7 @@ impl Start {
                 }
             }
         }
-        let mut antennas = antennas(scenario);
+        let mut antennas = places(scenario).antennas;
         let mut nodes = Vec::new();
         let mut phones = Vec::new();
         for (id, node) in simulation.sim.nodes() {
@@ -190,9 +213,10 @@ impl Start {
                 address: simulation.addresses.get(&id).copied(),
                 antenna: antennas.remove(&id),
                 ready: match node {
-                    AnyNode::Gnb(gnb) => Some(gnb.is_ready()),
+                    AnyNode::Gnb(gnb) => Some(gnb.is_ready() && !simulation.sim.is_off(id)),
                     _ => None,
                 },
+                off: simulation.sim.is_off(id),
             });
         }
         let by_supi: BTreeMap<_, _> = (simulation.sim.nodes())
@@ -200,13 +224,14 @@ impl Start {
                 AnyNode::Phone(phone) => Some((phone.supi(), id)),
                 _ => None,
             })
-            .collect();
+            .gather();
         Self {
             format: FORMAT,
             moment,
             nodes,
             phones,
             connections: connections(simulation, &by_supi),
+            second_gnbs: second_gnbs(simulation),
             passed_on: passed_on(simulation),
             network_sessions: network_sessions(simulation, &by_supi),
         }
@@ -229,10 +254,7 @@ fn connections(simulation: &Simulation, by_supi: &BTreeMap<Supi, NodeId>) -> Vec
     let name = |id| name(simulation, id);
     let mut at_gnbs = BTreeSet::new();
     let mut connections = Vec::new();
-    for (id, node) in simulation.sim.nodes() {
-        let AnyNode::Gnb(gnb) = node else {
-            continue;
-        };
+    for (id, gnb) in gnbs(simulation) {
         for it in gnb.connections() {
             // The gNB does not know at first what the AMF calls it.
             let amf_id = it.amf_id.or_else(|| {
@@ -268,6 +290,41 @@ fn connections(simulation: &Simulation, by_supi: &BTreeMap<Supi, NodeId>) -> Vec
     connections
 }
 
+/// Those that are on. The others have nothing any more.
+fn gnbs(simulation: &Simulation) -> impl Iterator<Item = (NodeId, &Gnb)> {
+    let nodes = simulation.sim.nodes();
+    nodes.filter_map(|(id, node)| match node {
+        AnyNode::Gnb(gnb) if !simulation.sim.is_off(id) => Some((id, &**gnb)),
+        _ => None,
+    })
+}
+
+/// What the first gNBs know, and what the second ones do. One can have let go already what the other still has.
+fn second_gnbs(simulation: &Simulation) -> Vec<SecondGnb> {
+    let mut all = BTreeMap::new();
+    for (first, gnb) in gnbs(simulation) {
+        let phones = gnb.as_first();
+        all.extend(phones.map(|it| ((first, it.other, it.first_id), (it, Vec::new()))));
+    }
+    for (second, gnb) in gnbs(simulation) {
+        for (id, mut it) in gnb.as_second() {
+            let key = (it.other, second, it.first_id);
+            // The phone may not be there yet.
+            it.phone = it.phone.or_else(|| all.get(&key)?.0.phone);
+            all.insert(key, (it, gnb.tunnels(id).map(on_n3).collect()));
+        }
+    }
+    let of_phone = |((first, second, _), (it, data_sessions)): (_, (OverTwo, _))| SecondGnb {
+        gnb: name(simulation, second),
+        first_gnb: name(simulation, first),
+        phone: it.phone.map(|phone| name(simulation, phone)),
+        first_ue_xnap_id: it.first_id.0,
+        second_ue_xnap_id: it.second_id.map(|id| id.0),
+        data_sessions,
+    };
+    all.into_iter().map(of_phone).collect()
+}
+
 fn on_n3(tunnels: Tunnels) -> OnN3 {
     OnN3 {
         number: tunnels.session,
@@ -279,16 +336,14 @@ fn on_n3(tunnels: Tunnels) -> OnN3 {
 
 fn passed_on(simulation: &Simulation) -> Vec<PassedOn> {
     let mut all = Vec::new();
-    for (id, node) in simulation.sim.nodes() {
-        if let AnyNode::Gnb(gnb) = node {
-            all.extend(gnb.passed_on().map(|it| PassedOn {
-                gnb: name(simulation, id),
-                phone: name(simulation, it.phone),
-                gnb_teid: it.tunnel,
-                to: name(simulation, it.to),
-                to_teid: it.next,
-            }));
-        }
+    for (id, gnb) in gnbs(simulation) {
+        all.extend(gnb.passed_on().map(|it| PassedOn {
+            gnb: name(simulation, id),
+            phone: it.phone.map(|phone| name(simulation, phone)),
+            gnb_teid: it.tunnel,
+            to: name(simulation, it.to),
+            to_teid: it.next,
+        }));
     }
     all
 }
@@ -299,7 +354,7 @@ type AtUpfs = BTreeMap<(NodeId, NodeId, Seid), (Option<Ipv4Addr>, OnN4)>;
 fn at_upfs(simulation: &Simulation) -> AtUpfs {
     let by_address: BTreeMap<_, _> = (simulation.addresses.iter())
         .map(|(&id, &address)| (address, id))
-        .collect();
+        .gather();
     let mut sessions = AtUpfs::new();
     for (id, node) in simulation.sim.nodes() {
         let AnyNode::Upf(upf) = node else {

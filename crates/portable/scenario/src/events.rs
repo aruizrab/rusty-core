@@ -28,6 +28,9 @@ pub struct EventPattern {
     /// Where a message is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub interface: Option<EventInterface>,
+    /// Which limit did something.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<EventLimit>,
 }
 
 /// The kinds of events for which a step can wait.
@@ -40,6 +43,44 @@ pub enum SeenKind {
     Received,
     /// The node says that its state changed, or that something went wrong.
     Reported,
+    /// Something in the network got full, or dropped or gave back a message because of that.
+    Limit,
+}
+
+/// The limits, as the event tables call them, but in lower case.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum EventLimit {
+    /// What a cell carries to its phones.
+    Downlink,
+    /// What a cell carries from its phones.
+    Uplink,
+    /// How many phones can be connected to a gNB.
+    Phones,
+    /// A link between a gNB and the AMF.
+    N2,
+    /// A link between a gNB and a UPF.
+    N3,
+    /// A link between the SMF and a UPF.
+    N4,
+    /// A link between a UPF and a data network.
+    N6,
+    /// A link between two gNBs.
+    Xn,
+    /// The messages in a core function.
+    Function,
+    /// The user packets in a UPF.
+    UserPlane,
+    /// The rate of a data session.
+    SessionRate,
+    /// The rate of all data sessions of a phone together.
+    PhoneRate,
+    /// The highest rate of a flow of its own.
+    FlowRate,
+    /// The data that the contract of a phone includes, if the phone is stopped once it is used up.
+    IncludedData,
 }
 
 /// Where a message is, as the event tables call it.
@@ -109,7 +150,7 @@ impl fmt::Display for EventInterface {
 }
 
 /// The kinds of nodes, as far as events and interfaces tell them apart.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
     /// A phone.
     Phone,
@@ -143,6 +184,111 @@ pub struct Reports {
     pub node: Kind,
     /// What its reports are called.
     pub names: &'static [&'static str],
+}
+
+/// The rows that a limit can have in one place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LimitRows {
+    /// The limit.
+    pub limit: EventLimit,
+    /// Where it is.
+    pub node: Kind,
+    /// The other end. `None` if the rows name none.
+    pub peer: Option<Kind>,
+    /// What the rows are called.
+    pub names: &'static [&'static str],
+}
+
+/// Every place where a row of the kind `limit` can be. Some come more than once.
+pub fn limit_rows() -> impl Iterator<Item = LimitRows> {
+    EXCHANGES
+        .iter()
+        .flat_map(|exchange| {
+            let Exchange { from, to, .. } = *exchange;
+            let on = |limit, names| rows(limit, from, Some(to), names);
+            let way = match (exchange.interface, from) {
+                (EventInterface::Radio, Kind::Gnb) => {
+                    Some(on(EventLimit::Downlink, &["Dropped", "Returned"]))
+                }
+                (EventInterface::Radio, _) => Some(rows(
+                    EventLimit::Uplink,
+                    to,
+                    Some(from),
+                    &["Dropped", "Returned"],
+                )),
+                // SCTP sends again what found no room.
+                (EventInterface::N2, _) => Some(on(EventLimit::N2, &["SentAgain", "Full", "Free"])),
+                (EventInterface::Xn, _) => Some(on(
+                    EventLimit::Xn,
+                    &["Dropped", "SentAgain", "Full", "Free"],
+                )),
+                (EventInterface::N3, _) => Some(on(EventLimit::N3, LOSES)),
+                (EventInterface::N4, _) => Some(on(EventLimit::N4, LOSES)),
+                (EventInterface::N6, _) => Some(on(EventLimit::N6, LOSES)),
+                _ => None,
+            };
+            let (limit, is_there) = match exchange.interface {
+                EventInterface::N3 | EventInterface::N6 => (EventLimit::UserPlane, to == Kind::Upf),
+                _ => {
+                    let is_function =
+                        matches!(to, Kind::Upf | Kind::Other(_)) && to != THE_TIMELINE;
+                    (EventLimit::Function, is_function && from != THE_TIMELINE)
+                }
+            };
+            let inside = is_there.then(|| {
+                let lost = rows(limit, to, Some(from), &["Dropped"]);
+                [lost, rows(limit, to, None, CHANGES)]
+            });
+            way.into_iter().chain(inside.into_iter().flatten())
+        })
+        .chain(
+            [EventLimit::Downlink, EventLimit::Uplink, EventLimit::Phones]
+                .map(|limit| rows(limit, Kind::Gnb, None, CHANGES)),
+        )
+        .chain(RATES)
+}
+
+const LOSES: &[&str] = &["Dropped", "Full", "Free"];
+const CHANGES: &[&str] = &["Full", "Free"];
+
+/// Only a gNB knows whose packets they are.
+const RATES: [LimitRows; 7] = [
+    rows(EventLimit::SessionRate, Kind::Phone, None, &["Dropped"]),
+    rows(EventLimit::SessionRate, Kind::Upf, None, &["Dropped"]),
+    rows(EventLimit::IncludedData, Kind::Upf, None, &["Dropped"]),
+    rows(
+        EventLimit::SessionRate,
+        Kind::Gnb,
+        Some(Kind::Phone),
+        &["Dropped"],
+    ),
+    rows(
+        EventLimit::PhoneRate,
+        Kind::Gnb,
+        Some(Kind::Phone),
+        &["Dropped"],
+    ),
+    rows(EventLimit::FlowRate, Kind::Upf, None, &["Dropped"]),
+    rows(
+        EventLimit::FlowRate,
+        Kind::Gnb,
+        Some(Kind::Phone),
+        &["Dropped"],
+    ),
+];
+
+const fn rows(
+    limit: EventLimit,
+    node: Kind,
+    peer: Option<Kind>,
+    names: &'static [&'static str],
+) -> LimitRows {
+    LimitRows {
+        limit,
+        node,
+        peer,
+        names,
+    }
 }
 
 const AMF: Kind = Kind::Other("amf");
@@ -240,13 +386,16 @@ pub const EXCHANGES: &[Exchange] = &[
             "Arrive",
             "Data",
             "HearsBetter",
+            "HearsSecond",
             "Listen",
+            "ListenForCall",
             "LostSecond",
             NOT_SENT,
             "Release",
             "Resume",
             "Silence",
             "StopListening",
+            "StopListeningForCall",
             "UsesSecond",
         ],
     ),
@@ -273,6 +422,8 @@ pub const EXCHANGES: &[Exchange] = &[
             "SecondServes",
             "SessionReady",
             "SessionReleased",
+            "Signal",
+            "Silence",
             "UseSecond",
         ],
     ),
@@ -296,6 +447,7 @@ pub const EXCHANGES: &[Exchange] = &[
             "NgResetAcknowledge",
             "NgSetupRequest",
             "PathSwitchRequest",
+            "PduSessionResourceModifyIndication",
             "PduSessionResourceModifyResponse",
             "PduSessionResourceNotify",
             "PduSessionResourceReleaseResponse",
@@ -330,6 +482,7 @@ pub const EXCHANGES: &[Exchange] = &[
             "Paging",
             "PathSwitchRequestAcknowledge",
             "PathSwitchRequestFailure",
+            "PduSessionResourceModifyConfirm",
             "PduSessionResourceModifyRequest",
             "PduSessionResourceReleaseCommand",
             "PduSessionResourceSetupRequest",
@@ -352,6 +505,10 @@ pub const EXCHANGES: &[Exchange] = &[
             "HandoverPreparationFailure",
             "HandoverRequest",
             "HandoverRequestAcknowledge",
+            "RanPaging",
+            "RetrieveUeContextFailure",
+            "RetrieveUeContextRequest",
+            "RetrieveUeContextResponse",
             "SNodeAdditionRequest",
             "SNodeAdditionRequestAcknowledge",
             "SNodeAdditionRequestReject",
@@ -374,6 +531,7 @@ pub const EXCHANGES: &[Exchange] = &[
             "XnSetupFailure",
             "XnSetupRequest",
             "XnSetupResponse",
+            "XnUAddressIndication",
         ],
     ),
     exchange(EventInterface::N3, Kind::Gnb, Kind::Upf, IN_TUNNELS),
@@ -633,7 +791,17 @@ pub const EXCHANGES: &[Exchange] = &[
         EventInterface::Command,
         THE_TIMELINE,
         THE_PCF,
-        &["Change", "EndLimit", "LimitPhones", "Revert"],
+        &[
+            "AddAllowance",
+            "AddData",
+            "Change",
+            "EndLimit",
+            "LimitPhones",
+            "RenewData",
+            "Revert",
+            "SetFlows",
+            "UseUpData",
+        ],
     ),
     exchange(
         EventInterface::Command,
@@ -820,10 +988,17 @@ pub const REPORTS: &[Reports] = &[
         names: &[
             "AmfRefused",
             "ChangeRefused",
+            "ChangeUnanswered",
+            "DataAdded",
+            "DataTaken",
+            "DataUsedUp",
+            "FlowsChanged",
             "Ignored",
             "LimitEnded",
             "LimitRefused",
+            "LimitUnanswered",
             "PeerRestarted",
+            "PeriodBegan",
             "PhonesLimited",
             "PolicyChanged",
             "PolicyReverted",
@@ -845,12 +1020,9 @@ pub const REPORTS: &[Reports] = &[
     Reports {
         node: Kind::Gnb,
         names: &[
-            "AboveRate",
             "AmfLost",
             "ArrivalRefused",
             "CommandIgnored",
-            "Free",
-            "Full",
             "GuestArrived",
             "GuestChanged",
             "GuestExpected",
@@ -861,6 +1033,8 @@ pub const REPORTS: &[Reports] = &[
             "HandoverNotStarted",
             "HandoverRequested",
             "PacketDropped",
+            "PathMoved",
+            "PathNotMoved",
             "PathSwitched",
             "PhoneArrived",
             "PhoneConnected",
@@ -883,6 +1057,8 @@ pub const REPORTS: &[Reports] = &[
             "ReportedByGnb",
             "Reset",
             "RestingPhoneCalled",
+            "RestingPhoneGone",
+            "RestingPhoneWanted",
             "SecondGnbAdded",
             "SecondGnbChanged",
             "SecondGnbNotAdded",
@@ -916,11 +1092,11 @@ pub const REPORTS: &[Reports] = &[
     Reports {
         node: Kind::Phone,
         names: &[
-            "AboveRate",
             "Behaves",
             "BurstNotSent",
             "BurstSent",
             "CameBack",
+            "CellFound",
             "ChallengeRefused",
             "CoreIsBusy",
             "Deregistered",
@@ -932,6 +1108,7 @@ pub const REPORTS: &[Reports] = &[
             "Misbehaves",
             "Moves",
             "NetworkAuthenticated",
+            "NoCell",
             "NoRoom",
             "NotArrived",
             "NotHeard",
@@ -945,6 +1122,7 @@ pub const REPORTS: &[Reports] = &[
             "PingAnswered",
             "PingNotAnswered",
             "PingNotSent",
+            "RadioLinkFailed",
             "Registered",
             "RegistrationFailed",
             "RegistrationUpdateFailed",

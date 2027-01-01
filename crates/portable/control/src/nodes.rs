@@ -1,10 +1,9 @@
 //! The state of the nodes of a run.
 
-use std::collections::BTreeSet;
-
 use rusty_core_codec::nas::sm::PduAddress;
 use rusty_core_node::NodeId;
 use rusty_core_setup::{AnyNode, Simulation};
+use rusty_core_types::collections::BTreeSet;
 use rusty_core_ue::{DataSession, Phone};
 
 use crate::words::Words;
@@ -90,6 +89,9 @@ fn describe(simulation: &Simulation, id: NodeId, node: &AnyNode) -> api::Node {
         AnyNode::Upf(upf) => Some(api::node::State::Upf(api::UpfState {
             data_sessions: number(upf.sessions().count()),
         })),
+        AnyNode::Gnb(_) if simulation.sim.is_off(id) => {
+            Some(api::node::State::Gnb(api::GnbState::default()))
+        }
         AnyNode::Gnb(gnb) => Some(api::node::State::Gnb(api::GnbState {
             ready: gnb.is_ready(),
             phones: number(gnb.known_phones()),

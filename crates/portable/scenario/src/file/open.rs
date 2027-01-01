@@ -1,19 +1,22 @@
 //! What is added to a scenario while it runs.
 
-use std::collections::{BTreeMap, btree_map::Entry};
 use std::fmt::{self, Display};
 use std::marker::PhantomData;
 use std::time::Duration;
 
-use rusty_core_types::Supi;
+use rusty_core_types::{
+    Gather as _, Supi,
+    collections::{BTreeMap, btree_map::Entry},
+};
 use serde::de::{IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_saphyr::Location;
 
+use super::contracts::ContractFile;
 use super::phones::{PhoneFile, WrittenPhone};
 use super::profiles::{ProfileFile, Profiles, ReadProfiles};
 use super::{
-    File, GroupFile, Problems, StepFile, order, phones, present, read_scenario, read_tree,
+    File, GroupFile, Problems, StepFile, checked, phones, present, read_scenario, read_tree,
     read_type,
 };
 use crate::{Name, Problem, ProfileName, Scenario, spanned::Spanned, yaml::Yaml};
@@ -39,6 +42,9 @@ pub(super) struct PieceFile {
     /// The presets that groups name themselves.
     #[serde(skip)]
     pub(super) presets: Profiles,
+    /// New contracts for new phones and groups. These can also have those of the run.
+    #[serde(default)]
+    pub(super) contracts: Section<Spanned<ContractFile>>,
     /// New groups that are like one of the run. Only a piece can have them.
     #[serde(default)]
     pub(super) copies: Section<CopyFile>,
@@ -132,12 +138,9 @@ impl OpenScenario {
     ///
     /// The same.
     pub fn parse(yaml: &str) -> Result<Self, Vec<Problem>> {
-        let mut file = read_scenario(yaml)?;
-        let mut problems = Problems::default();
-        file.check(&mut problems);
-        order::check(&file, &mut problems);
-        problems.into_result()?;
-        file.numbers = file.timeline.keys().cloned().zip(0..).collect();
+        let (mut file, problems) = read_scenario(yaml)?;
+        checked(&file, problems)?;
+        file.numbers = file.timeline.keys().cloned().zip(0..).gather();
         let lines = lines(yaml);
         Ok(Self { file, lines })
     }
@@ -148,8 +151,8 @@ impl OpenScenario {
         self.file.clone().into_scenario()
     }
 
-    /// Adds a piece of a scenario file with some of the sections `phones`, `profiles`, `groups`
-    /// and `timeline`. Its times count from `now`. It can also have the section `copies`, with new
+    /// Adds a piece of a scenario file with some of the sections `phones`, `contracts`, `profiles`,
+    /// `groups` and `timeline`. Its times count from `now`. It can also have the section `copies`, with new
     /// groups that are like one of the run.
     ///
     /// Everything that is wrong in a file is wrong here too, except that a step can ask for
@@ -176,9 +179,18 @@ impl OpenScenario {
         let mut text = "\n".repeat(usize::try_from(known_lines).unwrap_or(usize::MAX));
         text.push_str(yaml);
         let mut piece = PieceFile::read(&text, &self.file.profiles).map_err(shift_all)?;
-        let mut problems = Problems::default();
+        let nothing_wrong = || Problems {
+            known_lines,
+            ..Problems::default()
+        };
+        let mut problems = nothing_wrong();
         self.file.fill_copies(&mut piece, &mut problems);
+        let new_groups = piece.groups.named.values_mut();
+        self.file.unfold_lists(new_groups, &mut problems);
         piece.move_to(now);
+        for group in piece.groups.named.values_mut() {
+            group.added_at = known_lines;
+        }
 
         self.file.check_new_names(&piece, &mut problems);
         let mut file = self.file.clone();
@@ -191,6 +203,12 @@ impl OpenScenario {
         for (name, preset) in piece.presets {
             file.profiles.entry(name).or_insert(preset);
         }
+        extend(
+            |_, _| "a contract",
+            &mut file.contracts,
+            piece.contracts,
+            &mut problems,
+        );
         let mut new = file.clone();
         new.phones = piece.phones.named.clone();
         new.groups = piece.groups.named.clone();
@@ -215,10 +233,7 @@ impl OpenScenario {
         );
         // With two of one name, other problems would not make sense.
         problems.into_result().map_err(shift_all)?;
-        let mut problems = Problems {
-            known_lines,
-            ..Problems::default()
-        };
+        let mut problems = nothing_wrong();
         if new.phones.is_empty() && new.groups.is_empty() && new_steps == 0 {
             let message = "there is nothing in this, so nothing would happen".to_owned();
             // As for everything outside of this text, `shift` keeps this place.
@@ -232,7 +247,7 @@ impl OpenScenario {
         new.timeline = (file.timeline.iter())
             .filter(|(name, _)| !self.file.timeline.contains_key(*name))
             .map(|(name, step)| (name.clone(), step.clone()))
-            .collect();
+            .gather();
         // Not the order of steps, because nobody knows what state a phone will be in.
         file.check(&mut problems);
         problems.into_result().map_err(shift_all)?;
@@ -266,7 +281,7 @@ fn lines(yaml: &str) -> u64 {
 
 /// Adds `new` to `all`, and reports the names that are there already. `what` says what an old and a new
 /// one with the same name are.
-fn extend<T, N: Ord + Display>(
+fn extend<T, N: Ord + Clone + Display>(
     what: impl Fn(&T, &T) -> &'static str,
     all: &mut BTreeMap<N, T>,
     new: Section<T, N>,

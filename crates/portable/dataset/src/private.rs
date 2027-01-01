@@ -1,12 +1,13 @@
 //! What a recording of phones outside leaves out, so that it can be given away.
 
-use std::collections::{BTreeMap, BTreeSet};
-
 use rusty_core_codec::gtpu;
 use rusty_core_codec::ngap;
 use rusty_core_scenario::LiveCapture;
 use rusty_core_setup::Message;
-use rusty_core_types::{Imsi, Msin, Plmn, SchemeOutput, Suci, Supi};
+use rusty_core_types::{
+    Gather as _, Imsi, Msin, Plmn, SchemeOutput, Suci, Supi,
+    collections::{BTreeMap, BTreeSet},
+};
 
 /// Decides what somebody may read about phones.
 #[derive(Default)]
@@ -106,14 +107,14 @@ pub(crate) struct Names {
 impl Names {
     /// All subscribers belong to `network`.
     fn new(network: Plmn, subscribers: impl IntoIterator<Item = Supi>) -> Self {
-        let subscribers: BTreeSet<_> = subscribers.into_iter().collect();
+        let subscribers: BTreeSet<_> = subscribers.into_iter().gather();
         let numbers = subscribers.iter().filter_map(|supi| {
             let Supi::Imsi(imsi) = supi else {
                 return None;
             };
             Some(number(imsi.msin(network)?))
         });
-        let taken: BTreeSet<_> = numbers.collect();
+        let taken: BTreeSet<_> = numbers.gather();
         let strangers = free_from(0, &taken);
         Self {
             network,

@@ -9,7 +9,7 @@ use core::time::Duration;
 use rusty_core_types::{Random, below, mix};
 use serde::{Deserialize, Serialize};
 
-use crate::App;
+use crate::{App, Misbehavior};
 
 /// What a phone does by itself, and when. It serializes without sharing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,8 +39,11 @@ pub struct Behavior {
     /// How many nanoseconds a turn takes on average. The shorter that is, the longer it takes to find out
     /// where a phone is that did not show its turns for a while.
     pub lasts: u64,
-    /// What it sends and gets meanwhile. Nothing if it rests.
+    /// What it sends and gets meanwhile. Nothing if it rests or misbehaves.
     pub apps: Arc<[App]>,
+    /// How it misbehaves meanwhile, if it does, and the time between two messages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub misbehaves: Option<(Misbehavior, Duration)>,
 }
 
 /// A part of the day.
@@ -102,6 +105,12 @@ impl Habits {
 
     pub(crate) fn part(&self, turn: Turn) -> Option<&Part> {
         self.plan.parts.get(self.place(turn.part))
+    }
+
+    /// Whether the phone misbehaves in some turns, and in one of these ways if any are given.
+    pub(crate) fn misbehave(&self, is_meant: impl Fn(Misbehavior) -> bool) -> bool {
+        let mut ways = self.plan.behaviors.iter().filter_map(|it| it.misbehaves);
+        ways.any(|(how, _)| is_meant(how))
     }
 
     fn count(&self) -> u64 {
@@ -232,6 +241,7 @@ mod tests {
             name: name.into(),
             lasts: minutes * 60_000_000_000,
             apps: Arc::default(),
+            misbehaves: None,
         });
         Arc::new(Plan {
             behaviors: behaviors.into(),

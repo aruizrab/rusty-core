@@ -5,10 +5,10 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::collections::BTreeMap;
 use std::time::Duration;
 
 use rusty_core_scenario::{Growth, OpenScenario, Problem, Scenario, Source, What};
+use rusty_core_types::collections::BTreeMap;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/mixed-group.yaml");
 

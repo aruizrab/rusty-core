@@ -5,16 +5,21 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    time::Duration,
-};
+use std::time::Duration;
 
 use rusty_core_gnb::{self as gnb, Downlink};
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{AnyNode, Between, Event, Message, Simulation, StepEvent, Timer};
+use rusty_core_setup::{
+    AnyNode, Between, Event, Limit, LimitEvent, LinkKind, LinkLimits, Message, NetworkLimits,
+    Simulation, StepEvent, Timer,
+};
 use rusty_core_sim::Sim;
+use rusty_core_types::{
+    Random,
+    collections::{BTreeMap, BTreeSet},
+};
+use rusty_core_upf as upf;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/crowded-cell.yaml");
 /// Its end.
@@ -81,6 +86,8 @@ impl Observer<AnyNode> for Log {
                 let (on, octets) = match message.with_keys() {
                     Message::N2(_) => ("n2", 0),
                     Message::N3(_) => ("n3", 0),
+                    Message::N4(_) => ("n4", 0),
+                    Message::N6(_) => ("n6", 0),
                     Message::Namf(_) | Message::Nausf(_) | Message::Nudm(_) => ("sbi", 0),
                     Message::Downlink(Downlink::Data { packet, .. }) => {
                         ("radio", packet.amount().octets)
@@ -109,7 +116,7 @@ impl Observer<AnyNode> for Log {
                 self.counts.push((event.time, self.here.len()));
             }
             EventKind::Fault {
-                effect: FaultEffect::Restarted,
+                effect: FaultEffect::Restarted | FaultEffect::Failed,
                 ..
             } if is_village => self.here.clear(),
             _ => {}
@@ -204,6 +211,185 @@ fn links_take_time_and_a_step_changes_it() {
     assert_eq!(n2.min(), Some(millis(5)));
 }
 
+/// The example where nothing else than delays makes messages wait.
+fn with_delays(delay: &str) -> String {
+    let from = EXAMPLE.find("limits:\n").unwrap();
+    let to = EXAMPLE.find("\ngnbs:\n").unwrap();
+    let links = ["n2", "n3", "n4", "n6", "sbi"];
+    let links = links.map(|link| format!("    {link}: {{delay: {delay}}}\n"));
+    let start = &EXAMPLE[..from];
+    let own = "    limits:\n      cell: {downlink: 80Mbps, uplink: 5Mbps, phones: 18}\n";
+    let end = EXAMPLE[to..].replace(own, "");
+    let digger = end.find("  # The packets to the phones").unwrap();
+    let capture = end.find("capture:").unwrap();
+    format!(
+        "{start}limits:\n  cell: {{delay: {delay}}}\n  links:\n{}{}\n{}",
+        links.concat(),
+        &end[..digger],
+        &end[capture..]
+    )
+}
+
+/// The same, but every packet for itself.
+fn with_single_packets(yaml: &str) -> String {
+    let yaml = yaml.replace("real_packets: \"10%\"", "real_packets: \"100%\"");
+    yaml.replace("packets: 200", "packets: 10")
+}
+
+/// Single packets so close together that some would overtake others.
+fn with_many_packets(yaml: &str) -> String {
+    let yaml = yaml.replace("{from: 0s, to: 1s}", "{from: 0s, to: 40ms}");
+    let yaml = yaml.replace("packets: 200", "packets: 1");
+    yaml.replace("uplink: {packets: 10", "uplink: {packets: 1")
+}
+
+/// It often falls faster than time passes, so that messages would overtake others if nothing kept their order.
+const LONG_TAIL: &str = "{each_time: {median: 1ms, average: 39ms, at_most: 40ms}}";
+
+impl Log {
+    /// Nothing overtook on this interface, but some messages arrived together with one before them, because
+    /// alone they would have been faster.
+    fn assert_order(&self, on: &str, ends: [&str; 2]) {
+        let mut last = BTreeMap::new();
+        let mut held_up = 0;
+        // In the order in which they arrive.
+        for it in self.on(on, ends) {
+            let (sent, at) = last.entry(&it.ends).or_insert((Time::ZERO, Time::ZERO));
+            assert!(it.sent >= *sent, "{on}: something was overtaken");
+            held_up += u32::from(it.sent > *sent && it.at == *at);
+            (*sent, *at) = (it.sent, it.at);
+        }
+        assert!(held_up > 10, "{on}, {ends:?}: {held_up}");
+    }
+}
+
+#[test]
+fn delays_vary_as_written() {
+    let yaml = with_delays("{each_time: {from: 2ms, to: 8ms}}");
+    let log = run(&with_single_packets(&yaml));
+    for on in ["radio", "n2", "n3", "n4", "n6", "sbi"] {
+        let messages = log.on(on, ["", ""]);
+        let taken: BTreeSet<_> = messages.map(|it| it.at.since(it.sent)).collect();
+        let all = Duration::from_millis(2)..=Duration::from_millis(8);
+        assert!(taken.iter().all(|took| all.contains(took)), "{on}");
+        assert!(taken.len() > 50, "{on}: only {} times", taken.len());
+    }
+}
+
+#[test]
+fn nothing_overtakes_where_only_cells_have_delays_that_vary() {
+    let yaml = with_delays("0s");
+    let yaml = yaml.replace(
+        "cell: {delay: 0s}",
+        &format!("cell: {{delay: {LONG_TAIL}}}"),
+    );
+    run(&with_many_packets(&yaml)).assert_order("radio", ["", ""]);
+}
+
+#[test]
+fn nothing_overtakes_where_only_one_gnb_has_delays_that_vary() {
+    let yaml = with_delays("0s");
+    let area = "    tracking_area: \"000001\"\n";
+    let (start, end) = yaml.rsplit_once(area).unwrap();
+    let own = format!("    limits:\n      links: {{n3: {{delay: {LONG_TAIL}}}}}\n");
+    let log = run(&with_many_packets(&format!("{start}{area}{own}{end}")));
+    log.assert_order("n3", ["village", "upf"]);
+    log.assert_order("n3", ["upf", "village"]);
+    assert!(log.on("n3", ["", "town"]).all(|it| it.at == it.sent));
+}
+
+#[test]
+fn nothing_overtakes_where_only_a_step_makes_a_delay_vary() {
+    let yaml = with_delays("0s");
+    let step = "  jitter: {at: 0s, for: 20s, who: {interface: n3}, do: change_limits, delay: ";
+    let capture = yaml.find("capture:").unwrap();
+    let (start, end) = yaml.split_at(capture);
+    let log = run(&with_many_packets(&format!(
+        "{start}{step}{LONG_TAIL}}}\n{end}"
+    )));
+    log.assert_order("n3", ["", "upf"]);
+    log.assert_order("n3", ["upf", ""]);
+}
+
+#[test]
+fn the_seed_decides_the_delays() {
+    let words = |yaml: &str| {
+        let (mut simulation, mut log) = simulation(yaml);
+        log.events = Some(Vec::new());
+        simulation.sim.run_until(seconds(5), &mut log);
+        log.events.unwrap()
+    };
+    let yaml = with_delays("{each_time: {average: 5ms, at_most: 60ms}}");
+    let same = words(&yaml);
+    assert!(same == words(&yaml), "too many to show");
+    let seed = yaml.lines().find(|line| line.starts_with("seed:")).unwrap();
+    assert!(
+        same != words(&yaml.replacen(seed, "seed: 987", 1)),
+        "too many to show"
+    );
+}
+
+/// Limits that are set later use the seed of the run too.
+#[test]
+fn limits_that_come_later_have_the_same_seed() {
+    let first = |seed: u64| {
+        let yaml = EXAMPLE.replacen("seed: 1", &format!("seed: {seed}"), 1);
+        let (mut simulation, mut log) = simulation(&yaml);
+        let varies = LinkLimits {
+            delay: Random::Uniform {
+                from: 0,
+                to: 100_000_000,
+            },
+            ..LinkLimits::default()
+        };
+        let limits = NetworkLimits {
+            links: [(LinkKind::N2, varies)].into(),
+            ..NetworkLimits::default()
+        };
+        simulation.limit(&limits, Duration::ZERO);
+        simulation.sim.run_until(seconds(2), &mut log);
+        let mut all = log.on("n2", ["", "amf"]);
+        all.next().map(|it| it.at.since(it.sent)).unwrap()
+    };
+    assert_eq!(first(1), first(1));
+    assert_ne!(first(1), first(2));
+}
+
+#[test]
+fn a_step_can_take_a_delay_away() {
+    let step = "at: 3s, for: 5s, who: {interface: n3}, do: change_limits, delay: none";
+    let yaml = with(&[step]);
+    let log = run(&yaml.replace("rate: 1Gbps, delay: 5ms, queue: 2MB", "delay: 5ms"));
+    let fastest = |from, to| {
+        let sent = log
+            .on("n3", ["", ""])
+            .filter(|it| (seconds(from)..seconds(to)).contains(&it.sent));
+        sent.map(|it| it.at.since(it.sent)).min().unwrap()
+    };
+    assert_eq!(fastest(0, 3), Duration::from_millis(5));
+    assert_eq!(fastest(3, 8), Duration::ZERO);
+    assert_eq!(fastest(8, 20), Duration::from_millis(5));
+}
+
+/// The step also makes the delay vary where it did not.
+#[test]
+fn a_step_makes_a_delay_vary() {
+    let step = "at: 2s, for: 5s, who: {interface: n2}, do: change_limits, \
+         delay: {each_time: {from: 20ms, to: 40ms}}";
+    let log = run(&with(&[step]));
+    let during = |from, to| -> BTreeSet<_> {
+        let sent = log
+            .on("n2", ["", ""])
+            .filter(|it| (seconds(from)..seconds(to)).contains(&it.sent));
+        sent.map(|it| it.at.since(it.sent)).collect()
+    };
+    assert_eq!(during(0, 2), [Duration::from_millis(5)].into());
+    let varied = during(2, 7);
+    assert!(varied.len() > 5, "{varied:?}");
+    let all = Duration::from_millis(20)..=Duration::from_millis(40);
+    assert!(varied.iter().all(|took| all.contains(took)), "{varied:?}");
+}
+
 #[test]
 fn calls_between_functions_can_take_time() {
     let sbi = run(&EXAMPLE.replace("  links:\n", "  links:\n    sbi: {delay: 7ms}\n"));
@@ -273,6 +459,14 @@ fn a_gnb_takes_as_many_phones_as_the_step_says() {
     ]));
     assert_eq!(log.most(seconds(10), seconds(15)), 7);
     assert!((8..=18).contains(&log.most(seconds(15), END)));
+
+    // One that is off hears of a change when it starts.
+    let log = run(&with(&[
+        "at: 8s, for: 4s, who: village, do: fail",
+        "at: 9s, who: village, do: change_limits, phones: 7",
+    ]));
+    assert_eq!(log.told, [(12, 7)]);
+    assert_eq!(log.most(seconds(12), END), 7);
 }
 
 /// Like for slices: of several steps, the one that began last counts, and without it the others.
@@ -327,10 +521,197 @@ fn a_step_waits_for_what_a_cell_gives_back() {
     assert_eq!(log.waited_for, log.given_back);
 }
 
+/// It begins in the moment of the row, also if the run was saved before.
+#[test]
+fn a_step_waits_until_something_is_full() {
+    for (event, wanted) in [
+        (
+            "limit: downlink, node: village, name: Full",
+            Limit::Downlink,
+        ),
+        (
+            "limit: downlink, peer: villagers, name: Dropped",
+            Limit::Downlink,
+        ),
+    ] {
+        let step = format!("when: {{kind: limit, {event}}}, who: udm, do: restart");
+        let narrow = "at: 2s, who: village, do: change_limits, downlink: 1Mbps";
+        let yaml = with(&[narrow, &step]);
+        let is_it = |event: &LimitEvent| match event {
+            LimitEvent::Full { limit, .. } | LimitEvent::Dropped { limit, .. } => *limit == wanted,
+            _ => false,
+        };
+        let (mut simulation, mut before) = simulation(&yaml);
+        simulation.sim.run_until(seconds(1), &mut before);
+        let saved = serde_json::to_string(&simulation.sim).unwrap();
+        let mut restored: Sim<AnyNode, Between> = serde_json::from_str(&saved).unwrap();
+        let logs = [&mut simulation.sim, &mut restored].map(|sim| {
+            let mut log = Reaction::default();
+            sim.run_until(END, &mut log);
+            log
+        });
+        for log in &logs {
+            let (began, cause) = log
+                .began
+                .unwrap_or_else(|| panic!("{event} {}", log.limits.len()));
+            let mut rows = log.limits.iter().filter(|(_, id, _)| Some(*id) == cause);
+            let (time, _, event) = rows.next().expect("the row that it waited for");
+            assert!(*time == began && is_it(event), "{event:?}");
+        }
+        assert_eq!(logs[0].began, logs[1].began);
+    }
+}
+
+/// The phones that a gNB takes are a limit too.
+#[test]
+fn a_step_waits_until_no_phone_finds_room() {
+    let step = "when: {kind: limit, limit: phones, name: Full}, who: udm, do: restart";
+    let (mut simulation, _) = simulation(&with(&[step]));
+    let mut log = Reaction::default();
+    simulation.sim.run_until(END, &mut log);
+    assert_eq!(log.began.map(|(_, cause)| cause), log.phones_full.map(Some));
+}
+
+/// So are the rates that the core sets. A phone and a UPF don't name another end, but a gNB does.
+#[test]
+fn a_step_waits_until_a_rate_is_too_low() {
+    for (rate, event, node) in [
+        (
+            "slice: \"1\", session_rate: {uplink: 10kbps}",
+            "limit: session_rate, node: PHONES",
+            "phone",
+        ),
+        (
+            "slice: \"1\", session_rate: {downlink: 10kbps}",
+            "limit: session_rate, node: upf",
+            "upf",
+        ),
+        (
+            "phone_rate: {downlink: 10kbps}",
+            "limit: phone_rate, peer: PHONES, name: Dropped",
+            "gnb",
+        ),
+    ] {
+        let change = format!("at: 2s, who: pcf, do: change_policy, {rate}");
+        let step = format!("when: {{kind: limit, {event}}}, who: udm, do: restart");
+        let step = step.replace("PHONES", "villagers");
+        let yaml = with(&[&change, &step]);
+        let yaml = yaml.replacen("\nnetwork:\n", "\nnetwork:\n  pcf: {}\n", 1);
+        let (mut simulation, _) = simulation(&yaml);
+        let names = &simulation.names;
+        let mut log = Reaction::default();
+        simulation.sim.run_until(END, &mut log);
+        let (_, cause) = log.began.unwrap_or_else(|| panic!("{event}"));
+        let mut dropped = log.above_rates.iter().filter(|(_, kind, phone)| {
+            let phone = phone.map(|phone| &names[&phone]);
+            *kind == node && phone.is_none_or(|phone| phone.starts_with("villagers"))
+        });
+        assert_eq!(dropped.next().map(|(id, ..)| *id), cause, "{event}");
+    }
+}
+
+/// And that of a flow of its own. The gNB drops what is more from the phones, and the UPF what is more for them.
+#[test]
+fn a_step_waits_until_the_rate_of_a_flow_is_too_low() {
+    let example = include_str!("../../../../scenarios/calls.yaml");
+    let example = example.replace(
+        "highest: {uplink: 2Mbps, downlink: 2Mbps}",
+        "highest: {uplink: 1kbps, downlink: 1kbps}",
+    );
+    let example = example.replace(
+        "guaranteed: {uplink: 1Mbps, downlink: 1Mbps}",
+        "guaranteed: {uplink: 1kbps, downlink: 1kbps}",
+    );
+    for (event, node) in [("node: upf", "upf"), ("peer: people", "gnb")] {
+        let step = format!(
+            "\ntimeline:\n  react: {{when: {{kind: limit, limit: flow_rate, {event}}}, who: udm, do: restart}}\n"
+        );
+        let (mut simulation, _) = simulation(&example.replacen("\ntimeline:\n", &step, 1));
+        let mut log = Reaction::default();
+        simulation.sim.run_until(seconds(5), &mut log);
+        let (_, cause) = log.began.unwrap_or_else(|| panic!("{event}"));
+        let mut dropped = log.of_flows.iter().filter(|(_, kind)| *kind == node);
+        assert_eq!(dropped.next().map(|(id, _)| *id), cause, "{event}");
+    }
+}
+
+/// The data of a contract is one too, if it stops the phone.
+#[test]
+fn a_step_waits_until_the_data_of_a_contract_is_used_up() {
+    let step = "\ntimeline:\n  react: {when: {kind: limit, limit: included_data, node: upf, name: \
+                Dropped}, who: udm, do: restart}\n";
+    let example = include_str!("../../../../scenarios/included-data.yaml");
+    let (mut simulation, _) = simulation(&example.replacen("\ntimeline:\n", step, 1));
+    let mut log = Reaction::default();
+    simulation.sim.run_until(seconds(40), &mut log);
+    let (_, cause) = log.began.expect("the data is used up");
+    let stopped = log
+        .above_rates
+        .iter()
+        .find(|(_, kind, _)| *kind == "stopped");
+    assert_eq!(stopped.map(|(id, ..)| *id), cause);
+}
+
+/// What a step waited for.
+#[derive(Default)]
+struct Reaction {
+    /// When the step began that restarts the UDM, and because of what.
+    began: Option<(Time, Option<EventId>)>,
+    limits: Vec<(Time, EventId, LimitEvent)>,
+    phones_full: Option<EventId>,
+    /// The packets above a rate, with the kind of node that dropped them, and the phone if it says so.
+    above_rates: Vec<(EventId, &'static str, Option<NodeId>)>,
+    /// Those above the rate of their flow.
+    of_flows: Vec<(EventId, &'static str)>,
+}
+
+impl Observer<AnyNode> for Reaction {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        match event.kind {
+            EventKind::Reported(Event::Limit(limit)) => {
+                self.limits.push((event.time, event.id, limit.clone()));
+            }
+            EventKind::Reported(Event::Gnb(gnb::Event::Full)) => {
+                self.phones_full.get_or_insert(event.id);
+            }
+            EventKind::Reported(report) if report.is_above_rate() => {
+                match report {
+                    Event::Upf(upf::Event::AboveRate { flow: Some(_), .. }) => {
+                        self.of_flows.push((event.id, "upf"));
+                    }
+                    Event::Gnb(gnb::Event::AboveRate {
+                        rate: gnb::Rate::Flow(_),
+                        ..
+                    }) => self.of_flows.push((event.id, "gnb")),
+                    _ => {}
+                }
+                let (node, phone) = match report {
+                    Event::Phone(_) => ("phone", Some(event.node)),
+                    Event::Gnb(gnb::Event::AboveRate { phone, .. }) => ("gnb", Some(*phone)),
+                    Event::Upf(upf::Event::Stopped { .. }) => ("stopped", None),
+                    _ => ("upf", None),
+                };
+                self.above_rates.push((event.id, node, phone));
+            }
+            EventKind::Reported(Event::Step(StepEvent::Began { event: seen, .. }))
+                if seen.is_some() =>
+            {
+                self.began.get_or_insert((event.time, *seen));
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Also while a step holds, and while messages wait.
 #[test]
 fn a_saved_run_goes_on_as_the_original() {
-    let (mut simulation, mut log) = simulation(EXAMPLE);
+    goes_on(EXAMPLE);
+    goes_on(&with_delays("{each_time: {average: 9ms}}"));
+}
+
+fn goes_on(yaml: &str) {
+    let (mut simulation, mut log) = simulation(yaml);
     simulation.sim.run_until(seconds(12), &mut log);
     let saved = serde_json::to_string(&simulation.sim).unwrap();
     let mut restored: Sim<AnyNode, Between> = serde_json::from_str(&saved).unwrap();

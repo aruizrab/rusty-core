@@ -665,6 +665,45 @@ fn an_answer_that_cannot_be_read_ends_the_association() {
     assert_eq!(*lost, smf::Event::SessionLost(session));
 }
 
+/// A copy of a request arrives when the UPF does not know its answer any more.
+#[test]
+fn a_very_late_copy_does_not_leave_a_second_session() {
+    let mut network = associated();
+    let caught = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let copies = std::rc::Rc::clone(&caught);
+    network.fate = Box::new(move |from, octets| {
+        if [ESTABLISHMENT, ESTABLISHMENT + 1].contains(&octets[1]) {
+            copies.borrow_mut().push((from, octets.to_vec()));
+        }
+        vec![Duration::ZERO]
+    });
+    let session = network.establish(new_session()).unwrap();
+    network.settle();
+    network.after(ANSWER_LIFETIME);
+    let [(SMF, request), (UPF, answer)] = &caught.borrow().clone()[..] else {
+        panic!("{caught:?}");
+    };
+    // The same answer again is about the session that works.
+    network.arrive_at_smf(UPF, Datagram(answer.clone()));
+    let (smf, upf) = network.settle();
+    assert_eq!((smf, upf), (vec![smf::Event::Ignored], vec![]));
+
+    let first = network.sessions_of_upf();
+    network.arrive_at_upf(SMF, upf::Message::N4(Datagram(request.clone())));
+    let (smf, upf) = network.settle();
+    assert_eq!(smf, []);
+    let [
+        upf::Event::SessionEstablished(second),
+        upf::Event::SessionDeleted(deleted),
+    ] = upf[..]
+    else {
+        panic!("{upf:?}");
+    };
+    assert_eq!(second, deleted);
+    assert_eq!(network.sessions_of_upf(), first);
+    assert_eq!(network.sessions_of_smf(), [session]);
+}
+
 /// What a test does next.
 #[derive(Clone, Debug)]
 enum Step {
@@ -714,7 +753,7 @@ proptest! {
             let delays = fates.next().unwrap_or_default();
             delays.into_iter().map(Duration::from_millis).collect()
         }));
-        let mut wanted = std::collections::BTreeMap::new();
+        let mut wanted = rusty_core_types::collections::BTreeMap::new();
         for step in steps {
             let sessions = network.sessions_of_smf();
             let pick = |index: prop::sample::Index| {

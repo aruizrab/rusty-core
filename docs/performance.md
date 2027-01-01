@@ -9,7 +9,7 @@ run has little room: on a slow or busy machine it can miss 60 s, as in one of se
 | Target | Nothing recorded | Everything recorded |
 |---|---|---|
 | At most 60 s for 100,000 phones | 19 to 31 s | 42 to 48 s in five of seven runs, 56 and 63 s in the others |
-| At most 1 GiB of memory | 0.88 GiB | 0.91 GiB |
+| At most 1 GiB of memory | 0.84 GiB | 0.86 GiB |
 
 The other two targets are measured without recording:
 
@@ -18,7 +18,7 @@ The other two targets are measured without recording:
 | At least 50,000 messages per second | 150,000 to 250,000, or 80,000 to 130,000 without the calls between core functions |
 | At least 2 million scheduler events per second (inputs that reach a node) | 4.7 to 5.0 million, for the scheduler alone |
 
-Measured on 25 December 2026, the memory a day later, on a shared cloud machine with an Intel Xeon at 2.3 GHz. What else
+Measured on 25 December 2026, the memory on 31 December, on a shared cloud machine with an Intel Xeon at 2.3 GHz. What else
 runs there can make a run half as long again, so the short times are those that say what the
 program needs, and a slower or busy machine can miss 60 s. A run uses one thread, and a second one if it is [recorded](#a-thread-for-the-recording). It ends as
 soon as it can and does not wait for the 60 seconds of virtual time.
@@ -70,13 +70,13 @@ core and the radio.
 
 | | Time | Memory | 100,000 phones |
 |---|---|---|---|
-| Nothing recorded | 190 to 305 µs | 9.3 KiB | 19 to 31 s, 0.88 GiB |
-| Everything recorded | 425 to 635 µs | 9.5 KiB | 42 to 63 s, 0.91 GiB, and 3.6 GB of files |
+| Nothing recorded | 190 to 305 µs | 8.8 KiB | 19 to 31 s, 0.84 GiB |
+| Everything recorded | 425 to 635 µs | 9.0 KiB | 42 to 63 s, 0.86 GiB, and 3.6 GB of files |
 
 Everything means the events in both formats, N1, N2, N3, N4 and the keys. The tables take most of the time that
 recording adds, and nearly all of the space: 2.9 GB as JSONL and 0.2 GB as Parquet. A run
 only writes JSONL if its scenario [asks for it](datasets.md#events), so by default all files together take 0.7 GB. Of the memory,
-3.6 KiB is there before the run starts.
+2.9 KiB is there before the run starts.
 
 The table is older than [#927](https://github.com/aruizrab/rusty-core/issues/927), which took 5 to 10% from the
 time of recorded runs: with 100,000 phones on one machine, 518 to 528 µs for each instead of 576 to 581, and on
@@ -96,9 +96,10 @@ Two things change the time:
   without it.
   musl also copies memory more slowly on x86-64: with one call for each copy, in steps of eight octets, and far
   slower if the copy overlaps what it copies from. So messages between nodes are at most 80 octets, which the
-  compiler copies without a call, and the queue of a run holds only pointers to them. Runs with traffic still take
-  up to 15% more time on x86-64 than with a plain `cargo build` ([#1089](https://github.com/aruizrab/rusty-core/issues/1089)),
-  and no more on ARM64. `scripts/compare-release-build.sh` measures both, and each release does so.
+  compiler copies without a call, and the queue of a run holds only pointers to them. What is due at once
+  waits in a list, because a map moves its entries whenever the first one leaves. So runs with traffic take
+  about as long as with a plain `cargo build` ([#1089](https://github.com/aruizrab/rusty-core/issues/1089)).
+  `scripts/compare-release-build.sh` measures both, and each release does so.
   Compare a release only with another release, and your own build only with another one of your own.
 
 ## Phones that move
@@ -177,6 +178,73 @@ rusty-core batch --seeds 1-24 --jobs 4 scenarios/first-dataset.yaml | tail -n 1
 rusty-core batch --seeds 1-12 --jobs 4 --record runs/many scenarios/first-dataset.yaml | tail -n 1
 ```
 
+## Runs per hour
+
+How many runs a machine makes in an hour follows from the scenario and the machine:
+
+> **Runs per hour = 3600 × runs at once ÷ seconds of one run**
+>
+> **Runs at once** = the processors, or the memory ÷ the memory of one run if that is less
+
+**The seconds of one run** are a sum. Count how often each of these happens in the run, multiply by its microseconds, add
+all up and divide by a million:
+
+| Microseconds for each | `batch` | `batch`, recorded | The same with N2, N3 and N4 | `sim` | `sim`, recorded |
+|---|---|---|---|---|---|
+| The run itself, once | 3,500 | 8,200 | 8,600 | 5,200 | 11,600 |
+| Phone that registers and opens a data session | 210 | 380 | 400 | 300 | 480 |
+| Packet of traffic, in either direction | 3.6 | 11.5 | 14 | 7.5 | 17 |
+| Burst of traffic, in addition to its packets | 3 | 11 | 10 | 7 | 13 |
+| Phone that wakes up after it was [quiet](scenarios.md#quiet-phones) | 75 | 145 | 155 | 120 | 195 |
+| Measurement of a phone with a [place](scenarios.md#movement) | 0.9 | 2.9 | 2.9 | 0.9 | 3.0 |
+| The same, for each gNB in the scenario | 0.05 | 0.06 | 0.06 | 0.05 | 0.06 |
+| Handover | 65 | 135 | 140 | 105 | 175 |
+
+- **Phones:** one that registers again counts again, for example after a restart of the AMF.
+- **Quiet phones:** each time one wakes up, and once more for each of them. They have hardly any handovers.
+- **Packets:** all that phones and hosts send. Phones that [`real_packets`](scenarios.md#traffic) leaves out, such as all of a group with
+  `"0%"`, send one for each burst and direction instead, however large it is. Without that key, no phone is left out.
+- **Measurements:** phones × seconds that they are there × 5, or whatever `measure_every` says. Each gNB costs three to five times
+  as much if the phones share a large area: if gNBs × km² are more than 1.25 × phones, or more than 10,000.
+- **Handovers:** about one for each 60 m that a phone goes, plus five times the way between two measurements. That is for
+  many gNBs about 500 m apart. It is up to 40% more often at 200 m, and half as often at 2 km or with only two gNBs.
+- **Movement is for `urban_macro`.** In one test with movement, a run took 1.6 times as long with `urban_micro` and 1.3 times with
+  `rural_macro`, and phones had twice and 0.6 times as many handovers.
+
+**The memory of one run** is 10 MiB with `batch` and 20 MiB with `sim`, or 75 and 105 MiB if recorded, and 12 KiB for each
+phone, or 16 with a recorded `sim`. The map of the radio adds up to 64 MiB if phones move.
+
+**What makes little difference:** gNBs, if no phone has a place: 200 of them took 2 to 3% longer than one. Time in which nothing
+happens: an hour took as long as a minute, or a quarter longer if recorded. The size of packets, unless they are recorded: with 100
+octets instead of 1,200, a run took a tenth less, or a quarter to a third less if recorded. The table is for large ones.
+
+**An example:** 1,000 phones on 10 gNBs for 10 minutes, each with a burst of 20 packets every 10 seconds, recorded with `batch`. That is
+about 58,000 bursts and 1.16 million packets. So 8,200 + 1,000 × 380 + 1,160,000 × 11.5 + 58,000 × 11 microseconds are 14.4 seconds, and
+four processors make 3600 × 4 ÷ 14.4 = 1,000 runs per hour. Measured: 14.3 seconds. Each run needs 87 MiB, so 350 MiB in all.
+
+**How exact it is:** the script below made up 66 scenarios that the numbers were not fitted to, with 100 to 3,300 phones, 2 to 40
+gNBs, traffic, movement or both. Half of them took at most 7% more or less than it said, 58 at most 20%, and the worst one
+was off by 54%, with fast phones between only two gNBs. The [reference batch](https://github.com/aruizrab/rusty-core/issues/1048) of our
+weekly trial, with faults and a restart of the AMF, took 4 to 5% less.
+
+- **Your processors have another speed.** Make two runs of yours for each processor, such as `batch --seeds 1-8` on four, and
+  correct the seconds by how far off they are: the time of the batch × processors ÷ runs. Don't time a single recorded run, because
+  it [uses a second processor](#a-thread-for-the-recording) and ends sooner. A processor of a cloud is often only half a core,
+  which this machine does not show.
+- **Runs side by side do not slow each other down** here, with up to four on four processors. We have not measured larger machines.
+- **The disk can be the limit.** The events take about 190 octets for each packet, 220 MB for each run of the example. With N3, the packets
+  themselves [come on top](#recording-traffic). `batch` waits until all of it is on the disk.
+- **`batch` needs less than `sim`,** because `sim` prints a line for each message, also if nobody reads them.
+- Not in the formula: `jsonl`, `profile_b`, [limits of the network](scenarios.md#limits-of-the-network), and what [contracts and policies](scenarios.md#policies-that-change) do.
+
+Measured on 31 December 2026 with the downloaded v0.5.0 for x86-64, on a shared cloud machine with 4 processors, an Intel Xeon. For
+v0.4.0, phones, packets and movement cost the same within 10%. To measure another version or machine, in
+[a clone](../CONTRIBUTING.md#build-and-run):
+
+```sh
+scripts/measure-runs.py path/to/rusty-core --only batch,batch-events
+```
+
 ## A thread for the recording
 
 If there is a second processor, `sim`, `play` and `run` write the recording on a thread of its own, and
@@ -239,9 +307,11 @@ timer. In a real run, the nodes need most of the time, so it delivers about 150,
 
 ## What would have to change
 
-**Memory:** 9% is left when recording. Features that store more for each phone will
-need it. The parts that are there before the run starts, 3.6 KiB per phone, are the next
-candidates.
+**Memory:** 14% is left when recording, which features that store more for each phone will need. Until 31 December 2026
+it was nothing: a phone took 10.46 KiB when recorded, and 9.00 since
+[#1171](https://github.com/aruizrab/rusty-core/issues/1171). The largest maps of the AMF, the SMF, the UPF and the run
+hold pointers now, because half of each map stays empty when phones come one after the other. The parts that are there
+before the run starts, 2.9 KiB per phone, are the next candidates.
 
 **Time:** nothing for the default on the machines that we saw. When a run is recorded, most of the
 rest goes to checksums, to the operating system, and to the Parquet file.
@@ -261,12 +331,40 @@ One day later, less copying took another tenth off a recorded run, again for the
 captured packets is used again, hexadecimal digits are written many at a time, and a message
 on N2 is read once for the capture and the tables.
 
-A `BTreeMap` reserves room for eleven entries as soon as it has one. For the few things that
-each phone has, use `SmallMap` from the crate `types` instead. That took a run from 1.78 GiB
-to 0.92 GiB.
+The `BTreeMap` of the standard library reserves room for eleven entries as soon as it has one. A map with
+room for what it holds, for the few things that each phone has, took a run from 1.78 GiB to 0.92 GiB.
 
 An enum is as large as its largest variant. The one for all kinds of nodes was as large as the AMF,
 for each phone too. Now the large ones have memory of their own, which saves 0.9 KiB per phone.
+
+## A map of our own
+
+The compiler writes the code of a `BTreeMap` again for each pair of types, and the core has about 150. This was 27% of
+the code that everybody downloads who opens the core in a browser. So all code uses the `BTreeMap` and `BTreeSet` in
+[`collections`](../crates/pure/types/src/collections/mod.rs) of the crate `types`. They do the same with a third of the code:
+a vector of parts with up to 64 entries, and an index of where each part begins. On 31 December 2026 we compared them with
+those of the standard library, in the same code:
+
+| | Standard library | Ours |
+|---|---|---|
+| Download of the core for browsers, compressed | 1,640,012 octets | 1,502,236 octets |
+| Memory for each of 100,000 phones | 8.80 KiB | 8.16 KiB |
+| Time for each of 100,000 phones, median of 4 runs | 206 µs | 194 µs |
+| Instructions for each recorded phone, which CI limits | 5.046 million | 5.059 million |
+| Scheduler with 100,000 nodes | 5.5 million inputs per second | 5.3 million |
+| Scheduler with a million nodes | 5.2 million inputs per second | 4.7 to 5.0 million |
+| Scheduler with three million nodes | 4.9 million inputs per second | 3.2 million |
+| 1,500 recorded phones in Node.js, median of 5 runs | 7.72 s | 7.78 s |
+
+Three things helped the speed. The first part is in the map itself, so a small map needs one allocation. And the index has copies of
+the keys next to each other. Without them each step of a search read another place of the memory, and a run with 100,000
+phones took 12% longer. When a part becomes empty at the front, as in a queue, its place in the index stays until half of
+the index is like that. Otherwise each part that goes moves the whole index.
+
+With more entries it falls behind, because an entry in the middle of the index moves half of it.
+
+A map that shrinks gives its memory back: two parts next to each other are joined once both are less than a quarter full, and
+a vector with much more room than entries gets a smaller one.
 
 ## Packets of phones in real networks
 

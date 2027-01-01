@@ -197,7 +197,7 @@ attack: {lasts: 2min, misbehave: {do: flood, every: 100ms}}
 The words and keys are those of the steps, without `times`, because the turn says how long it goes on. The turn only
 shows while the timeline wants the phone in the network. Each one writes the `Misbehaves` row of today, which labels
 what follows. When it is over or something else ends it, the phone registers again, if the timeline still wants it
-there. An attack at one certain moment is a step.
+there. An attack at one certain moment is a step, so `change_traffic` cannot choose such a behavior.
 
 ### When something fails
 

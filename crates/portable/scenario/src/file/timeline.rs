@@ -1,32 +1,36 @@
 //! The section `timeline` as written.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::ptr;
 use std::time::Duration;
 
-use rusty_core_types::{Dnn, PduSessionId, Snssai, Tac};
+use rusty_core_codec::session::BitRate;
+use rusty_core_types::{
+    Dnn, Gather as _, PduSessionId, Snssai, Tac,
+    collections::{BTreeMap, BTreeSet},
+};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_saphyr::Location;
 
-use super::functions::{Count, FunctionChangeFile, MakesWait, Room, UserPlaneChangeFile};
-use super::limits::{ChangeFile, Changed, ChangedSchema, Phones, Place, Usual};
+use super::flows::{FlowFile, FlowFiles, into_flows};
+use super::functions::{Count, FunctionChangeFile, Room, UserPlaneChangeFile};
+use super::limits::{ChangeFile, Changed, ChangedSchema, Delay, Phones, Place, Usual};
 use super::moves::{Nowhere, ToFile};
 use super::radio::{AreaFile, MobilityFile, Points, PositionFile, Speed};
 use super::spread::{StageFile, check_more_than_zero};
 use super::start::{SpanFile, WhenFile, Window, Windows};
 use super::traffic::{self, NewTrafficFile, TrafficFile};
 use super::user_plane::{Gnbs, chosen_server};
-use super::values::{FiveQiNumber, Rate, TacText};
-use super::who::{Known, Link, Members, Names, WhoFile};
+use super::values::{FiveQiNumber, Rate, Size, TacText};
+use super::who::{Filter, Known, Link, Members, Names, WhoFile};
 use super::{
     DEFAULT_SESSION, DnnText, File, NO_XN, Percent, Problems, SliceText, TIMELINE, Time, Word,
     place, present, without_default,
 };
 use crate::{
-    Action, FaultInterface, GroupTraffic, LimitChange, LinkLimits, MessageEffect, MessageFault,
-    Misbehavior, MisbehaviorKind, Name, OpenSession, PhoneRate, Ping, PolicyChange, ProfileName,
-    SessionType, Spread, Step, What, Who, Withdrawal,
+    Action, FaultInterface, FlowChange, GroupTraffic, LimitChange, LinkLimits, MessageEffect,
+    MessageFault, Misbehavior, MisbehaviorKind, Name, OpenSession, PhoneRate, Ping, PolicyChange,
+    ProfileName, SessionType, Spread, Step, What, Who, Withdrawal,
     events::Kind,
     faults::{DATA_NETWORK, EIR, FUNCTIONS, NSSF, PCF, UPF},
     spanned::Spanned,
@@ -35,8 +39,8 @@ use crate::{
 /// The time between two messages of a phone that misbehaves only once does not matter.
 const ONLY_ONCE: Duration = Duration::from_millis(100);
 
-const ENDING: &str = "`vanish`, `change_traffic`, `drop`, `delay`, `change`, `duplicate`, `withdraw_slice`, \
-                      `change_policy` and `change_limits`";
+const ENDING: &str = "`vanish`, `change_traffic`, `fail`, `disconnect`, `drop`, `delay`, `change`, `duplicate`, \
+                      `withdraw_slice`, `change_policy` and `change_limits`";
 
 /// Something that happens.
 #[derive(Clone, Deserialize, JsonSchema)]
@@ -77,9 +81,9 @@ pub(super) struct StepFile {
     /// Whether it is fine if it never begins, because what it waits for does not happen.
     #[serde(default)]
     pub(super) optional: bool,
-    /// Who does it, or to whom it happens: phones, groups of phones, gNBs or core functions by
+    /// Who does it, or to whom it happens: phones, gNBs, groups of either, or core functions by
     /// their names, some of them, or for `drop`, `delay`, `change` and `duplicate` a link. For
-    /// `change_limits` a link, or a gNB for its cell. Only with `each_after`, it can be absent:
+    /// `change_limits` a link, or one gNB for its cell. Only with `each_after`, it can be absent:
     /// then it is for all who did that step.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "WhoFile", transform = without_default)]
@@ -94,9 +98,10 @@ pub(super) struct StepFile {
     #[serde(rename = "do")]
     #[schemars(with = "ActionWord")]
     pub(super) action: Spanned<Word<ActionWord>>,
-    /// After how long it is undone: messages are safe again, a slice comes back, a policy ends, or
-    /// each phone that vanished registers again or has the traffic of before, counted from its own
-    /// turn. It can be a range. Until the end of the run if absent.
+    /// After how long it is undone: messages are safe again, a slice comes back, a policy ends. Each
+    /// phone that vanished registers again or has the traffic of before, each gNB that failed starts
+    /// again, and each that lost its link to the AMF gets it back, counted from its own turn. It can
+    /// be a range. Until the end of the run if absent.
     #[serde(default, rename = "for", deserialize_with = "present")]
     #[schemars(with = "SpanFile", transform = without_default)]
     pub(super) lasts: Option<Spanned<SpanFile>>,
@@ -211,13 +216,12 @@ pub(super) struct StepFile {
         transform = without_default
     )]
     tracking_areas: Option<Spanned<Vec<Spanned<Tac>>>>,
-    /// The most that a data session may send after `change_policy`, or that a cell carries from phones after
-    /// `change_limits`. As before if absent. Only `change_limits` takes a share or `none`.
+    /// The most that a cell carries from phones after `change_limits`: a rate, a share of the usual one, such as "50%",
+    /// or `none`. As before if absent.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "ChangedSchema<Rate>", transform = without_default)]
     uplink: Option<Spanned<Changed<Rate>>>,
-    /// The most that a data session may receive after `change_policy`, or that a cell carries to phones after
-    /// `change_limits`. As before if absent. Only `change_limits` takes a share or `none`.
+    /// The same for what a cell carries to phones.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "ChangedSchema<Rate>", transform = without_default)]
     downlink: Option<Spanned<Changed<Rate>>>,
@@ -228,8 +232,8 @@ pub(super) struct StepFile {
     rate: Option<Spanned<Changed<Rate>>>,
     /// How long everything takes on the link or in the cell after `change_limits`. As before if absent.
     #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "ChangedSchema<Time>", transform = without_default)]
-    delay: Option<Spanned<Changed<Time>>>,
+    #[schemars(with = "ChangedSchema<Delay>", transform = without_default)]
+    delay: Option<Spanned<Changed<Delay>>>,
     /// How much can wait after `change_limits`, for a link or for each phone of a cell, or how many messages for a
     /// function. As before if absent.
     #[serde(default, deserialize_with = "present")]
@@ -258,26 +262,58 @@ pub(super) struct StepFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "FiveQiNumber", transform = without_default)]
     five_qi: Option<Spanned<FiveQiNumber>>,
+    /// The most that each data session of the slice may use after `change_policy`.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "RatesFile", transform = without_default)]
+    session_rate: Option<Spanned<RatesFile>>,
     /// The most that all data sessions of a phone may use together after `change_policy`, for
     /// all phones. In a step without `slice`.
     #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "PhoneRateFile", transform = without_default)]
-    phone_rate: Option<Spanned<PhoneRateFile>>,
+    #[schemars(with = "RatesFile", transform = without_default)]
+    phone_rate: Option<Spanned<RatesFile>>,
+    /// Flows of their own for some streams after `change_policy`, by name. They are added to those of the
+    /// contracts, or replace those with the same name. For the data sessions of the `slice`, or for all
+    /// without it.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "crate::file::SchemaMap<Name, FlowFile>", extend("minProperties" = 1), transform = without_default)]
+    flows: Option<Spanned<FlowFiles>>,
+    /// How much data `add_data` adds, which needs it, or `use_up_data` takes away, which takes all if it is absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Size", transform = without_default)]
+    pub(super) amount: Option<Spanned<Size>>,
 }
 
-/// What a phone may use in both directions. At least one of them.
+/// What a phone or a data session may use in both directions. At least one of them.
 #[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-#[schemars(rename = "PhoneRate")]
-struct PhoneRateFile {
-    /// The most that it may send. As before if absent.
+#[schemars(rename = "Rates")]
+pub(super) struct RatesFile {
+    /// The most that it may send. If absent, this says nothing about it.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Rate", transform = without_default)]
     uplink: Option<Rate>,
-    /// The most that it may receive. As before if absent.
+    /// The most that it may receive. If absent, this says nothing about it.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Rate", transform = without_default)]
     downlink: Option<Rate>,
+}
+
+impl RatesFile {
+    /// Whether it says something about both directions.
+    pub(super) const fn has_both(&self) -> bool {
+        self.uplink.is_some() && self.downlink.is_some()
+    }
+
+    /// Whether it says nothing at all.
+    pub(super) const fn is_empty(&self) -> bool {
+        self.uplink.is_none() && self.downlink.is_none()
+    }
+
+    /// From the phone and to it.
+    pub(super) fn into_rates(self) -> (Option<BitRate>, Option<BitRate>) {
+        let rate = |rate: Option<Rate>| rate.map(|Rate(rate)| rate);
+        (rate(self.uplink), rate(self.downlink))
+    }
 }
 
 /// What a step does.
@@ -315,6 +351,18 @@ pub(super) enum ActionWord {
     /// The gNB of the phone hands it over to another one, whatever the phone hears (TS 23.502
     /// §4.9.1).
     HandOver,
+    /// The phone may use `amount` more than its contract includes, until the period ends. Like the next two, this works
+    /// for phones that are off too.
+    AddData,
+    /// `amount` of the data that the contract includes is gone, or all that is left.
+    UseUpData,
+    /// A new period begins for the data that the contract includes. Later ones keep their times.
+    RenewData,
+    /// A phone that can use two gNBs also uses this one from now on, with all its data sessions, whatever
+    /// it hears (TS 37.340 §10.2.2). If it has a second gNB, this one takes its place (§10.5.2).
+    AddSecondGnb,
+    /// The phone only uses its first gNB from now on (TS 37.340 §10.4.2).
+    ReleaseSecondGnb,
     /// The phone misbehaves: it sends again what it sent before.
     Replay,
     /// The phone misbehaves: it asks to be registered, each time on a new connection, and never
@@ -337,13 +385,17 @@ pub(super) enum ActionWord {
     Duplicate,
     /// The core function or gNB loses its state and starts again at once.
     Restart,
-    /// The N2 association of the gNB is lost.
+    /// The N2 association of the gNB is lost. With `for`, it stays away for that time. Without it, the gNB
+    /// sets it up again at once.
     Disconnect,
+    /// The gNB is off from one moment to the next and tells nobody, as in a power cut. With `for`, it
+    /// starts again after that time, without its state.
+    Fail,
     /// The NSSF says that a slice is not there.
     WithdrawSlice,
     /// The PCF lets the data sessions of a slice do more or less, or treats them in another way.
-    /// Needs at least one of `uplink`, `downlink` and `five_qi`. Or it lets whole phones do more
-    /// or less, with `phone_rate`.
+    /// Needs `session_rate`, `five_qi` or both. Or it lets whole phones do more
+    /// or less, with `phone_rate`, or gives some streams flows of their own, with `flows`.
     ChangePolicy,
     /// A cell or link carries more or less, or a core function is slower or faster. Needs at least one of `downlink`,
     /// `uplink`, `delay`, `queue` and `phones` for a cell, of `rate`, `delay` and `queue` for links, and of `at_once`,
@@ -379,6 +431,11 @@ impl ActionWord {
             | Self::ChangeTraffic
             | Self::ResumeHabits
             | Self::HandOver
+            | Self::AddData
+            | Self::UseUpData
+            | Self::RenewData
+            | Self::AddSecondGnb
+            | Self::ReleaseSecondGnb
             | Self::Replay
             | Self::Flood
             | Self::Malformed
@@ -386,7 +443,7 @@ impl ActionWord {
             | Self::TakeOver => For::Phones,
             Self::Drop | Self::Delay | Self::Change | Self::Duplicate => For::Links,
             Self::Restart => For::Nodes,
-            Self::Disconnect => For::Gnbs,
+            Self::Disconnect | Self::Fail => For::Gnbs,
             Self::WithdrawSlice => For::Function(NSSF),
             Self::ChangePolicy => For::Function(PCF),
             Self::ChangeLimits => For::Limits,
@@ -417,7 +474,10 @@ impl ActionWord {
     /// Whether `for` can undo it.
     const fn can_end(self) -> bool {
         matches!(self, Self::Vanish | Self::ChangeTraffic)
-            || matches!(self.is_for(), For::Links | For::Function(_) | For::Limits)
+            || matches!(
+                self.is_for(),
+                For::Links | For::Gnbs | For::Function(_) | For::Limits
+            )
     }
 }
 
@@ -448,6 +508,11 @@ pub(super) fn time(found: Option<&Spanned<Time>>) -> Option<Duration> {
 }
 
 impl StepFile {
+    /// Whether it changes a rate of data sessions or phones, or gives flows.
+    pub(super) const fn sets_rate(&self) -> bool {
+        self.session_rate.is_some() || self.phone_rate.is_some() || self.flows.is_some()
+    }
+
     pub(super) fn word(&self) -> ActionWord {
         self.action.value.0
     }
@@ -494,13 +559,10 @@ impl StepFile {
         let links = word.is_for() == For::Links;
         let withdraws = word == ActionWord::WithdrawSlice;
         let changes = word == ActionWord::ChangePolicy;
-        let rates = changes || word == ActionWord::ChangeLimits;
-        let of_many = "what phones do, and to `restart` and `disconnect`";
+        let of_many = "what phones do, and to `restart`, `disconnect` and `fail`";
         let of_links = "`drop`, `delay`, `change` and `duplicate`";
         let of_sessions = "`open_session`, `close_session`, `network_close_session` and `ping`";
-        let changing = "`change_policy` and `change_limits`";
         let slices = "`withdraw_slice` and `change_policy`";
-        let policy = "`change_policy`";
         for (key, found, allowed, only) in [
             ("for", place(self.lasts.as_ref()), word.can_end(), ENDING),
             ("gap", place(self.gap.as_ref()), many, of_many),
@@ -516,13 +578,13 @@ impl StepFile {
                 "server",
                 place(self.server.as_ref()),
                 matches!(word, ActionWord::Ping | ActionWord::ChangeTraffic),
-                "`ping`, `change_traffic` and groups",
+                "`ping`, `change_traffic`, and the traffic of phones, groups and profiles",
             ),
             (
                 "traffic",
                 place(self.traffic.as_ref()),
                 word == ActionWord::ChangeTraffic,
-                "`change_traffic` and groups",
+                "`change_traffic`, phones, groups and profiles",
             ),
             (
                 "behavior",
@@ -564,14 +626,11 @@ impl StepFile {
                 withdraws,
                 "`withdraw_slice`",
             ),
-            ("uplink", place(self.uplink.as_ref()), rates, changing),
-            ("downlink", place(self.downlink.as_ref()), rates, changing),
-            ("five_qi", place(self.five_qi.as_ref()), changes, policy),
             (
-                "phone_rate",
-                place(self.phone_rate.as_ref()),
-                changes,
-                policy,
+                "amount",
+                place(self.amount.as_ref()),
+                matches!(word, ActionWord::AddData | ActionWord::UseUpData),
+                "`add_data` and `use_up_data`",
             ),
         ] {
             if let Some(at) = found
@@ -580,7 +639,31 @@ impl StepFile {
                 problems.add(at, format!("`{key}` only belongs to {only}"));
             }
         }
+        self.check_policy_keys(problems);
         self.check_combinations(problems);
+        self.check_amount(problems);
+    }
+
+    /// Reports keys that only a changed policy has.
+    fn check_policy_keys(&self, problems: &mut Problems) {
+        if self.word() == ActionWord::ChangePolicy {
+            return;
+        }
+        let policy = "`change_policy`";
+        for (key, found, only) in [
+            ("session_rate", place(self.session_rate.as_ref()), policy),
+            ("five_qi", place(self.five_qi.as_ref()), policy),
+            ("phone_rate", place(self.phone_rate.as_ref()), policy),
+            (
+                "flows",
+                place(self.flows.as_ref()),
+                "`change_policy` and to contracts",
+            ),
+        ] {
+            if let Some(at) = found {
+                problems.add(at, format!("`{key}` only belongs to {only}"));
+            }
+        }
     }
 
     /// Reports keys that only a changed limit has.
@@ -589,9 +672,16 @@ impl StepFile {
             return;
         }
         for (key, at) in self.limits().keys() {
-            if !matches!(key, "uplink" | "downlink") {
-                problems.add(at, format!("`{key}` only belongs to `change_limits`"));
-            }
+            let is_moved =
+                matches!(key, "uplink" | "downlink") && self.word() == ActionWord::ChangePolicy;
+            let message = if is_moved {
+                format!(
+                    "`change_policy` has this in `session_rate`, such as `session_rate: {{{key}: 10Mbps}}`"
+                )
+            } else {
+                format!("`{key}` only belongs to `change_limits`")
+            };
+            problems.add(at, message);
         }
     }
 
@@ -607,23 +697,28 @@ impl StepFile {
         if word == ActionWord::ChangeTraffic {
             self.check_new_traffic(problems);
         }
-        for rate in [&self.uplink, &self.downlink].into_iter().flatten() {
-            if changes && !matches!(rate.value, Changed::Is(_)) {
-                let message = "`change_policy` needs a rate here, such as 10Mbps".to_owned();
-                problems.add(rate.referenced, message);
+        for rates in [&self.session_rate, &self.phone_rate].into_iter().flatten() {
+            if changes && rates.value.uplink.is_none() && rates.value.downlink.is_none() {
+                let message = "this changes nothing, so add `uplink` or `downlink`";
+                problems.add(rates.referenced, message.to_owned());
             }
         }
-        let rates = self.uplink.is_some() || self.downlink.is_some();
-        let for_sessions = rates || self.five_qi.is_some();
+        // Whoever wrote these has been told where they belong.
+        let is_moved = self.uplink.is_some() || self.downlink.is_some();
+        let for_sessions = self.session_rate.is_some() || self.five_qi.is_some();
         if let Some(rate) = self.phone_rate.as_ref().filter(|_| changes) {
-            if self.slice.is_some() || for_sessions {
+            if self.slice.is_some() || for_sessions || self.flows.is_some() {
                 let message = "`phone_rate` is about all data sessions of a phone, so it needs a \
-                               step without `slice`, `uplink`, `downlink` and `five_qi`";
+                               step without `slice`, `session_rate`, `five_qi` and `flows`";
                 problems.add(rate.referenced, message.to_owned());
             }
-            if rate.value.uplink.is_none() && rate.value.downlink.is_none() {
-                let message = "this changes nothing, so add `uplink` or `downlink`";
-                problems.add(rate.referenced, message.to_owned());
+            return;
+        }
+        if let Some(flows) = self.flows.as_ref().filter(|_| changes) {
+            if for_sessions {
+                let message = "`flows` leaves the ordinary flow of data sessions as it is, so it needs a \
+                               step without `session_rate` and `five_qi`";
+                problems.add(flows.referenced, message.to_owned());
             }
             return;
         }
@@ -631,11 +726,12 @@ impl StepFile {
             problems.add(at, "this step needs the key `slice`".to_owned());
         }
         if changes && self.slice.is_none() {
-            let message = "this step needs the key `slice`, or `phone_rate` for whole phones";
+            let message =
+                "this step needs the key `slice`, `flows`, or `phone_rate` for whole phones";
             problems.add(at, message.to_owned());
         }
-        if changes && !for_sessions {
-            let message = "this changes nothing, so add `uplink`, `downlink` or `five_qi`";
+        if changes && !for_sessions && !is_moved {
+            let message = "this changes nothing, so add `session_rate`, `five_qi` or `flows`";
             problems.add(at, message.to_owned());
         }
     }
@@ -778,11 +874,18 @@ impl StepFile {
                 session: self.session(),
                 server: chosen_server(self.server.clone()),
             }),
+            ActionWord::AddData => Action::AddData(self.amount().unwrap_or_default()),
+            ActionWord::UseUpData => Action::UseUpData(self.amount()),
+            ActionWord::RenewData => Action::RenewData,
             word => word.misbehavior().map_or(Action::Register, misbehave),
         })
     }
 
-    fn limits(&self) -> ChangeFile<'_> {
+    fn amount(&self) -> Option<u64> {
+        self.amount.as_ref().map(|amount| amount.value.0)
+    }
+
+    pub(super) fn limits(&self) -> ChangeFile<'_> {
         ChangeFile {
             downlink: self.downlink.as_ref(),
             uplink: self.uplink.as_ref(),
@@ -800,7 +903,7 @@ impl StepFile {
     }
 
     /// The cell, links or function that it changes, if it does that.
-    fn limited(&self, is_function: impl Fn(&Name) -> bool) -> Option<Place<'_>> {
+    pub(super) fn limited(&self, is_function: impl Fn(&Name) -> bool) -> Option<Place<'_>> {
         if self.word() != ActionWord::ChangeLimits {
             return None;
         }
@@ -816,7 +919,18 @@ impl StepFile {
         })
     }
 
-    fn limit_change(&self, is_function: impl Fn(&Name) -> bool) -> Option<LimitChange> {
+    /// The slice that it is about.
+    pub(super) fn slice(&self) -> Option<Snssai> {
+        self.slice.as_ref().map(|slice| slice.value)
+    }
+
+    /// The flows that `change_policy` gives.
+    pub(super) const fn flows(&self) -> Option<&Spanned<FlowFiles>> {
+        self.flows.as_ref()
+    }
+
+    /// What it changes, if it does that. `None` too if something is missing.
+    pub(super) fn limit_change(&self, is_function: impl Fn(&Name) -> bool) -> Option<LimitChange> {
         let limits = self.limits();
         Some(match self.limited(is_function)? {
             Place::Cell(gnb) => LimitChange::Cell {
@@ -881,6 +995,11 @@ impl StepFile {
                 who: who?,
                 to: gnb?,
             },
+            For::Phones if word == ActionWord::AddSecondGnb => What::AddSecondGnb {
+                who: who?,
+                gnb: gnb?,
+            },
+            For::Phones if word == ActionWord::ReleaseSecondGnb => What::ReleaseSecondGnb(who?),
             For::Phones => What::Phones {
                 who: who?,
                 action: action?,
@@ -898,26 +1017,35 @@ impl StepFile {
                 })
             }
             For::Nodes => What::Restart(who?),
+            For::Gnbs if word == ActionWord::Fail => What::Fail(who?),
             For::Gnbs => What::Disconnect(who?),
             For::Function(NSSF) => What::WithdrawSlice(Withdrawal {
                 slice: slice?,
                 tracking_areas: self.tracking_areas.map(|areas| {
                     let areas = areas.value.into_iter().map(|area| area.value);
-                    areas.collect()
+                    areas.gather()
                 }),
             }),
-            For::Function(_) => match self.phone_rate {
-                Some(rate) => What::ChangePhoneRate(PhoneRate {
-                    uplink: rate.value.uplink.map(|Rate(rate)| rate),
-                    downlink: rate.value.downlink.map(|Rate(rate)| rate),
-                }),
-                None => What::ChangePolicy(PolicyChange {
-                    slice: slice?,
-                    uplink: self.uplink.and_then(|rate| rate.value.value()),
-                    downlink: self.downlink.and_then(|rate| rate.value.value()),
-                    five_qi: self.five_qi.map(|number| number.value.0),
-                }),
-            },
+            For::Function(_) => {
+                if let Some(rates) = self.phone_rate {
+                    let (uplink, downlink) = rates.value.into_rates();
+                    What::ChangePhoneRate(PhoneRate { uplink, downlink })
+                } else if let Some(flows) = self.flows {
+                    What::ChangeFlows(FlowChange {
+                        slice,
+                        flows: into_flows(flows.value),
+                    })
+                } else {
+                    let rates = self.session_rate.map(|rates| rates.value.into_rates());
+                    let (uplink, downlink) = rates.unwrap_or_default();
+                    What::ChangePolicy(PolicyChange {
+                        slice: slice?,
+                        uplink,
+                        downlink,
+                        five_qi: self.five_qi.map(|number| number.value.0),
+                    })
+                }
+            }
         };
         Some(Step {
             start,
@@ -1009,6 +1137,7 @@ impl File {
             }
         }
         self.check_limit_steps(problems);
+        self.check_data_steps(problems);
     }
 
     /// Reports a behavior that is not in the profile of everybody who could be told to do it.
@@ -1031,7 +1160,7 @@ impl File {
         let key = (ptr::from_ref(members), &behavior.value);
         let without = known.entry(key).or_insert_with(|| {
             members.present().find_map(|who| {
-                let portions = self.portions_of(who, &members.profiles);
+                let portions = self.portions_for(who, &members.filter);
                 let mut there = portions.iter().filter(|portion| portion.count > 0);
                 if portions.is_empty() {
                     return Some(who.to_string());
@@ -1046,9 +1175,24 @@ impl File {
                 })
             })
         });
+        let misbehaves = || {
+            let mut portions =
+                (members.present()).flat_map(|who| self.portions_for(who, &members.filter));
+            portions.any(|portion| {
+                let behaviors = portion.keys.behaviors.as_ref();
+                behaviors.is_some_and(|all| all.value.misbehave_in(&behavior.value))
+            })
+        };
         if let Some(without) = without {
             let message = format!(
                 "everybody who can do this step needs the behavior {}, but {without} does not have it",
+                behavior.value
+            );
+            problems.add(behavior.referenced, message);
+        } else if misbehaves() {
+            let message = format!(
+                "phones misbehave in the behavior {}, and `change_traffic` can only choose traffic. For an attack at \
+                 a certain moment, use a step such as `do: flood`",
                 behavior.value
             );
             problems.add(behavior.referenced, message);
@@ -1059,7 +1203,7 @@ impl File {
     fn opened_sessions(&self) -> BTreeSet<PduSessionId> {
         let steps = self.timeline.values();
         let by_steps = steps.filter(|step| step.word() == ActionWord::OpenSession);
-        let mut opened: BTreeSet<_> = by_steps.map(StepFile::session).collect();
+        let mut opened: BTreeSet<_> = by_steps.map(StepFile::session).gather();
         let profiles = self.profiles.values().map(|profile| &profile.value);
         let mut all = self.groups.values().map(|group| &group.own).chain(profiles);
         if all.any(|keys| keys.open_session_after.is_some()) {
@@ -1082,7 +1226,7 @@ impl File {
         let at = server.map_or(step.action.referenced, |server| server.referenced);
         let server = server.map_or(DATA_NETWORK, |server| server.value.as_str());
         // Whoever is there when the step begins uses one of these.
-        let there = Gnbs::Any(step.chosen_gnbs());
+        let there = Gnbs::Any(self.with_gnbs_of_groups(&step.chosen_gnbs()));
         if let Some(message) = self.why_no_server(server, &there, None) {
             problems.add(at, message);
             return;
@@ -1110,7 +1254,7 @@ impl File {
         let is_sure = members.is_sure;
         let mut why_not = members.of.present().map(|name| {
             let who = self.moving_group_of(name).unwrap_or(name);
-            let slices = self.slices_of(name, &members.of.profiles);
+            let slices = self.slices_of(name, &members.of.filter);
             let mut why_not = slices.into_iter().map(|slice| {
                 let known = known.entry((who, slice, server, is_sure));
                 let why_not = known.or_insert_with(|| {
@@ -1147,14 +1291,13 @@ impl File {
         Some(self.groups.get(&group)?.used_gnbs(Some(number)))
     }
 
-    /// The slices in which phones of this name with one of these profiles, or any if there are none,
-    /// have their data sessions. `None` stands for a slice that is not known.
-    fn slices_of(&self, who: &Name, profiles: &[ProfileName]) -> BTreeSet<Option<Snssai>> {
-        let portions = self.portions_of(who, profiles).into_iter();
+    /// The slices in which the phones of this name that the filter chooses have their data sessions. `None` stands for a slice that is not known.
+    fn slices_of(&self, who: &Name, filter: &Filter) -> BTreeSet<Option<Snssai>> {
+        let portions = self.portions_for(who, filter).into_iter();
         let portions = portions.filter(|portion| portion.count > 0);
-        let slices: BTreeSet<_> = portions.map(|portion| portion.only_slice()).collect();
+        let slices: BTreeSet<_> = portions.map(|portion| portion.only_slice()).gather();
         if slices.is_empty() {
-            return BTreeSet::from([None]);
+            return [None].into_iter().gather();
         }
         slices
     }
@@ -1182,7 +1325,7 @@ impl File {
             for who in known.present() {
                 let mut profiles = vec![None];
                 if self.groups.contains_key(who) {
-                    let portions = self.portions_of(who, &known.profiles).into_iter();
+                    let portions = self.portions_for(who, &known.filter).into_iter();
                     let portions = portions.filter(|portion| portion.count > 0);
                     profiles = portions.map(|portion| portion.name).collect();
                 }
@@ -1238,7 +1381,7 @@ impl File {
         let mut waits = Waits::new();
         for who in known.present() {
             let group = self.group_of(who);
-            for portion in self.portions_of(who, &known.profiles) {
+            for portion in self.portions_for(who, &known.filter) {
                 let Some(wait) = &portion.keys.open_session_after else {
                     continue;
                 };
@@ -1285,7 +1428,11 @@ impl File {
         let mut found = Vec::new();
         for name in link.from.iter().chain(&link.to) {
             let Some(kind) = self.kind_of(&name.value) else {
-                let message = format!("there is no node named {}", name.value);
+                let message = if self.gnb_groups.contains_key(&name.value) {
+                    self.no_gnb(&name.value)
+                } else {
+                    format!("there is no node named {}", name.value)
+                };
                 problems.add(name.referenced, message);
                 continue;
             };
@@ -1336,6 +1483,7 @@ impl File {
     pub(super) fn has_node(&self, name: &Name) -> bool {
         let mut parts = self.functions().chain([DATA_NETWORK, TIMELINE, UPF]);
         self.gnbs.contains_key(name)
+            || self.gnb_groups.contains_key(name)
             || self.is_upf(name.as_str())
             || self.network.servers.contains_key(name)
             || parts.any(|part| part == name.as_str())
@@ -1370,7 +1518,14 @@ impl File {
         let none = LinkLimits::default();
         let own: BTreeMap<_, _> = (self.gnbs.iter())
             .map(|(name, gnb)| (name, gnb.limits(&usual)))
-            .collect();
+            .gather();
+        let make_wait = self.steps_make_wait();
+        let get_rates = self
+            .timeline
+            .values()
+            .filter(|step| step.limits().has_rate());
+        let get_rates = get_rates.filter_map(|step| Some(step.limited(is_function)?.whole()));
+        let get_rates: BTreeSet<_> = get_rates.gather();
         for step in self.timeline.values() {
             let Some(place) = step.limited(is_function) else {
                 continue;
@@ -1380,11 +1535,7 @@ impl File {
                 continue;
             }
             let limits = step.limits();
-            let like = self.timeline.values().filter(|other| {
-                let other_place = other.limited(is_function);
-                other_place.is_some_and(|other| other.is_like(&place))
-            });
-            let may_get_rate = like.clone().any(|other| other.limits().has_rate());
+            let may_get_rate = get_rates.contains(&place.whole());
             let is_upf = matches!(place, Place::Function(name) if self.is_upf(name.as_str()));
             limits.check_keys(place, is_upf, step.action.referenced, problems);
             match place {
@@ -1397,8 +1548,7 @@ impl File {
                 Place::Function(name) => {
                     if let Some(kind) = self.function(name) {
                         let usual = functions.get(name);
-                        let steps = like.map(|step| step.limits().of_function.makes_wait());
-                        let steps = steps.fold(MakesWait::default(), MakesWait::or);
+                        let steps = make_wait.get(name).copied().unwrap_or_default();
                         (limits.of_function).check((name, kind), usual, steps, problems);
                     }
                 }

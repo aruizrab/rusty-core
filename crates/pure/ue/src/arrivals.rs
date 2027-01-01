@@ -123,6 +123,16 @@ impl Arrivals {
         self.next >= count
     }
 
+    /// The number after the last one that arrived.
+    pub(crate) fn end(&self) -> u64 {
+        let Some(last) = self.later.last() else {
+            return self.next;
+        };
+        let words =
+            (self.later.iter()).fold(word(self.next), |sum, it| sum.saturating_add(it.count));
+        first_of(words).saturating_sub(last.bits.leading_zeros().into())
+    }
+
     /// How much it remembers, in [`Words`].
     pub(crate) const fn len(&self) -> usize {
         self.later.len()
@@ -195,7 +205,7 @@ fn bits_of(packets: &Range<u64>, word: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use alloc::collections::BTreeSet;
+    use rusty_core_types::collections::BTreeSet;
 
     use super::*;
 
@@ -228,6 +238,9 @@ mod tests {
                 let order = order.map(|range| range.start * size..range.end * size);
                 let arrivals = with(&order);
                 assert_eq!((arrivals.next, arrivals.len()), (7 * size, 0), "{order:?}");
+                assert_eq!(arrivals.end(), 7 * size);
+                let last = with(&order[..1]);
+                assert_eq!(last.end(), order[0].end, "{order:?}");
             }
         }
     }
