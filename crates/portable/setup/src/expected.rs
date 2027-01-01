@@ -346,7 +346,7 @@ impl Expected {
             // It sends the ping when it hears a gNB again. If that is too late or too early, the absence excuses it.
             return false;
         }
-        let back = self.absences.last_end(node);
+        let back = self.absences.catches_up_since(node);
         if back.is_some_and(|back| self.settling.may_go_on(back, now)) {
             // With delays, it is still busy with what it wanted to do while it was away.
             self.interrupt(node);
@@ -464,8 +464,13 @@ impl Expected {
     }
 
     /// The phone has registered, so it has a network.
-    pub(crate) fn registered(&mut self, phone: NodeId) {
+    pub(crate) fn registered(&mut self, phone: NodeId, now: Time) {
         self.had_network.insert(phone);
+        let told = self.told_lately.get(&phone);
+        let is_told = told.is_some_and(|told| self.settling.may_go_on(told.time, now));
+        if !is_told && !self.settling.within().is_zero() {
+            self.absences.registered(phone, now);
+        }
     }
 
     /// Whether the phone may still be in the middle of something, because messages need time, so that nobody can

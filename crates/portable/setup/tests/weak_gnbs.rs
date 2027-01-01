@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use rusty_core_gnb as gnb;
+use rusty_core_gnb::{self as gnb, Uplink};
 use rusty_core_node::{EventKind, FaultEffect, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
@@ -38,6 +38,8 @@ struct Log {
     names: BTreeMap<NodeId, String>,
     said: Vec<(u128, &'static str)>,
     levels: BTreeMap<u128, (String, i32)>,
+    /// How often phones told a gNB that they are not there any more.
+    ends: usize,
     /// How each gNB was told to change.
     changes: Vec<(u128, u16, Duration)>,
 }
@@ -46,6 +48,11 @@ impl Observer<AnyNode> for Log {
     fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
         let at = event.time.since(Time::ZERO).as_millis();
         let said = match &event.kind {
+            EventKind::Sent { message, .. } => {
+                let is_end = matches!(message.with_keys(), Message::Uplink(Uplink::Silence));
+                self.ends += usize::from(is_end);
+                return;
+            }
             EventKind::Fault {
                 effect: FaultEffect::Weakened { by, over },
                 ..
@@ -75,6 +82,7 @@ impl Observer<AnyNode> for Log {
                 assert_eq!(*why, gnb::WhyNoHandover::NotHeard);
                 "not started"
             }
+            EventKind::Reported(Event::Gnb(gnb::Event::Unexpected { .. })) => "gnb wonders",
             EventKind::Reported(Event::Gnb(gnb::Event::PhoneReleased {
                 reason: gnb::ReleaseReason::PhoneSilent,
                 ..
@@ -710,15 +718,12 @@ fn a_gnb_at_exactly_the_lowest_level_is_too_weak() {
     assert_eq!(log.said[1], (at + 1000, "link failed"));
 }
 
-/// Each message needs 90 ms. The phone registers and opens its data session only once it hears the gNB, so an order then
+/// The phone registers and opens its data session only once it hears the gNB, so an order then
 /// meets that, however long ago it was told to register.
 #[test]
 fn nobody_judges_what_meets_a_phone_that_is_just_back() {
-    let delay = "{delay: 90ms}";
-    let links = format!("{{n2: {delay}, n3: {delay}, n4: {delay}, n6: {delay}, sbi: {delay}}}");
-    let limits = format!("\nlimits: {{cell: {delay}, links: {links}}}\ngnbs:");
     let yaml = TWO.replacen("GNBS", "[west]", 1);
-    let yaml = yaml.replacen("\ngnbs:", &limits, 1);
+    let yaml = yaml.replacen("\ngnbs:", SLOW, 1);
     let yaml = yaml.replacen("100, y: 0}, to: {x: 100,", "3000, y: 0}, to: {x: 3000,", 1);
     let home = "home: {at: 20s, who: one, do: move, to: {x: 100, y: 0}, speed: 500km/h}";
     let (_, log) = run_all(&format!("{yaml}  {home}\n"));
@@ -731,4 +736,123 @@ fn nobody_judges_what_meets_a_phone_that_is_just_back() {
             run_all(&format!("{yaml}  {home}\n  {order}\n"));
         }
     }
+}
+
+/// It lost the gNB while it registered, and tries again ten seconds later, when it has long been back.
+#[test]
+fn nobody_judges_what_meets_a_phone_that_registers_late() {
+    let yaml = TWO.replacen("GNBS", "[west]", 1);
+    let yaml = yaml.replacen("\ngnbs:", SLOW, 1);
+    let ice = "ice: {at: 1500ms, for: 3s, who: west, do: weaken, by: 80}";
+    let (_, log) = run_all(&format!("{yaml}  {ice}\n"));
+    let registered = (log.said.iter()).find(|(_, said)| *said == "registered");
+    let registered = registered.unwrap().0;
+    assert!(registered > 12_000);
+    for after in (100..1500).step_by(100) {
+        let at = registered + after;
+        let order = format!("order: {{at: {at}ms, who: one, do: close_session}}");
+        run_all(&format!("{yaml}  {ice}\n  {order}\n"));
+    }
+}
+
+/// Each message needs 90 ms.
+const SLOW: &str = "
+limits: {cell: {delay: 90ms}, links: {n2: {delay: 90ms}, n3: {delay: 90ms}, n4: {delay: 90ms}, n6: {delay: 90ms}, sbi: {delay: 90ms}}}
+gnbs:";
+
+/// The second gNB gets too weak in the moment in which the phone would tell the first one that it is weak. The first one
+/// has let the second one go then, and wonders about the report.
+#[test]
+fn a_lost_second_gnb_is_no_matter_of_reports() {
+    let yaml = TWO.replacen("GNBS", "[west, east], two_gnbs: 100%", 1);
+    let second = "second_gnb: {add_above: -105, drop_below: -110}";
+    let yaml = yaml.replacen("urban_macro", &format!("urban_macro, {second}"), 1);
+    let open = "open_session_after: 1s";
+    let yaml = yaml.replacen(open, &format!("{open}{TRAFFIC}"), 1);
+    let ice = "  ice: {at: 10s, who: east, do: weaken, by: 40, ramp: 1s}\n";
+    let (_, log) = run_all(&format!("{yaml}{ice}"));
+    let said: Vec<_> = log.said.iter().map(|(_, said)| *said).collect();
+    assert_eq!(said, ["registered", "uses two", "lost second"]);
+}
+
+/// The phone must not take it for heard again and wait for another second.
+#[test]
+fn a_gnb_that_is_on_again_but_too_weak_gives_no_more_time() {
+    let steps = [
+        "off: {at: 10s, for: 500ms, who: west, do: fail}",
+        "ice: {at: 10100ms, who: west, do: weaken, by: 80}",
+    ];
+    let (_, log) = run("[west]", &steps);
+    assert_eq!(log.said[1], (11_000, "link failed"));
+}
+
+#[test]
+fn a_phone_tells_only_a_gnb_that_is_on_that_it_is_gone() {
+    for (step, ends) in [("weaken, by: 80", 1), ("fail", 0)] {
+        let step = format!("ice: {{at: 10s, for: 20s, who: west, do: {step}}}");
+        let (_, log) = run("[west]", &[&step]);
+        assert!(log.said.contains(&(11_000, "link failed")));
+        assert_eq!(log.ends, ends, "{step}");
+    }
+}
+
+/// It does not listen to any gNB.
+#[test]
+fn a_phone_that_is_off_misses_nothing() {
+    for order in ["switch_off", "deregister"] {
+        let off = format!("off: {{at: 5s, who: one, do: {order}}}");
+        let ice = "ice: {at: 10s, for: 20s, who: west, do: weaken, by: 80}";
+        let (_, log) = run("[west]", &[&off, ice]);
+        assert_eq!(log.said, [(1000, "registered")], "{order}");
+    }
+}
+
+/// It looks at its gNB before it asks it for something, because its last measurement can be out of date.
+#[test]
+fn a_phone_notices_between_two_measurements_that_its_gnb_is_too_weak() {
+    let area = "tracking_area: \"000001\"";
+    let yaml = TWO.replacen("GNBS", "[west]", 1);
+    let yaml = yaml.replacen(area, &format!("{area}{RESTS}"), 1);
+    let (_, log) = run_all(&format!(
+        "{yaml}  ice: {{at: 10050ms, for: 20s, who: west, do: weaken, by: 80}}
+  ping: {{at: 10100ms, who: one, do: ping}}\n"
+    ));
+    assert_eq!(log.said[2], (10_100, "no cell"), "{:?}", log.said);
+}
+
+/// The network reaches it, so there is no excuse.
+#[test]
+fn a_quiet_phone_that_was_never_away_hears_what_the_network_ends() {
+    let area = "tracking_area: \"000001\"";
+    let yaml = TWO.replacen("GNBS", "[west]", 1);
+    let yaml = yaml.replacen(area, &format!("{area}{RESTS}"), 1);
+    let gone = "gone: {at: 20s, who: one, do: network_close_session}";
+    let (simulation, _) = run_all(&format!("{yaml}  {gone}\n"));
+    assert!(simulation.expected().unpredictable.is_empty());
+}
+
+/// Its pings wait for a gNB, and it forgets them when it vanishes.
+#[test]
+fn nobody_expects_answers_for_a_phone_that_vanishes_while_it_is_away() {
+    let steps = [
+        "pings: {at: 16s, who: one, do: ping, every: 300ms, times: 3}",
+        "gone: {at: 18s, who: one, do: vanish}",
+    ];
+    for comes_back in [false, true] {
+        walk("", &steps, comes_back);
+    }
+}
+
+/// It was away long before, and what it is told to do has enough time.
+#[test]
+fn a_phone_that_was_away_is_judged_again_later() {
+    let yaml = TWO.replacen("GNBS", "[west]", 1);
+    let yaml = yaml.replacen("\ngnbs:", SLOW, 1);
+    let (simulation, log) = run_all(&format!(
+        "{yaml}  ice: {{at: 12s, for: 3s, who: west, do: weaken, by: 80}}
+  again: {{at: 30s, who: one, do: register}}
+  more: {{at: 34s, who: one, do: open_session, session: 2}}\n"
+    ));
+    assert!(log.said.iter().any(|(_, said)| *said == "no cell"));
+    assert!(simulation.expected().unpredictable.is_empty());
 }

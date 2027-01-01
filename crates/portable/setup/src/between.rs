@@ -131,13 +131,11 @@ impl Hook<AnyNode> for Between {
                 let second = second.map(|second| (second.gnb, second.sinr));
                 self.limits.heard(event.node, *sinr, second);
             }
-            EventKind::Reported(Event::Phone(ue::Event::RadioLinkFailed { at }))
-                if !self.timeline.is_cut_off(*at) =>
-            {
+            EventKind::Reported(Event::Phone(ue::Event::RadioLinkFailed { .. })) => {
                 self.expected.loses_link(event.node, event.time);
             }
             EventKind::Reported(Event::Phone(ue::Event::Registered { .. })) => {
-                self.expected.registered(event.node);
+                self.expected.registered(event.node, event.time);
             }
             EventKind::Reported(Event::Phone(ue::Event::NoCell)) => {
                 self.expected.goes_away(event.node);
