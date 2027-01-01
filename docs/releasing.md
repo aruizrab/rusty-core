@@ -73,7 +73,9 @@ agent has to do.
 An agent prepares the introduction of the release, under `Unreleased` in the [changelog](../CHANGELOG.md), and has it
 reviewed and merged before it asks anybody to stop merging. It says what is new and what users of the last release have to
 change. After that review, a pull request with a breaking change lands only after the release, or the introduction is
-corrected and reviewed again before the stop.
+corrected and reviewed again before the stop. So right before the stop, look at the titles with a `!` and
+the new files in `changelog/` that landed since that review. For the release right after the
+[fix of a vulnerability](../SECURITY.md#how-a-fix-gets-out), the entry that comes with the fix is enough.
 
 Then it writes on [issue #938](https://github.com/aruizrab/rusty-core/issues/938) that it makes a release, so that
 others stop merging, and there again when the release is published. On the newest `main`, it fetches the pull request, looks
