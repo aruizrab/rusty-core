@@ -4,11 +4,12 @@
 
 import { failure, reply, stopped } from "./answers.js";
 import init, { Failure, recordScenario, recordSnapshot, tarHeader } from "./rusty_core_browser_recorder.js";
+import { start } from "./unpack.js";
 
 /** The memory of wasm, once it has started. */
 let memory;
 
-const started = init().then((wasm) => {
+const started = start(init, "rusty_core_browser_recorder_bg.wasm").then((wasm) => {
   memory = wasm.memory;
 });
 

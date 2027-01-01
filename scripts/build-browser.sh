@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Build the core for a browser: core.js for pages, two workers with their wasm, one for a live core and one
-# that records, and the licenses of what is in them.
-# Usage: scripts/build-browser.sh <directory>. Needs wasm-bindgen-cli in the version of
-# wasm-bindgen in Cargo.lock.
+# that records, packed too, what unpacks them, and the licenses of what is in them.
+# Usage: scripts/build-browser.sh <directory>. Needs Node.js, and wasm-bindgen-cli in the
+# version of wasm-bindgen in Cargo.lock.
 set -euo pipefail
 out=$(realpath -m "${1:?which directory should it go to?}")
 cd "$(dirname "$0")/.."
 
 target=$(cargo metadata --locked --no-deps --format-version 1 | jq -er .target_directory)
-programs=(rusty-core-browser rusty-core-browser-recorder)
+programs=(rusty-core-browser rusty-core-browser-recorder rusty-core-unpack)
 cargo build --locked --profile browser --target wasm32-unknown-unknown "${programs[@]/#/--package=}"
 # The names of functions are for debuggers only, and take a tenth of the download.
 for program in "${programs[@]//-/_}"; do
@@ -16,6 +16,11 @@ for program in "${programs[@]//-/_}"; do
     "$target/wasm32-unknown-unknown/browser/$program.wasm"
 done
 cp crates/portable/browser/web/*.js "$out"
+# Servers such as GitHub Pages do not send Brotli, so the page gets the core packed and unpacks it
+# itself (unpack.js). The plain files stay for when that fails.
+node -e 'const fs = require("node:fs"), zlib = require("node:zlib");
+for (const file of process.argv.slice(1)) fs.writeFileSync(`${file}.brotli`, zlib.brotliCompressSync(fs.readFileSync(file)));
+' "$out"/rusty_core_browser{,_recorder}_bg.wasm
 # Whoever serves the wasm passes on the code in it, which has to come with its licenses.
 mkdir -p "$out/licenses"
 cp LICENSE "$out/licenses/rusty-core.txt"

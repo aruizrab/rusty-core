@@ -44,11 +44,21 @@ async function failingWorker() {
   return `${program}\naddEventListener("message", ({ data }) => { if (data.id === 2) throw new Error("a bug"); });\n`;
 }
 
+// Which files are missing or damaged below /without-<kind>/ and /damaged-<kind>/.
+const KINDS = {
+  wasm: /\.wasm(\.brotli)?$/, // Every program, plain and packed.
+  packed: /\.brotli$/,
+  unpack: /rusty_core_unpack(_bg\.wasm|\.js)$/,
+  worker: /worker\.js$/,
+  recorder: /recorder\.js$/,
+};
+
 /** The files of the core. Below some paths, one of them is missing or damaged, or has a bug. */
 async function fileOfCore(path) {
-  const [, state, kind, name] = path.match(/^\/(?:(without|damaged|failing)-(wasm|worker|recorder)\/)?(.*)$/);
-  if (state && name.endsWith({ wasm: ".wasm", worker: "worker.js", recorder: "recorder.js" }[kind])) {
+  const [, state, kind, name] = path.match(/^\/(?:(without|damaged|cut|failing)-(wasm|packed|unpack|worker|recorder)\/)?(.*)$/);
+  if (state && KINDS[kind].test(name)) {
     if (state === "without") throw new Error("left out");
+    if (state === "cut") return (await readFile(join(site, name))).subarray(0, -1);
     if (state === "failing") return failingWorker();
     return "not what it should be";
   }
@@ -79,6 +89,12 @@ if (error) {
 for (const [name, { files, octets }] of Object.entries(downloads)) {
   measurements[name] = octets;
   console.log(`${name} counts ${files.join(", ") || "no file"}`);
+  // The page falls back to the plain programs if it cannot unpack them, which nothing else notices.
+  const plain = files.filter((file) => /^rusty_core_browser.*\.wasm$/.test(file));
+  if (plain.length > 0) {
+    console.error(`error: the page loads ${plain.join(", ")} instead of the packed program`);
+    failed = true;
+  }
   const early = name !== "recorder_octets" && files.filter((file) => file.includes("recorder"));
   if (early.length > 0) {
     console.error(`error: the page loads ${early.join(", ")} although nothing is recorded`);
