@@ -391,6 +391,34 @@ fn a_queue_is_full_while_a_function_is_busy_for_others() {
     assert_eq!(seen.dropped[&(amf, Limit::Function)], 9);
 }
 
+/// A step knows how long each message takes that waits, and each of those that are not there. All of it is nothing new.
+#[test]
+fn a_step_that_changes_nothing_moves_nothing() {
+    let limits = "{scale: 25%, functions: {amf: {time: 1ms, times: {InitialUeMessage: 100ms}}}}";
+    let yaml = CROWD
+        .replacen("{functions: {amf: {time: 5ms}}}", limits, 1)
+        .replacen("count: 600", "count: 3", 1)
+        .replacen("over: 4s", "over: 1ms", 1);
+    let handled = |yaml: &str| {
+        let mut simulation = simulation(yaml);
+        let mut seen = Seen::default();
+        let end = Time::from_nanos(5_000_000_000);
+        simulation.sim.run_until(end, &mut seen);
+        seen.handled.remove(&node(&simulation, "amf")).unwrap()
+    };
+    let without = handled(&yaml);
+    // First while messages wait, then while it is busy for phones that are not there.
+    for millis in [1_050, 1_150] {
+        let step = format!(
+            "timeline:\n  s: {{at: {millis}ms, who: amf, do: change_limits, time: \"100%\"}}\n  \
+             come: {{at: 1s, who: people, do: register, over: 1ms}}\n"
+        );
+        let come = "timeline: {come: {at: 1s, who: people, do: register, over: 1ms}}\n";
+        assert!(yaml.contains(come));
+        assert_eq!(handled(&yaml.replacen(come, &step, 1)), without, "{millis}");
+    }
+}
+
 /// A message that takes no time waits too while a function is busy for phones that are not there.
 #[test]
 fn nothing_passes_a_function_that_is_busy_for_others() {
