@@ -1776,3 +1776,35 @@ stop:
 fn each_switch_of_gnbs_does_the_same_when_it_is_added_later() {
     assert_eq!(each_step_later(SWITCHED), 4);
 }
+
+const AVERAGES: &str = r#"
+format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1"]}
+radio: {environment: urban_macro}
+gnbs: {west: {id: 000001/24, tracking_area: "000001", position: {x: 0, y: 0}}}
+gnb_groups:
+  extra: {count: 4, first_id: 000100/24, tracking_area: "000001", grid: {from: {x: 300, y: 0}, spacing: 200, columns: 4}}
+phones: {}
+groups:
+  g:
+    count: 10
+    first_supi: imsi-999700000000001
+    gnbs: [west, extra]
+    area: {from: {x: 300, y: 0}, to: {x: 900, y: 9}}
+    open_session_after: 100ms
+    traffic: {up: {every: 1s, uplink: {packets: 1, octets: 100}, downlink: {packets: 2, octets: 300}}}
+timeline:
+  a-some: {at: 0s, who: g, do: keep_online, average: 50%, stay: 8s}
+  b-more: {at: 5s, who: g, do: keep_online, average: 80%, stay: 4s, ramp: 3s, abrupt: 30%}
+  c-gnbs: {at: 7s, who: extra, do: keep_online, average: 2, stay: 5s, abrupt: 50%}
+  d-less: {at: 16s, who: g, do: keep_online, average: {from: 10%, to: 40%}, stay: 3s, every: 6s, times: 2}
+capture: {interfaces: []}
+stop:
+  at: 30s
+"#;
+
+#[test]
+fn each_average_does_the_same_when_it_is_added_later() {
+    assert_eq!(each_step_later(AVERAGES), 3);
+}
