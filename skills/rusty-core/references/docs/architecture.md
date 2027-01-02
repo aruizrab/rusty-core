@@ -2,9 +2,9 @@
 
 Most of this design is built. The largest parts that are not are the mode `distributed` with HTTP/2 between functions, the
 NRF, the NWDAF subset, the MCP server, the profiles for Release 18 and 19, the control API for `run`, and the console for a
-core outside the page. The issues of the [milestones](https://github.com/aruizrab/rusty-core/blob/v0.9.0/docs/goals.md#milestones) say what else is missing.
+core outside the page. The issues of the [milestones](https://github.com/aruizrab/rusty-core/blob/v0.10.0/docs/goals.md#milestones) say what else is missing.
 The reasons behind the main choices are in the [decision records](adr/).
-[ADR 6](adr/0006-crate-layers.md) and [CONTRIBUTING.md](https://github.com/aruizrab/rusty-core/blob/v0.9.0/CONTRIBUTING.md#where-code-goes) say which crate and layer code
+[ADR 6](adr/0006-crate-layers.md) and [CONTRIBUTING.md](https://github.com/aruizrab/rusty-core/blob/v0.10.0/CONTRIBUTING.md#where-code-goes) say which crate and layer code
 belongs in.
 
 ## Overview
@@ -58,6 +58,7 @@ replays the run up to there ([ADR 17](adr/0017-snapshots.md)).
 | SMF, UPF | Built. The UPF, gNB and phone drop what is above the rate of a data session or a phone, if the scenario has contracts or a step sets a rate |
 | NSSF | Built. It chooses the slices of phones, also when they change during a run, if the scenario has one. Without it, the AMF does |
 | 5G-EIR | Built. The AMF asks it whether the device of a phone may be used, and refuses one that may not. If it does not answer within 10 seconds, the phone gets in. A dataset records `DeviceChecked` with the answer, or `DeviceNotChecked`. A scenario adds it with `eir` in the section `network` ([scenarios](scenarios.md#devices-that-are-not-allowed)) |
+| NSACF | Built. It counts the phones and the data sessions in slices that a scenario gives a limit, and lets nobody in once one is full ([scenarios](scenarios.md#slices-that-are-full)) |
 | PCF | Built. It decides what data sessions may do, and how much all those of a phone may use together, also when that changes while they are open, if the scenario has one. It also keeps account of the data that contracts include, and slows down or stops phones that have used it up. Without it, the subscription does |
 | Limits of cells, links and functions, off by default ([ADR 22](adr/0022-limits-and-congestion.md)) | Built in `crates/pure/limits` and `crates/portable/setup`. A scenario can set and change them |
 | Radio model: path loss, shadows, signal strength and A3 events, in the style of TR 38.901 | Built in `crates/pure/radio`. Phones with a place can move by it and choose their gNB, also with a handover over N2 or Xn |

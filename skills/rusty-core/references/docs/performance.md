@@ -25,7 +25,7 @@ soon as it can and does not wait for the 60 seconds of virtual time.
 
 ## Repeat it
 
-These measurements have a program of their own, which is not in the releases, so this needs [a clone](https://github.com/aruizrab/rusty-core/blob/v0.9.0/CONTRIBUTING.md#build-and-run):
+These measurements have a program of their own, which is not in the releases, so this needs [a clone](https://github.com/aruizrab/rusty-core/blob/v0.10.0/CONTRIBUTING.md#build-and-run):
 
 ```sh
 cargo build --release --example measure
@@ -277,7 +277,7 @@ weekly trial, with faults and a restart of the AMF, took 4 to 5% less.
 
 Measured on 31 December 2026 with the downloaded v0.5.0 for x86-64, on a shared cloud machine with 4 processors, an Intel Xeon. For
 v0.4.0, phones, packets and movement cost the same within 10%. To measure another version or machine, in
-[a clone](https://github.com/aruizrab/rusty-core/blob/v0.9.0/CONTRIBUTING.md#build-and-run):
+[a clone](https://github.com/aruizrab/rusty-core/blob/v0.10.0/CONTRIBUTING.md#build-and-run):
 
 ```sh
 scripts/measure-runs.py path/to/rusty-core --only batch,batch-events
@@ -379,7 +379,7 @@ for each phone too. Now the large ones have memory of their own, which saves 0.9
 
 The compiler writes the code of a `BTreeMap` again for each pair of types, and the core has about 150. This was 27% of
 the code that everybody downloads who opens the core in a browser. So all code uses the `BTreeMap` and `BTreeSet` in
-[`collections`](https://github.com/aruizrab/rusty-core/blob/v0.9.0/crates/pure/types/src/collections/mod.rs) of the crate `types`. They do the same with a third of the code:
+[`collections`](https://github.com/aruizrab/rusty-core/blob/v0.10.0/crates/pure/types/src/collections/mod.rs) of the crate `types`. They do the same with a third of the code:
 a vector of parts with up to 64 entries, and an index of where each part begins. On 31 December 2026 we compared them with
 those of the standard library, in the same code:
 
@@ -430,7 +430,7 @@ allow more:
 sudo sysctl net.core.rmem_max=4194304
 ```
 
-This is one of our tests, so it needs [a clone](https://github.com/aruizrab/rusty-core/blob/v0.9.0/CONTRIBUTING.md#build-and-run). To repeat it on a machine whose kernel has no SCTP loaded:
+This is one of our tests, so it needs [a clone](https://github.com/aruizrab/rusty-core/blob/v0.10.0/CONTRIBUTING.md#build-and-run). To repeat it on a machine whose kernel has no SCTP loaded:
 
 ```sh
 cargo test --release -p rusty-core --test speed --no-run     # Prints the name of the program.

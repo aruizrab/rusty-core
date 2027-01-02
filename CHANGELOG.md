@@ -8,6 +8,8 @@ says how a new section is made.
 
 ## [Unreleased]
 
+## [0.10.0] - 2027-01-02
+
 Phones can live a day: with [habits](docs/scenarios.md#habits) they rest, browse and stream in turns, also by the time of day, and five new
 [presets](docs/presets.md) of people, watches and cars already do. A gNB can [get weaker](docs/scenarios.md#gnbs-that-get-weaker) for a while, so that
 phones at its edge go to another one or lose their network. A [slice can be full](docs/scenarios.md#slices-that-are-full), and a contract can
@@ -40,6 +42,87 @@ few phones shows what happens to a big place. And [every command explains itself
 - **Web pages with the core** need more files than before. Serve the [whole directory](docs/browser.md) that the build makes.
 
 Everything that is new or different:
+- A gNB can [send weaker](docs/scenarios.md#gnbs-that-get-weaker) for a while, at once or little by little, with
+  `do: weaken` and `by` in dB. Phones at its edge go to other gNBs, or have no network. `scenarios/weak-antenna.yaml`
+  shows it.
+- **Changed:** a phone hears a gNB only above `lowest_level`, a new key of `radio`, -126 dBm if absent. Before, it heard
+  every gNB at any distance and with any `power`. So files with `radio` can give something else, and have a new hash:
+  - A phone that hears none of its gNBs has no network. Move it or a gNB closer, or give more `power`. A lower
+    `lowest_level`, down to -140, adds some distance too. If a phone never hears a gNB, `sim` fails and names it.
+    **But with a fault in the file, or limits other than short delays, it ends with exit code 0 as before.** Then only
+    the last line that it prints and the notes in `validation.json` say that the phone never had a network.
+  - A phone that leaves the range, even while it registers, misses what comes meanwhile, and the run does not fail. Look for
+    "hears no gNB that it may use" in what `sim` prints.
+  - `hand_over` and `add_second_gnb` to a gNB that the phone does not hear do nothing, and the run does not fail either.
+    Look for "the phone does not hear that gNB" and "TargetNotAllowed". A phone also loses a second gNB that gets too weak.
+- **Fixed:** with a rate for cells, a gNB stops sending to a phone that it has let go because it did not hear it for
+  five seconds. Before, what waited for the phone still took time from the other phones of the cell.
+- Phones can have [habits](docs/scenarios.md#habits): a profile divides the time between `behaviors` such as resting,
+  browsing and streaming, also by the time of day, and each phone switches between them by itself. `change_traffic` can
+  choose one of them with `behavior`. Try `scenarios/day.yaml`. In the event tables, the streams of a `ChangeTraffic` row
+  are now in `to.Streams` of `data`, and no longer in `traffic`.
+- Habits can include [attacks](docs/scenarios.md#attacks-as-a-habit): a behavior with `misbehave` makes a phone flood the core, or
+  misbehave in another way, for a while and then go back to work. The labels in the event tables say what came of each
+  attack. Try `scenarios/infected-cameras.yaml`.
+- Five new [presets](docs/presets.md) of people, watches and cars, which change what they do over the day: `everyday_phone/1`,
+  `streaming_phone/1`, `gaming_phone/1`, `smart_watch/1` and `connected_car/1`. Many of their values were measured, and the
+  documentation says how close a day of them is to [real devices](docs/presets.md#compared-with-real-devices). Try
+  `scenarios/people.yaml`.
+- A [slice can be full](docs/scenarios.md#slices-that-are-full): `nsacf` in the section `network` says how many phones and
+  data sessions it takes at the same time (TS 23.501 §5.15.11). Phones that find no room are told how long to wait, and
+  ask again then.
+- [Every command explains itself](docs/command-line.md#what-each-command-says): `rusty-core sim --help`, `rusty-core sim -h` or `rusty-core help sim` print what it does,
+  its arguments, options and defaults, what it writes, an example and its exit codes. `rusty-core call <call> --help` now also says what the answer has.
+- The core for browsers is now sent [packed](docs/browser.md#packed-files), so visitors of the web pages
+  download about 30% less. Whoever serves the built files has to serve the whole directory, which now
+  also has `unpack.js`, the `*.brotli` files and the decoder, and needs Node.js to build it.
+- **Changed:** a phone that hears no gNB drops a ping or a burst of its traffic [after 1.5 seconds](docs/scenarios.md#gnbs-that-fail).
+  Before, the first 32 waited for as long as it took, and all of them went out at once when a gNB was back. Now the newest 32 wait.
+  - With a file in which phones have no gNB for a while, datasets have fewer late packets, and more `PingNotSent` and
+    `BurstNotSent`, with the new reason `NoCell`.
+  - **Steps with `when` can begin at another time in such a file, or not at all.** One that waits for what such a ping or burst
+    led to, such as `PingAnswered`, `BurstSent`, `TrafficReceived` or `Rests`, waits for a later one. That also moves `nth`, and nothing warns you.
+    If there is no later one, `sim` fails with exit code 3 and names the step. If the step is `optional`, `sim` only prints a line,
+    and `batch` only records `NeverBegan`. One that waits for `PingNotSent` or `BurstNotSent` can begin earlier, later, for the
+    first time, or not at all.
+  - So look at each `when` of such a file. If it has to begin at a certain time, give it `at` in place of `when` and of the keys that
+    belong to it, such as `wait` and `within`. If it waits for a ping, send another `ping` after the outage. If it need not begin, make it `optional`.
+- The last line of a run also counts the pings that phones could not send, for whatever reason, such as `2 pings not sent`.
+- A [contract](docs/scenarios.md#contracts) can say with `slice_rate` how much all data sessions of a phone may use together in
+  one slice (TS 23.501 §5.15.13), for up to eight slices. The gNB drops what is more, with rows of the kind `limit`, and
+  refuses flows whose guaranteed rates do not fit.
+- The rows `FlowRefused`, `FlowEnded` and `RateNotKept` of a gNB say with `full` what has no room: the cell or the rate of the
+  slice. They have it in every scenario.
+- If a phone brings several data sessions to another gNB, the one with the most important flow looks for room first. Before,
+  it was the one with the lowest number. That goes for a handover, for a phone that rested and comes back at another gNB, and for
+  a second gNB. It only matters if the cell there has [limits](docs/scenarios.md#limits-of-the-network) or the gNB
+  keeps to a `slice_rate`.
+- `scale` in [`limits`](docs/scenarios.md#limits-of-the-network) makes a small run of a big place: write the limits of
+  the real place and `scale: "5%"`, and simulate 5% of its phones.
+- The [skill for AI agents](docs/ai-agents.md) says more about gNBs that fail, encrypted messages, and who can send data when.
+- Every command that records says the same if the new directory exists already, and that it needs another name.
+
+### Breaking changes
+
+- **ue:** drop what a phone without a gNB could not send in time ([#1280](https://github.com/aruizrab/rusty-core/pull/1280))
+- **scenario:** let gNBs get weaker and recover ([#1192](https://github.com/aruizrab/rusty-core/pull/1192))
+
+### Features
+
+- **scenario:** let slices be full ([#1186](https://github.com/aruizrab/rusty-core/pull/1186))
+- **scenario:** scale limits to a smaller number of phones ([#1250](https://github.com/aruizrab/rusty-core/pull/1250))
+- **scenario:** add presets of people, watches and cars ([#1268](https://github.com/aruizrab/rusty-core/pull/1268))
+- **scenario:** let phones change what they do over the day ([#1251](https://github.com/aruizrab/rusty-core/pull/1251))
+- let every command explain itself with --help ([#1244](https://github.com/aruizrab/rusty-core/pull/1244))
+- **scenario:** keep phones to a highest rate in each slice ([#1179](https://github.com/aruizrab/rusty-core/pull/1179))
+
+### Fixes
+
+- **scenario:** count rare streams together in the hint for short runs ([#1272](https://github.com/aruizrab/rusty-core/pull/1272))
+
+### Performance
+
+- **browser:** send the core packed, so visitors download less ([#1282](https://github.com/aruizrab/rusty-core/pull/1282))
 
 ## [0.9.0] - 2027-01-01
 
@@ -1039,6 +1122,7 @@ The [quick start](docs/quick-start.md) goes from here to a recorded run, and
 - halve the memory of a run with many phones ([#268](https://github.com/aruizrab/rusty-core/pull/268))
 
 [Unreleased]: https://github.com/aruizrab/rusty-core/commits/main
+[0.10.0]: https://github.com/aruizrab/rusty-core/releases/tag/v0.10.0
 [0.9.0]: https://github.com/aruizrab/rusty-core/releases/tag/v0.9.0
 [0.8.0]: https://github.com/aruizrab/rusty-core/releases/tag/v0.8.0
 [0.7.0]: https://github.com/aruizrab/rusty-core/releases/tag/v0.7.0

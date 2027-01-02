@@ -4,7 +4,7 @@ The [Dockerfile](../Dockerfile) packs the program into an image of about 25 MB: 
 scenarios and nothing else that runs, not even a shell. It needs no kernel module, no device and no preparation of the
 machine.
 
-Each release after v0.2.0 has an image, for x86-64 and ARM64: `ghcr.io/aruizrab/rusty-core:v0.9.0` for that version, and
+Each release after v0.2.0 has an image, for x86-64 and ARM64: `ghcr.io/aruizrab/rusty-core:v0.10.0` for that version, and
 `latest` for the newest official one. It holds the signed programs of the release, with the licenses of all that is in
 them.
 
@@ -21,7 +21,7 @@ This checks that our release workflow made the image, and prints its version. It
 [GitHub CLI](https://cli.github.com), signed in to any account:
 
 ```sh
-image=ghcr.io/aruizrab/rusty-core:v0.9.0
+image=ghcr.io/aruizrab/rusty-core:v0.10.0
 gh attestation verify "oci://$image" --repo aruizrab/rusty-core \
   --signer-workflow aruizrab/rusty-core/.github/workflows/release.yml \
   --source-ref refs/heads/main
@@ -78,7 +78,7 @@ docker run --rm --user "$(id -u):$(id -g)" --volume "$PWD/runs:/runs" --volume "
 same release, under the names that Compose looks for:
 
 ```sh
-tag=v0.9.0
+tag=v0.10.0
 curl -fsSL https://github.com/aruizrab/rusty-core/archive/refs/tags/$tag.tar.gz | tar -xz
 cd rusty-core-${tag#v}
 docker pull ghcr.io/aruizrab/rusty-core:$tag
