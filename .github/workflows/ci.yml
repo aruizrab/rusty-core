@@ -104,7 +104,7 @@ jobs:
       - run: cargo run --locked -- sim scenarios/stadium.yaml
       - run: cargo run --locked -- sim scenarios/weak-antenna.yaml
       - run: cargo run --locked -- sim scenarios/misbehaving-phones.yaml
-      - run: scripts/random-scenarios.py target/debug/rusty-core
+      - run: 'scripts/random-scenarios.py target/debug/rusty-core --step "who: west, do: switch_off, for: 5s"'
       - run: cargo doc --workspace --all-features --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
