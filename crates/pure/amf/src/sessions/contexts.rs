@@ -100,8 +100,8 @@ pub(crate) struct Sessions {
     /// have one, so it takes no memory for the others.
     failed_at: BTreeMap<Supi, SmallMap<PduSessionId, NodeId>>,
     questions: BTreeMap<RequestId, Question>,
-    /// Those about sessions of an SMF that had to be repeated, to find the outdated ones quickly.
-    repeated: BTreeSet<(Owner, RequestId)>,
+    /// Those about sessions that an SMF has, to find the earlier ones about the same session quickly.
+    updates: BTreeSet<(Owner, RequestId)>,
     /// Contexts that are gone already, although the SMF has not named them yet, by the question that
     /// it may answer with one of them.
     pub(crate) gone: BTreeMap<RequestId, Vec<SmContextRef>>,
@@ -248,6 +248,8 @@ impl Sessions {
     }
 
     pub(crate) fn asked(&mut self, id: RequestId, question: Question) {
+        self.updates
+            .extend(question.owner().map(|owner| (owner, id)));
         self.questions.insert(id, question);
     }
 
@@ -256,20 +258,13 @@ impl Sessions {
         self.questions.get_mut(&id)
     }
 
-    /// The SMF did not answer this question in time.
-    pub(crate) fn was_repeated(&mut self, id: RequestId) {
-        let question = self.questions.get(&id);
-        let owner = question.and_then(Question::owner);
-        self.repeated.extend(owner.map(|owner| (owner, id)));
-    }
-
     /// What this SMF answers. Each question has one answer.
     pub(crate) fn answered(&mut self, smf: NodeId, id: RequestId) -> Option<Question> {
         self.questions.get(&id).filter(|asked| asked.smf == smf)?;
         let answered = self.questions.remove(&id)?;
         if let Some(owner) = answered.owner() {
-            self.repeated.remove(&(owner, id));
-            let earlier = self.repeated.range(..(owner, id)).rev();
+            self.updates.remove(&(owner, id));
+            let earlier = self.updates.range(..(owner, id)).rev();
             for (_, earlier) in earlier.take_while(|(of, _)| *of == owner) {
                 if let Some(question) = self.questions.get_mut(earlier) {
                     question.is_outdated = true;

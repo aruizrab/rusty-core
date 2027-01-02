@@ -129,14 +129,23 @@ fn a_session_ends_if_its_smf_does_not_answer() {
 /// The SMF has the session, although it never got one of the questions.
 #[test]
 fn a_session_stays_if_its_smf_answers_a_later_question() {
+    // Before the first copy of the other question, and after the last one.
+    for seconds in [1, 20] {
+        stays_after_a_later_answer(Duration::from_secs(seconds));
+    }
+}
+
+#[track_caller]
+fn stays_after_a_later_answer(pause: Duration) {
     let (mut network, mut phone) = registered();
     open(&mut network, &mut phone, 5, FIRST);
     let lost = say(&mut network, &mut phone, later(5, 0xD1));
-    network.wait(Duration::from_secs(20));
+    network.wait(pause);
     let answered = say(&mut network, &mut phone, later(5, 0xC1));
     let done = answer_update(&mut network, update(&answered.smf), Ok(Updated::default()));
     done.assert_silent();
-    let log = network.wait(Duration::from_secs(GIVES_UP));
+    let mut log = network.wait(Duration::from_secs(GIVES_UP));
+    log.smf.retain(|message| *message != lost.smf[0]);
     log.assert_silent();
     assert_eq!(log.reported, []);
     assert!(is_known(&network));
@@ -223,7 +232,7 @@ fn nothing_adds_up_if_an_smf_never_answers() {
         network.wait(SECOND_LONG);
         let of = sessions(&network);
         assert_eq!(of["questions"], serde_json::json!({}));
-        assert_eq!(of["repeated"], serde_json::json!([]));
+        assert_eq!(of["updates"], serde_json::json!([]));
         assert_eq!(of["gone"], serde_json::json!({}));
         let mut saved = of.to_string();
         // Without the counters.

@@ -362,7 +362,8 @@ A server has no keys, so write `{}`. A network has at most 256 UPFs and 253 serv
 - **If that UPF has just lost its state, or does not answer, the core chooses again**, but not later than 15 seconds after
   the first time. The phone asks anew after 16 seconds, which replaces what the core is still trying. If the only ones
   left have lost their state, the data session waits until one works again, which the SMF reports as `DataSessionWaits`.
-  Until the core has noticed after 12.5 seconds that a UPF does not answer, other data sessions can still go there
+  Until the core has noticed that a UPF does not answer, other data sessions can still go there. That takes 12.5 seconds, or
+  up to 16 if the UPF fell silent in the middle of its answers
   ([#868](https://github.com/aruizrab/rusty-core/issues/868)).
 - **`upf_choice: weighted`** in the section `network` makes all of them share, however near they are. The default is
   `nearest`.

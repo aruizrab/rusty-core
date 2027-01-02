@@ -93,7 +93,7 @@ impl Amf {
             question.timer = ctx.set_timer(pause, Timer::Smf(id));
             let message = question.message.clone();
             ctx.send(question.smf, Message::Nsmf(message));
-            return self.sessions.was_repeated(id);
+            return;
         }
         let Question {
             smf,
