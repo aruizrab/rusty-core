@@ -50,8 +50,8 @@ says who may publish it and when.
 
 A release with a new feature or a breaking change needs one. It says what is new, and what users of the last release have
 to change. Write it under `Unreleased` in the [changelog](../CHANGELOG.md), and have it reviewed and merged before you start
-the release. Compare the last release with the newest `main` for it, and look again if another feature or a breaking change
-lands before the cut. What else is worth more than a title goes into [a file of its own](../changelog/README.md), as always.
+the release. Compare the last release with the newest `main` for it, and look again if anything else that users notice lands
+before the cut. A fix can change it too, as [#1245](https://github.com/aruizrab/rusty-core/pull/1245) did for 0.9.0. What else is worth more than a title goes into [a file of its own](../changelog/README.md), as always.
 
 It can also land after the cut. Then compare with the commit where the branch was cut, which
 `git merge-base origin/main origin/release/<version>` prints, and [pick it](#3-pick-a-fix-or-the-introduction). That costs
