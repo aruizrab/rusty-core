@@ -167,6 +167,7 @@ describe("the radio side of a run", () => {
       { node: "one", kind: "reported", cause: 7, name: "PhoneReleased", data: { phone: PHONE } },
       { node: "one", kind: "fault", name: "Restarted" },
       { node: "one", kind: "fault", name: "Failed" },
+      { node: "one", kind: "step", name: "SwitchedOff" },
       request,
     ];
     for (const end of ends) {

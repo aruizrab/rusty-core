@@ -328,6 +328,26 @@ describe("what nodes are doing", () => {
       assert.deepEqual(states, ["connected", "disconnected", "disconnected", "connected"]);
     });
 
+    test("a gNB that was switched off is off until it is set up again", () => {
+      const table = new TableBuilder();
+      const at = { time: 0, place: 0, node: "gnb-1" };
+      table.add({ ...at, id: 10, peer: "amf", kind: "sent", interface: "n2", name: "NgSetupRequest" });
+      for (const [nth, [kind, name]] of [
+        ["reported", "SetupComplete"],
+        ["step", "SwitchedOff"],
+        ["step", "Started"],
+        ["reported", "SetupComplete"],
+      ].entries())
+        table.add({ ...at, id: 11 + nth, kind: kind as string, name: name as string });
+      const made = derive(table.finish());
+      const past = new Past(made, changesOf(made), network(made, plan(made), new Set()), undefined);
+      const words = [1, 2, 3, 4].map((row) => {
+        past.seek(row);
+        return statusOfNode(past, made.nodes.indexOf("gnb-1"), "gnb").words;
+      });
+      assert.deepEqual(words, ["✓ connected", "off", "off", "✓ connected"]);
+    });
+
     test("a registered phone stays registered when it asks again", () => {
       assert.equal(one(["RegistrationRequest"]), "… registering");
       assert.equal(one(["RegistrationRequest", "Registered", "RegistrationRequest"]), "✓ registered");

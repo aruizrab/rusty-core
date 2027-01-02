@@ -3,7 +3,7 @@
 //! TS 38.300 §15.4.2.1 leaves the way open. This gNB asks the AMF to let every phone go (TS 38.413
 //! §8.3.2), so that each one hears that its connection ends. It takes no new ones meanwhile, and says that
 //! there is no room, so that a phone does not count this as a failure (TS 38.331 §5.3.15). A phone that rests
-//! hears only calls, so it is called first (TS 38.300 §9.2.2.4.1). The gNB does not hand
+//! hears only calls, so it is called first (TS 38.300 §9.2.2.4.2). The gNB does not hand
 //! phones over first, and does not tell other gNBs, although it may do the one and should do the other.
 
 use alloc::vec::Vec;
@@ -54,15 +54,23 @@ impl Gnb {
             let connection = self.connections.of_ran_id(id);
             let Some(connection) = connection.filter(|connection| connection.phone.is_some())
             else {
-                // The gNB has asked already, or the phone is on its way here.
+                // The gNB has asked already, or the phone is on its way here and is let go when it arrives.
                 continue;
             };
             if connection.amf_id.is_none() {
                 // The gNB cannot name it to the AMF yet.
                 self.release(id, ReleaseReason::SwitchedOff, ctx);
-            } else if !self.wakes_to_let_go(id, ctx) {
-                self.say_goodbye(id, ctx);
+            } else if !self.handovers.is_from_xn(id) {
+                self.let_go_if_leaving(id, ctx);
             }
+        }
+    }
+
+    /// Lets a phone go if the gNB is to be switched off, also one that has just arrived. One that came over Xn has
+    /// to wait until the AMF knows that it is here.
+    pub(crate) fn let_go_if_leaving(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
+        if self.goodbye.is_some() && !self.wakes_to_let_go(id, ctx) {
+            self.say_goodbye(id, ctx);
         }
     }
 

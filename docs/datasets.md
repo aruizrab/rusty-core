@@ -395,7 +395,7 @@ the names of the new `phones`, `groups` and `steps`.
 | `Started` | The gNB was off, and starts with an empty memory |
 | `Weakened` | The gNB [sends weaker](scenarios.md#gnbs-that-get-weaker), or as strong as usual again. In `data`, `by` is how much weaker than usual in hundredths of dB, and `over_ns` how long it takes to get there |
 | `Disconnected` | The node and `peer` lost their association. Both get an `N2Lost`, which is no real message, except an AMF that restarts at that moment, and a gNB that is off. If `node` is the AMF, only it gets one: the gNB had failed, and is on again without a link |
-| `LostUnderWay` | A message to `peer` was lost with the association, or it had not left a node that restarted or failed: it still waited in the cell of that gNB, in that core function, or before a link with a [rate](scenarios.md#limits-of-the-network) that a fault or a lack of room kept it from. Or it reached a gNB that is off. `request` in `data` is the row that would have caused its arrival, and `cause` is the `Disconnected`, `Restarted` or `Failed` row |
+| `LostUnderWay` | A message to `peer` was lost with the association, or it had not left a node that restarted or failed: it still waited in the cell of that gNB, in that core function, or before a link with a [rate](scenarios.md#limits-of-the-network) that a fault or a lack of room kept it from. Or it reached a gNB that is off. `request` in `data` is the row that would have caused its arrival, and `cause` is the `Disconnected`, `Restarted`, `Failed` or `SwitchedOff` row |
 
 | `interface` | Between | Content |
 |---|---|---|

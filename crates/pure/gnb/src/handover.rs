@@ -958,5 +958,8 @@ impl Gnb {
             self.tell_set_up(phone, ran_ue_id, session, ctx);
         }
         self.deliver_forwarded(phone, ran_ue_id, ctx);
+        if !self.handovers.is_from_xn(ran_ue_id) {
+            self.let_go_if_leaving(ran_ue_id, ctx);
+        }
     }
 }

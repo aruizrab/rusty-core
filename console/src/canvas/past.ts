@@ -13,6 +13,7 @@ export const STATES = [
   "deregistered",
   "connected",
   "disconnected",
+  "off",
 ] as const;
 export type State = (typeof STATES)[number];
 const code = Object.fromEntries(STATES.map((state, number) => [state, number])) as Record<State, number>;
@@ -46,6 +47,8 @@ const OF_GNB: Record<string, [what: number, value: number]> = {
   AmfLost: [STATE, code.disconnected],
   Restarted: [STATE, code.disconnected],
   Failed: [STATE, code.disconnected],
+  // Somebody wanted that, so it is nothing bad.
+  SwitchedOff: [STATE, code.off],
 };
 
 export function changesOf(run: Run): Changes {
@@ -82,11 +85,13 @@ export function changesOf(run: Run): Changes {
   const command = interfaces.indexOf("command");
   const register = names.indexOf("Register");
   const request = names.indexOf("RegistrationRequest");
+  const ofWhat = [kinds.reported, kinds.fault, kinds.step];
   for (let row = 0; row < count; row++) {
     const own = node[row] as number;
     const called = name[row] as number;
     if (kind[row] === kinds.fault) changes.faults.push(row);
-    if (roles[own] === "gnb" && (kind[row] === kinds.reported || kind[row] === kinds.fault)) {
+    // What a step does to a gNB has the kind of a step if it is no fault.
+    if (roles[own] === "gnb" && ofWhat.includes(kind[row] as number)) {
       const change = ofGnb[called];
       if (change) add(row, own, ...change);
     }
@@ -282,5 +287,7 @@ export function statusOfNode(past: Past, node: number, role: Mark["role"]): Stat
       return { is: "ok", words: "✓ connected" };
     case "disconnected":
       return { is: "bad", words: role === "gnb" ? "✕ no AMF" : "✕ disconnected" };
+    case "off":
+      return { is: "", words: "off" };
   }
 }

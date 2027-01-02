@@ -586,14 +586,15 @@ impl Gnb {
             ctx.send(phone, Message::Downlink(Downlink::Heard(attempt)));
         }
         match uplink {
-            Uplink::Connect { .. } if self.goodbye.is_some() => turn_away(phone, ctx),
             Uplink::Nas(_) | Uplink::HearsBetter(_) if self.has_missed_rest(phone, ctx) => {
                 ctx.emit(|| Event::Unexpected { from: phone });
             }
             Uplink::Data { .. } if self.has_missed_rest(phone, ctx) => {
                 ctx.emit(|| Event::PacketDropped(DropReason::UnknownSession));
             }
-            Uplink::Connect { .. } if !self.is_ready() => reject(phone, ctx),
+            Uplink::Connect { .. } if self.goodbye.is_none() && !self.is_ready() => {
+                reject(phone, ctx);
+            }
             Uplink::Connect { nas, .. } if self.connections.is_copy(phone, &nas) => {
                 ctx.emit(|| Event::Unexpected { from: phone });
             }
@@ -607,7 +608,7 @@ impl Gnb {
                 self.stop_fetching(phone, ctx);
                 self.lose(phone, ReleaseReason::Reconnected, ctx);
                 self.leave_phone(phone, CauseRadioNetwork::RadioConnectionWithUeLost, ctx);
-                if !self.admits(cause, ctx) {
+                if self.goodbye.is_some() || !self.admits(cause, ctx) {
                     turn_away(phone, ctx);
                     return;
                 }

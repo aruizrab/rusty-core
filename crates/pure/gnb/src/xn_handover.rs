@@ -228,7 +228,8 @@ impl Gnb {
         ctx: &mut Ctx<'_>,
     ) -> bool {
         let neighbor = self.config.neighbors.get(&to);
-        let Some(neighbor) = neighbor.filter(|_| self.links.is_up(to)) else {
+        // There is no association with one that is off (TS 38.422 §7), so that the AMF has to say no.
+        let Some(neighbor) = neighbor.filter(|_| self.links.is_up(to) && !ctx.is_off(to)) else {
             return false;
         };
         let context = self.context_for(connection, neighbor);
@@ -779,6 +780,7 @@ impl Gnb {
             // Its timer goes on. If the phone cannot rest now, it may do so then.
             self.let_rest(ran_id, true, ctx);
         }
+        self.let_go_if_leaving(ran_id, ctx);
     }
 
     /// The old gNB said something else about the protection of a session than the SMF wants, which

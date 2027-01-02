@@ -64,6 +64,7 @@ impl Observer<AnyNode> for Log {
             EventKind::Reported(Event::Gnb(event)) => match event {
                 gnb::Event::SetupComplete { .. } => "ready",
                 gnb::Event::SwitchingOff => "leaving",
+                gnb::Event::HandoverFailed { .. } => "kept",
                 gnb::Event::RestingPhoneCalled { .. } => "called",
                 gnb::Event::XnSetUp { .. } => "over Xn",
                 gnb::Event::XnNotAnswered { .. } => "not answered",
@@ -517,6 +518,77 @@ timeline:
     assert!(
         said.contains(&"called") && !said.contains(&"cannot resume"),
         "{said:?}"
+    );
+}
+
+/// A phone whose handover the gNB has accepted is let go once it has arrived, so that nobody waits for five seconds. Nor
+/// for one that rests and connects by itself in that moment.
+#[test]
+fn a_phone_on_its_way_does_not_keep_the_gnb() {
+    let yaml = r#"
+format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1"]}
+radio: {environment: urban_micro}
+limits: {cell: {delay: 4ms}, links: {n2: {delay: 2ms}, xn: {delay: 2ms}}}
+gnbs:
+  west: {id: 000001/24, tracking_area: "000001", position: {x: 0, y: 0}, XN}
+  east: {id: 000002/24, tracking_area: "000001", position: {x: 100, y: 0}, rest_after: 1s}
+phones:
+  a: {supi: imsi-999700000000001, gnbs: [west, east], position: {x: 48, y: 0}}
+capture: {interfaces: []}
+stop: {at: 40s}
+timeline:
+  arrive: {at: 1s, who: a, do: register}
+  open: {at: 2s, who: a, do: open_session}
+  go: {at: 10s, who: a, do: STEP}
+  night: {at: OFFms, for: 10s, who: east, do: switch_off}
+  ping: {at: 30s, who: a, do: ping}
+"#;
+    let over_n2 = yaml.replace("XN", "xn: []");
+    let over_xn = yaml.replace(", XN", "");
+    let resting = over_xn.replace("x: 48", "x: 90");
+    let hand_over = "hand_over, to: east";
+    for (yaml, step) in [
+        (over_n2, hand_over),
+        (over_xn, hand_over),
+        (resting, "register"),
+    ] {
+        for at in 10_000..10_040 {
+            let yaml = yaml
+                .replace("STEP", step)
+                .replace("OFFms", &format!("{at}ms"));
+            let mut simulation = ready(&yaml);
+            let mut log = Log {
+                names: simulation.names.clone(),
+                ..Log::default()
+            };
+            let end = Time::ZERO.after(Duration::from_secs(40));
+            simulation.sim.run_until(end, &mut log);
+            let off = log.times("east", "off");
+            assert!(off.len() == 1 && off[0] - at < 200, "{off:?}{yaml}");
+            assert_eq!(simulation.outcome().1, [""; 0], "{yaml}");
+        }
+    }
+}
+
+/// A gNB does not wait for the answer of one that is off, but hears from the AMF at once that it is not there.
+#[test]
+fn nobody_is_handed_over_to_a_gnb_that_is_off() {
+    let steps = "timeline:\n  off: {at: 15s, who: middle, do: switch_off}\n  \
+                 go: {at: 20s, who: bus-1, do: hand_over, to: middle}\n";
+    let yaml = MOVING.replacen("timeline:\n", steps, 1);
+    let mut simulation = ready(&yaml);
+    let mut log = Log {
+        names: simulation.names.clone(),
+        ..Log::default()
+    };
+    let end = Time::ZERO.after(Duration::from_secs(21));
+    simulation.sim.run_until(end, &mut log);
+    let kept: Vec<_> = log.said.iter().filter(|it| it.2 == "kept").collect();
+    assert!(
+        kept.len() == 1 && (20_000..20_100).contains(&kept[0].0),
+        "{kept:?}"
     );
 }
 

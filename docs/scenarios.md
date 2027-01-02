@@ -950,9 +950,10 @@ gNBs are on from the start, unless they have `on_at_start: false`. `for` undoes 
   [a failure](#gnbs-that-fail).
 - **`switch_off` lets the phones go first.** The gNB asks the AMF to end the connection of each phone, which stays registered
   (TS 38.413 §8.3.2), and turns away those that want to connect or come from another gNB. It calls phones that rest
-  first, so that they hear it. Once all are gone, it waits for 100 ms more, so that they get what
-  it sent last. If the AMF does not answer, it waits for 5 seconds, and then for the same 100 ms. Then it is off, and the AMF knows that at once. All
-  these times are our choice.
+  first, so that they hear it. A phone that is on its way to this gNB is let go once it has arrived. Once all are gone,
+  the gNB waits for 100 ms more, so that they get what it sent last. If the AMF does not answer, or a phone that rests
+  does not hear the call, it waits for 5 seconds, and then for the same 100 ms. Then it is off, and the AMF knows that
+  at once. All these times are our choice.
 - **A data session that the core still sets up then** fails, because the gNB takes none any more. The phone asks again once it is
   connected.
 - **Phones look for another gNB at once**, and connect there if they still have something to send. Without one they report `NoCell`,
