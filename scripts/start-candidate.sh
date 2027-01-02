@@ -4,6 +4,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+under_way=$(scripts/release-under-way.sh | paste -sd ' ')
+[[ -z $under_way ]] || { echo "::error::$under_way is under way on a branch of its own. Start its next candidate there" >&2; exit 1; }
 version=$(scripts/next-version.sh --candidate)
 [[ -n $version ]] || { echo "::error::nothing changed for users since the last release" >&2; exit 1; }
 scripts/commit-release.sh "$version"

@@ -413,7 +413,7 @@ impl Expected {
         let may_miss = is_called && self.absences.had_one(node);
         let is_ping = matches!(order, Order::Phone(Command::Ping { .. }));
         if is_ping {
-            // It sends the ping when it hears a gNB again. If that is too late or too early, the absence excuses it.
+            // It sends the ping when it hears a gNB again, if that is soon. If not, the absence excuses it.
             return false;
         }
         let back = self.absences.catches_up_since(node);

@@ -88,6 +88,7 @@ scripts/random-scenarios.py target/debug/rusty-core # After changing what phones
 scripts/check-layers-tests.sh # After changing a rule.
 scripts/install-tests.sh      # After changing install.sh. Also with other shells: dash "busybox sh".
 scripts/release-tests.sh      # After changing how versions and changelogs are made.
+scripts/release-branch-tests.sh  # The same for a release on a branch of its own.
 scripts/version-tests.sh      # After changing crates/portable/dataset/build.rs.
 scripts/isolated-tests.sh     # After changing scripts/isolated.sh. Also as root. Needs bubblewrap and Python.
 scripts/check-repeatable.sh   # Needs Node.js and wasm-bindgen-cli.

@@ -26,6 +26,8 @@ pub(crate) struct Pings {
     /// Those without an answer so far, by their number.
     waiting: BTreeMap<u16, Waiting>,
     answered: u64,
+    #[serde(default)]
+    not_sent: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -42,6 +44,14 @@ struct Waiting {
 impl Pings {
     pub(crate) const fn answered(&self) -> u64 {
         self.answered
+    }
+
+    pub(crate) const fn not_sent(&self) -> u64 {
+        self.not_sent
+    }
+
+    pub(crate) const fn count_not_sent(&mut self) {
+        self.not_sent = self.not_sent.saturating_add(1);
     }
 
     pub(crate) fn waiting(&self) -> usize {

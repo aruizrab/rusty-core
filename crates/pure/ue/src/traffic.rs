@@ -393,6 +393,11 @@ impl OwnTraffic {
         }
     }
 
+    /// Whether this tells a host something, and is nothing of a stream. Orders that a change hides do not wait any more.
+    pub(crate) fn is_order(&self, due: Due) -> bool {
+        self.way_of(due).is_some_and(|(.., is_order)| is_order)
+    }
+
     /// The streams of a behavior that a change chooses.
     fn chosen(&self, name: &str, key: u64) -> Traffic {
         let doing = self.doing.iter();
