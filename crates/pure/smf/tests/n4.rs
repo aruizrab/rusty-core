@@ -764,7 +764,7 @@ fn answers_of_others_do_not_count() {
     let before = network.smf.clone();
     network.arrive_at_smf(NodeId::new(9, 9), answer);
     assert_eq!(network.settle().0, [smf::Event::Ignored]);
-    assert!(network.smf == before);
+    assert_eq!(network.smf, before);
 }
 
 /// The request ended, but nobody knows how.
