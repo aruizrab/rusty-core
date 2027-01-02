@@ -889,9 +889,10 @@ example in a [restart](#faults), after it got a slice that had been [full](#slic
   not include the data network. And it waits as long as it may not ask at all, for example after the network refused to
   update its registration.
 - **A phone that leaves or vanishes and comes back** still may not ask until the time that the network gave is over (TS 24.501
-  §6.4.1.4.2). It says so with `SessionNotOpened`, and asks some seconds after that.
-- **A later `open_session`** for the same number does not wait, unless the network gave the phone such a time. As long as the phone waits, the number is not in use.
-  While it still closes the session, it is: the phone refuses the step (`SessionNotOpened`), and does not come back to it.
+  §6.4.1.4.2). If it is told to open the session before that, by `open_session_after` or a new `open_session`, it says so with
+  `SessionNotOpened`, and asks some seconds after that time. If nothing tells it, it does not ask.
+- **A later `open_session`** for the same number does not wait, unless the network gave the phone such a time. As long as the
+  phone waits, the number is not in use. While it still closes the session, it is: the phone refuses the step (`SessionNotOpened`), and does not come back to it.
 
 ### Phones that vanish
 
