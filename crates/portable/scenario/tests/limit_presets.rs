@@ -221,6 +221,65 @@ fn says_where_nothing_waits_in_a_queue() {
     assert_eq!(places, [(&cell, "7kB"), (&cell, "8kB"), (&link, "9kB")]);
 }
 
+/// A step for other nodes makes nothing wait here.
+#[test]
+fn a_step_for_another_node_changes_no_queue() {
+    let yaml = "format: 2
+seed: 1
+network: {plmn: 999-70, slices: [1], upfs: {x: {limits: {links: {n6: {queue: 6MB}}}}, y: {}}}
+radio: {environment: urban_macro}
+gnbs:
+  a: {id: 000001/24, position: {x: 0, y: 0}, tracking_area: 000001, limits: {cell: {queue: 1MB}, links: {n3: {queue: 3MB}, xn: {queue: 4MB}}}}
+  b: {id: 000002/24, position: {x: 100, y: 0}, tracking_area: 000001}
+  c: {id: 000003/24, position: {x: 200, y: 0}, tracking_area: 000001}
+phones: {}
+timeline: {slow: {at: 1s, STEP}}
+capture: {interfaces: []}
+stop: {at: 2s}
+";
+    let all = ["6", "1", "3", "4"];
+    for (step, changed) in [
+        ("who: a, do: change_limits, uplink: 1Mbps", "1"),
+        ("who: b, do: change_limits, uplink: 1Mbps", ""),
+        ("who: {interface: n3}, RATE", "3"),
+        ("who: {interface: n3, from: x}, RATE", "3"),
+        ("who: {interface: n3, from: x, to: a}, RATE", "3"),
+        ("who: {interface: n3, from: x, to: b}, RATE", ""),
+        ("who: {interface: n3, from: b}, RATE", ""),
+        ("who: {interface: xn, from: b}, RATE", "4"),
+        ("who: {interface: xn, from: b, to: a}, RATE", "4"),
+        ("who: {interface: xn, from: b, to: c}, RATE", ""),
+        ("who: {interface: n6, from: x}, RATE", "6"),
+        ("who: {interface: n6, from: y}, RATE", ""),
+    ] {
+        let step = step.replace("RATE", "do: change_limits, rate: 1Mbps");
+        let yaml = yaml.replace("STEP", &step);
+        let found = hints(&yaml);
+        let places: Vec<_> = found.iter().map(|(_, at)| &at[..1]).collect();
+        let expected: Vec<_> = all.into_iter().filter(|at| *at != changed).collect();
+        assert_eq!(places, expected, "{step}");
+    }
+}
+
+/// Only the queues under `limits` are those of the preset.
+#[test]
+fn written_out_limits_say_nothing_about_others() {
+    let hinted = |based_on: &str| {
+        let own = "tracking_area: 000001, limits: {cell: {queue: 7kB}}";
+        let yaml = with(
+            "",
+            &format!("{{based_on: {based_on}, links: {{n3: {{queue: 8kB}}}}}}"),
+        );
+        let yaml = yaml.replacen("tracking_area: 000001", own, 1);
+        let found = hints(&yaml).into_iter().map(|(_, at)| at[..1].to_owned());
+        found
+            .filter(|at| ["7", "8"].contains(&at.as_str()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(hinted("normal_day/1"), ["7"]);
+    assert_eq!(hinted("nope/1"), ["8", "7"]);
+}
+
 /// The numbers of `small_core/1`.
 fn small_core() -> Value {
     serde_saphyr::from_str(&Preset::find("small_core/1").unwrap().values).unwrap()

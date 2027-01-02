@@ -540,6 +540,32 @@ impl LinkFile {
     }
 }
 
+/// Whether one of these steps may give a rate to a link of this node on this interface. `is_kind` says which names
+/// are of nodes like this one.
+fn may_change(
+    steps: &[LimitChange],
+    on: FaultInterface,
+    node: &Name,
+    is_kind: impl Fn(&Name) -> bool,
+) -> bool {
+    steps.iter().any(|step| {
+        let LimitChange::Links {
+            interface,
+            from,
+            to,
+            ..
+        } = step
+        else {
+            return false;
+        };
+        let ends = || [from, to].into_iter().flatten();
+        let others = ends().filter(|name| is_kind(name) && *name != node).count();
+        // Only links on Xn have such a node at both ends.
+        let most = usize::from(*interface == FaultInterface::Xn);
+        *interface == on && others <= most
+    })
+}
+
 /// Where a number is, if there is one and not `none`.
 pub(super) fn written_at<T>(written: Option<&Spanned<OrNone<T>>>) -> Option<Location> {
     let written = written.filter(|written| matches!(written.value, OrNone::Is(_)));
@@ -648,29 +674,23 @@ fn with_limits(
 }
 
 impl File {
-    /// The interfaces of the links that a step gives a rate, and whether one does that for a cell.
-    fn rates_of_steps(&self) -> (Vec<FaultInterface>, bool) {
+    /// What steps give a rate.
+    fn rates_of_steps(&self) -> Vec<LimitChange> {
         fn is_rate(change: Option<NewLimit<BitRate>>) -> bool {
             change.is_some_and(|change| change != NewLimit::None)
         }
         let is_function = |name: &Name| self.function(name).is_some();
-        let (mut links, mut has_cell) = (Vec::new(), false);
-        for step in self.timeline.values() {
-            match step.limit_change(is_function) {
-                Some(LimitChange::Cell { change, .. }) => {
-                    has_cell |= is_rate(change.downlink) || is_rate(change.uplink);
-                }
-                Some(LimitChange::Links {
-                    interface, change, ..
-                }) if is_rate(change.rate) => links.push(interface),
-                _ => {}
-            }
-        }
-        (links, has_cell)
+        let changes = (self.timeline.values()).filter_map(|step| step.limit_change(is_function));
+        let rates = changes.filter(|change| match change {
+            LimitChange::Cell { change, .. } => is_rate(change.downlink) || is_rate(change.uplink),
+            LimitChange::Links { change, .. } => is_rate(change.rate),
+            LimitChange::Function { .. } => false,
+        });
+        rates.collect()
     }
 
     /// What gNBs say about limits, and what they have.
-    fn limits_of_gnbs(&self, usual: &Limited) -> Vec<(&GnbLimitsFile, Limited)> {
+    fn limits_of_gnbs(&self, usual: &Limited) -> Vec<(&Name, &GnbLimitsFile, Limited)> {
         let gnbs = self.gnbs.iter().filter_map(|(name, gnb)| {
             let (written, mut limits) = (gnb.limits.as_ref()?, gnb.limits(usual));
             // What the gNB does not say itself, a UPF can say.
@@ -679,7 +699,7 @@ impl File {
             {
                 limits.links.insert(FaultInterface::N3, link);
             }
-            Some((written, limits))
+            Some((name, written, limits))
         });
         gnbs.collect()
     }
@@ -688,7 +708,7 @@ impl File {
     fn limits_of_upfs(
         &self,
         usual: &Limited,
-    ) -> Vec<(&UpfLimitsFile, BTreeMap<FaultInterface, LinkLimits>)> {
+    ) -> Vec<(&Name, &UpfLimitsFile, BTreeMap<FaultInterface, LinkLimits>)> {
         let upfs = self.upfs().into_iter().flatten().filter_map(|(name, upf)| {
             let written = upf.value.limits.as_ref()?;
             let mut limits = written.links(usual);
@@ -698,60 +718,62 @@ impl File {
             {
                 limits.insert(FaultInterface::N3, link);
             }
-            Some((written, limits))
+            Some((name, written, limits))
         });
         upfs.collect()
     }
 
     /// Says where nothing waits in a queue, unless something else in the file may change that.
     fn queue_hints(&self, hints: &mut Problems) {
-        // A file with the numbers of a preset written out has its queues too.
-        if (self.limits.as_ref()).is_some_and(|limits| limits.based_on.is_some()) {
-            return;
-        }
-        let (links_of_steps, has_cell) = self.rates_of_steps();
+        // A file with the numbers of a preset written out has its queues too, which nobody chose.
+        let is_copy = |limits: &&LimitsFile| {
+            let preset = limits.based_on.as_ref();
+            preset.is_some_and(|preset| Kind::Limits.unknown_one(&preset.value).is_none())
+        };
+        let of_all = self.limits.as_ref().filter(|limits| !is_copy(limits));
+        let steps = self.rates_of_steps();
         let usual = self.usual_limits().all;
         let gnbs = self.limits_of_gnbs(&usual);
         let upfs = self.limits_of_upfs(&usual);
         let mut found = Vec::new();
-        let of_all = self.limits.as_ref();
         // A gNB may have a rate of its own.
-        let cell = of_all.map(|limits| &limits.cell);
-        let cell = cell.filter(|cell| {
+        let has_step = (steps.iter()).any(|step| matches!(step, LimitChange::Cell { .. }));
+        let cell = of_all.map(|limits| &limits.cell).filter(|cell| {
             let mut gnbs = gnbs.iter();
-            gnbs.all(|(_, of_gnb)| cell.useless_queue(&of_gnb.cell).is_some())
+            !has_step && gnbs.all(|(_, _, of_gnb)| cell.useless_queue(&of_gnb.cell).is_some())
         });
-        let cells = cell.map(|cell| (cell, &usual.cell)).into_iter();
-        let cells = cells.chain(gnbs.iter().map(|(own, of_gnb)| (&own.cell, &of_gnb.cell)));
-        found.extend(
-            cells
-                .filter(|_| !has_cell)
-                .map(|(cell, limits)| cell.useless_queue(limits)),
-        );
+        found.extend(cell.map(|cell| cell.useless_queue(&usual.cell)));
         // So may a UPF.
         let of_nodes = || {
-            let of_gnbs = gnbs.iter().map(|(_, of_gnb)| &of_gnb.links);
-            of_gnbs.chain(upfs.iter().map(|(_, of_upf)| of_upf))
+            let of_gnbs = gnbs.iter().map(|(_, _, of_gnb)| &of_gnb.links);
+            of_gnbs.chain(upfs.iter().map(|(_, _, of_upf)| of_upf))
         };
         let links = of_all.into_iter().flat_map(|limits| limits.links.each());
         let links = links.filter(|(on, link)| {
+            let has_step = (steps.iter()).any(
+                |step| matches!(step, LimitChange::Links { interface, .. } if interface == on),
+            );
             let mut limits = of_nodes();
-            limits.all(|limits| link.useless_queue(limits.get(on)).is_some())
+            !has_step && limits.all(|limits| link.useless_queue(limits.get(on)).is_some())
         });
-        let links = links.map(|(on, link)| (on, link, &usual.links));
-        let of_gnbs = gnbs.iter().flat_map(|(own, of_gnb)| {
+        found.extend(links.map(|(on, link)| link.useless_queue(usual.links.get(&on))));
+        let is_gnb = |name: &Name| self.gnbs.contains_key(name);
+        for (name, own, of_gnb) in &gnbs {
+            let has_step = (steps.iter())
+                .any(|step| matches!(step, LimitChange::Cell { gnb, .. } if gnb == *name));
+            if !has_step {
+                found.push(own.cell.useless_queue(&of_gnb.cell));
+            }
             let links = own.links.each().into_iter();
-            links.map(|(on, link)| (on, link, &of_gnb.links))
-        });
-        let of_upfs = upfs.iter().flat_map(|(own, of_upf)| {
+            let links = links.filter(|(on, _)| !may_change(&steps, *on, name, is_gnb));
+            found.extend(links.map(|(on, link)| link.useless_queue(of_gnb.links.get(&on))));
+        }
+        let is_upf = |name: &Name| self.is_upf(name.as_str());
+        for (name, own, of_upf) in &upfs {
             let links = own.links.each().into_iter();
-            links.map(move |(on, link)| (on, link, of_upf))
-        });
-        let links = links
-            .chain(of_gnbs)
-            .chain(of_upfs)
-            .filter(|(on, ..)| !links_of_steps.contains(on));
-        found.extend(links.map(|(on, link, limits)| link.useless_queue(limits.get(&on))));
+            let links = links.filter(|(on, _)| !may_change(&steps, *on, name, is_upf));
+            found.extend(links.map(|(on, link)| link.useless_queue(of_upf.get(&on))));
+        }
         let functions = of_all.into_iter().flat_map(|limits| &limits.functions);
         let can_wait = self.functions_can_wait();
         for (name, function) in functions {

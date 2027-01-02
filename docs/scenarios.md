@@ -2057,9 +2057,10 @@ of its own. A packet takes as long as the slower of `packets` and `rate` says:
   function slower.
 - **A message that takes less time can overtake another one** in a function that handles several at once.
 - **A function that restarts loses what waits in it.** What is still on its way to it arrives.
-- **A queue needs a rate**, or a time in a function, because nothing waits without one. On N3, the gNB or the UPF can have it for a queue of the other.
-  `validate` says so if nothing in the file can set one, and a step where that is so is wrong. A rate without a queue loses nothing, but the longer it is
-  too much, the longer everything waits.
+- **A queue needs a rate**, or a time in a function, because nothing waits without one. On N3, the gNB or the UPF can have
+  it for a queue of the other. `validate` says so if nothing in the file can set one, and a step where that is so is wrong.
+  It says nothing about the queues of a [preset](presets.md#ready-made-limits), nor about those under `limits` with the
+  `based_on` of a preset. A rate without a queue loses nothing, but the longer it is too much, the longer everything waits.
 - **Signaling goes before user packets** in cells and on links. In cells, there is [more order](#who-goes-first-in-a-full-cell).
 - **`full_after`** in `limits` says after how long something that waits makes a limit [count as
   full](datasets.md#limits), `100ms` if absent.
