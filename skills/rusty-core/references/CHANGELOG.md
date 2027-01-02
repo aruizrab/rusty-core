@@ -3,10 +3,92 @@
 Notable changes to this project, in the format of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries that fix a
-vulnerability name its CVE or advisory. [Releasing](https://github.com/aruizrab/rusty-core/blob/v0.10.0/docs/releasing.md#version-and-changelog)
+vulnerability name its CVE or advisory. [Releasing](https://github.com/aruizrab/rusty-core/blob/v0.11.0-rc.1/docs/releasing.md#version-and-changelog)
 says how a new section is made.
 
 ## [Unreleased]
+
+## [0.11.0-rc.1] - 2027-01-02
+
+A core function that has more to do than it can now defends itself as 3GPP describes: it
+[turns phones away](docs/scenarios.md#phones-that-the-core-turns-away) or [refuses data sessions](docs/scenarios.md#data-sessions-that-the-core-refuses)
+for a while, and [asks others to hold back](docs/scenarios.md#functions-that-ask-others-to-hold-back). Phones that lost their only slice
+for a while now come back.
+
+**If you used 0.10.0:**
+
+- **Make some datasets again.** Before, a phone with `requested_slices` could stay away for the rest of the run after all its slices
+  were [away](docs/scenarios.md#slices-that-go-away) or [full](docs/scenarios.md#slices-that-are-full), although one had room again. The
+  recording still counted as valid, and the exit code was 0. It happened if the phone wanted to send something meanwhile, if the slices were away for more
+  than 12 minutes, or if it came for the first time while they were away. Recordings of 0.9.0 have the same fault. Also, a phone that was told to open
+  a data session while it had to wait for one could forget it, for example after it left and came back. This lists the recordings in `runs`, also those of
+  `batch`, that can be concerned:
+
+  ```sql
+  SELECT DISTINCT filename FROM read_parquet('runs/**/events.parquet', filename = true)
+  WHERE kind = 'reported' AND (
+    (name IN ('RegistrationFailed', 'RegistrationUpdateFailed') AND data LIKE '%NoNetworkSlicesAvailable%')
+    OR (name = 'SessionNotOpened' AND data LIKE '%MustWait%'));
+  ```
+
+  Run their files again with this version. Not each of them changes.
+- **Files with `time` or `times` for a core function,** also in a `change_limits` step, can end with far fewer or far more phones and data sessions
+  than before, with exit code 0 and without a message. Recordings that you have are not wrong: they show a core without a defense. But don't mix
+  them with new ones. A new recording in which no function was full has no row named `Overloaded`, so this defense changed nothing in it. The entry about
+  the defense of busy functions below says how to turn it off.
+- **Files with a fault that changes messages on N4** (`do: change`) can give another result, because one of these messages is different now.
+- **Programs that read the event tables:** the columns stay the same. Runs with a busy function have new rows, also of
+  gNBs, and `SessionReport` has one more field in `data`.
+- **Snapshots** that 0.10.0 saved cannot be restored.
+
+Everything that is new or different:
+- An AMF that has more to do than it can now [turns phones away](docs/scenarios.md#phones-that-the-core-turns-away) for a
+  while, so that it can serve the others. `back_off` in its `limits` says for how long, or that it does not. It also asks the
+  gNBs to turn some of them away before it hears of them, unless `ask_gnbs` is `none`.
+- An SMF that has more to do than it can now [refuses new data sessions](docs/scenarios.md#data-sessions-that-the-core-refuses)
+  for a while, and phones ask again by themselves when that is over. `back_off` in its `limits` says for how long, or that it
+  does not.
+- An SMF, AUSF, UDM, NSSF, PCF, EIR, NSACF or UPF that has more to do than it can now
+  [asks others to hold back](docs/scenarios.md#functions-that-ask-others-to-hold-back). Then the AMF turns some phones away for
+  it, and the AMF and the SMF refuse some data sessions. `tell_others` in its `limits` says how soon it asks for more or
+  less, or that it never asks.
+- **Changed:** a phone that is told to open a data session before the time is over that the network gave it now asks for it
+  some seconds after that time. Before, it forgot the session, unless it was going to ask anyway. Mostly, that is a phone
+  with `open_session_after` that left or vanished and came back. This also concerns files without `time` and without `limits`, for example with a [full
+  slice](docs/scenarios.md#slices-that-are-full): more phones can have a session at the end than before. Nothing warns, and
+  no setting brings the old result back.
+- **Changed:** the defense of busy functions is on, so a file with `time` or `times` for a function, or a step that
+  gives it one, can end with far fewer or far more phones than before once that function is full. Nothing warns: `validate` accepts the file with the
+  same hash, and `sim` ends with exit code 0. For example, `busy-core.yaml` of 0.9.0 ended with all 100 phones registered,
+  and now with 37, because the others wait for up to 30 minutes. Write this to the function to turn its defense off, which gives the
+  old result unless the change above concerns the file too:
+  - `amf`: `back_off: none, ask_gnbs: none`
+  - `smf`: `back_off: none, tell_others: none`
+  - any other function: `tell_others: none`
+
+  In recordings, a busy function also gets messages with the name `Overloaded`, which it sends to itself. Two details
+  of recordings change also in files without limits: the `AssociationSetupRequest` on N4 says one more feature (`OVRL`), so it can be
+  longer, and the `data` of `SessionReport` has one more field, `overload`.
+
+  When a gNB turns a phone away, `sim` prints `turned phone-1 away, which has to wait 4 s`, and no longer
+  `has no room for phone-1, which has to wait 4 s`, because the AMF can be the reason now. If the cell is full, the line before
+  it still says `has no room for a phone`.
+- A phone with `requested_slices` that lost its only slice waits until it tries again, 12 minutes later or once a full slice
+  may have room. Until then it sends nothing, as TS 24.501 §5.1.3.2.1.4.4 says. Before, a phone that wanted to send
+  something registered anew at once: it then stayed away for the rest of the run if the slice was still away, and came
+  back early if the slice was there again. Now it waits in both cases, and comes back if the slice has room for it then.
+- A phone with `requested_slices` that finds all its slices [away](docs/scenarios.md#slices-that-go-away) when it registers
+  tries again every 12 minutes, until it gets one or is told something else, such as to `register`. Before, it stayed away
+  for the rest of the run, also after an outage of more than 12 minutes.
+
+### Breaking changes
+
+- let busy core functions turn work away and tell others ([#1284](https://github.com/aruizrab/rusty-core/pull/1284))
+
+### Fixes
+
+- **ue:** keep asking for a slice that is away for more than 12 minutes ([#1301](https://github.com/aruizrab/rusty-core/pull/1301))
+- **ue:** bring phones back that want something while their only slice is away ([#1297](https://github.com/aruizrab/rusty-core/pull/1297))
 
 ## [0.10.0] - 2027-01-02
 
@@ -605,7 +687,7 @@ Everything that is new or different:
   what repeats, such as a timer, as one line.
 - One command installs, updates and removes Rusty Core on Linux, without root. See [Installing](docs/install.md). The readme and
   the landing page use it, and the quick start uses a released program too, so nobody has to build Rusty Core to try it.
-  [Building it yourself](https://github.com/aruizrab/rusty-core/blob/v0.10.0/CONTRIBUTING.md#build-and-run) is described for contributors.
+  [Building it yourself](https://github.com/aruizrab/rusty-core/blob/v0.11.0-rc.1/CONTRIBUTING.md#build-and-run) is described for contributors.
 - A network can have [several UPFs and servers](docs/scenarios.md#upfs-and-servers), with the new keys `upfs` and `servers` in
   the section `network`. Each phone uses a UPF that reaches its gNB, and `server` of a `ping` or a group says which
   server it is for. In the events of a run with `upfs`, the message `CreateSmContext` also names the `gnb`.
@@ -854,7 +936,7 @@ Everything that is new or different:
   It also runs scenarios itself, on a core in the browser that plays, pauses and steps with it. It is published
   [below the landing page](https://aruizrab.github.io/rusty-core/console/). See [Web console](docs/console.md).
 - A landing page presents the project and runs a small network in the browser, in which visitors can lose
-  messages and restart functions. See [Landing page](https://github.com/aruizrab/rusty-core/blob/v0.10.0/docs/landing-page.md).
+  messages and restart functions. See [Landing page](https://github.com/aruizrab/rusty-core/blob/v0.11.0-rc.1/docs/landing-page.md).
 - Faults in messages have the new key [`skip`](docs/scenarios.md#faults), which lets some messages pass first. So a
   fault can hit one message of a procedure whose messages all happen at the same time.
 - The core can be built for a browser, where it runs in a Web Worker, answers the control API and
@@ -1122,6 +1204,7 @@ The [quick start](docs/quick-start.md) goes from here to a recorded run, and
 - halve the memory of a run with many phones ([#268](https://github.com/aruizrab/rusty-core/pull/268))
 
 [Unreleased]: https://github.com/aruizrab/rusty-core/commits/main
+[0.11.0-rc.1]: https://github.com/aruizrab/rusty-core/releases/tag/v0.11.0-rc.1
 [0.10.0]: https://github.com/aruizrab/rusty-core/releases/tag/v0.10.0
 [0.9.0]: https://github.com/aruizrab/rusty-core/releases/tag/v0.9.0
 [0.8.0]: https://github.com/aruizrab/rusty-core/releases/tag/v0.8.0

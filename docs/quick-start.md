@@ -19,7 +19,7 @@ You also need Linux on x86-64 or ARM64. We check this guide on Ubuntu 24.04. Ins
 which needs no root:
 
 ```sh
-tag=v0.10.0
+tag=v0.11.0-rc.1
 curl -fsSL https://raw.githubusercontent.com/aruizrab/rusty-core/main/install.sh | sh -s -- --version $tag
 export PATH="$PATH:$HOME/.local/bin"
 ```
@@ -36,7 +36,7 @@ cp -r ~/.local/share/rusty-core/current/scenarios .
 ```
 
 If you read this on the branch `main`, it can be ahead of that release. Then use
-[the guide of the release](https://github.com/aruizrab/rusty-core/blob/v0.10.0/docs/quick-start.md) instead.
+[the guide of the release](https://github.com/aruizrab/rusty-core/blob/v0.11.0-rc.1/docs/quick-start.md) instead.
 
 ## 2. Record a run
 

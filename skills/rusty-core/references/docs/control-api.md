@@ -4,7 +4,7 @@
 let them play and pause, record them, and read the state of each node and every event while it happens. The API is the same over gRPC and REST.
 
 **It can still change with every release.** What it will do in the end is in the
-[goals](https://github.com/aruizrab/rusty-core/blob/v0.10.0/docs/goals.md#a-live-core-runs-in-the-browser).
+[goals](https://github.com/aruizrab/rusty-core/blob/v0.11.0-rc.1/docs/goals.md#a-live-core-runs-in-the-browser).
 
 ## Try it
 
