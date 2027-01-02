@@ -34,6 +34,10 @@ if ((left)); then echo "$left" >"$CALLS.fail"; else : >"$CALLS.fail"; exit 1; fi
 EOF
 chmod +x "$work/bin/fail-once"
 
+# A release has the date in its changelog, and midnight may come between two that have to be the same.
+printf '#!/bin/sh\nexec "%s" --date=2026-01-01 "$@"\n' "$(command -v date)" >"$work/bin/date"
+chmod +x "$work/bin/date"
+
 # A gh that only notes what it is asked.
 cat >"$work/bin/gh" <<'EOF'
 #!/usr/bin/env bash
@@ -46,7 +50,9 @@ case "$1 $2" in
   'pr list') # Each branch has a number of its own.
     head=$(sed -nE 's,.* --head ([^ ]+) .*,\1,p' <<<"$*")
     if [[ $head == automation/release ]]; then cat "$CALLS.number"; else cat "$CALLS.open.${head//\//-}" 2>/dev/null || true; fi ;;
-  'api '*/release.yml/runs*) cat "$CALLS.building" 2>/dev/null || true ;;
+  'api '*/release.yml/runs*) # The file has lines with a status and a title.
+    { cat "$CALLS.building" 2>/dev/null || true; } |
+      jq -Rn '{workflow_runs: [inputs | {status: split(" ")[0], display_title: sub("^[^ ]+ "; "")}]}' | jq -r "$4" ;;
   'api '*/actions/runs*) # The file has lines with a commit, a workflow, an event and a result.
     sha=$(sed -E 's/.*head_sha=([0-9a-f]+).*/\1/' <<<"$2") event=$(sed -nE 's/.*[?&]event=([a-z_]+).*/\1/p' <<<"$2")
     { cat "$CALLS.runs" 2>/dev/null || true; } | jq -Rrn --arg sha "$sha" --arg event "$event" '{workflow_runs: [inputs | split(" ")

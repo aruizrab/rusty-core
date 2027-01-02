@@ -4,13 +4,13 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   push:
-    branches: [main]
+    branches: [main, release/*]
   schedule:
     - cron: "41 4 * * 2"
 
 permissions: {}
 
-# Each commit on main has a group of its own, see ci.yml.
+# Each commit on main and on a release branch has a group of its own, see ci.yml.
 concurrency:
   group: security-${{ github.ref }}${{ github.event_name == 'push' && github.sha || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -42,7 +42,7 @@ jobs:
 
   scorecard:
     name: OpenSSF Scorecard
-    if: ${{ !github.event.repository.private && github.event_name != 'pull_request' }}
+    if: ${{ !github.event.repository.private && github.ref == 'refs/heads/main' }} # It works only there.
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

@@ -3,11 +3,19 @@
 Work lands on `main` all the time. A release is a tag for one state of it, with signed
 files. The version and the changelog come from the titles of the merged pull requests.
 
+There are two ways to make one. **Use [a branch of its own](#a-release-on-a-branch-of-its-own)**, which lets others go on
+merging while the release is tried. The older way [on `main`](#a-release-on-main) stays until one release was made the
+new way ([#1255](https://github.com/aruizrab/rusty-core/issues/1255)), in case that does not work. The scripts refuse to
+mix them: while a release branch exists, `main` makes no release and no candidate.
+
 | | Who decides | How |
 |---|---|---|
 | Official release of `0.x`, such as `v0.3.0` | The maintainer, or an agent under [these conditions](../GOVERNANCE.md#merging) | Merges the release pull request |
 | `v1.0.0` and later official ones | Only the maintainer | Merges the release pull request |
 | Release candidate, such as `v0.3.0-rc.1` | The maintainer, or an agent when something is worth testing | Starts a workflow |
+
+An agent that prepares a release writes that on [issue #938](https://github.com/aruizrab/rusty-core/issues/938), and again
+when it is published, so that no second one begins.
 
 Before 1.0, releases are small and frequent, so that people can soon use what is new. A release is due once
 something new is worth using, and at the latest when a new feature has waited two days. It does not wait for other features.
@@ -29,10 +37,110 @@ waits, and closes it once an official release has it.
 
 The tag alone starts nothing. The workflow that creates it starts
 [`release.yml`](../.github/workflows/release.yml) on `main`, which first checks that the tagged commit
-is a release made from `main`. Whoever can push could tag any commit with a `release.yml` of its own, but a
+is a release made from `main`, or from a release branch that has nothing but commits of `main`. Whoever can push could
+tag any commit with a `release.yml` of its own, but a
 file that it signs fails the [check in the readme](../README.md#download-and-verify), which asks for a run on `main`.
 
+## A release on a branch of its own
+
+The branch is called `release/<version>`, such as `release/0.10.0`. It is cut from `main`, makes one release, and is then
+deleted. Only fixes and the introduction come to it after the cut, and each of them lands on `main` first.
+
+### 1. Start it
+
+Open [Start a release](https://github.com/aruizrab/rusty-core/actions/workflows/start-release.yml), tap **Run workflow**, keep the
+branch `main`, leave everything else empty, and tap the green button. It
+
+- takes the newest commit of `main` that passed CI, and Security and Cluster if they ran on it;
+- works out the version, creates the branch there, and publishes the first [candidate](#release-candidate) after about 10 minutes;
+- closes the release pull request of `main`, if one is open.
+
+Choose **without introduction** only for the release right after the
+[fix of a vulnerability](../SECURITY.md#how-a-fix-gets-out). With a commit, it starts from that one.
+
+### 2. Write the introduction
+
+A release with a new feature or a breaking change needs one. It says what is new, and what users of the last release have
+to change. Compare the last release with the commit where the branch was cut, which
+`git merge-base origin/main origin/release/<version>` prints. Write it under `Unreleased` in the
+[changelog](../CHANGELOG.md) on `main`, have it reviewed and merged, and [pick it](#3-pick-a-fix-or-the-introduction).
+Until the release is back on `main`, nothing else goes under `Unreleased`. What else is worth more than a title goes into
+[a file of its own](../changelog/README.md), as always.
+
+### 3. Pick a fix or the introduction
+
+Try the candidate as its users would. If something has to change, it lands on `main` first, with its review. Then bring
+exactly that commit to the branch. For `release/0.10.0` and the commit `1a2b3c4` of `main`:
+
+```sh
+git fetch origin
+git switch --create pick-1a2b3c4 origin/release/0.10.0
+git cherry-pick 1a2b3c4
+```
+
+Push it, and open a pull request **into `release/0.10.0`** with the title that the commit has on `main`, without the number
+at its end. Its description links the same issue. It gets all checks and a [review](review.md) like any other. When you
+merge it, keep the title with the number that GitHub adds. The scripts find the commit on `main` by this title, and refuse
+the whole branch if the change is not the same. So also look whether the introduction is still true after a fix.
+
+If the cherry-pick conflicts, [give the branch up](#give-a-branch-up).
+
+After a change of anything but documentation, open [Start a release](https://github.com/aruizrab/rusty-core/actions/workflows/start-release.yml) again
+with the version, such as `0.10.0`. That makes the next candidate. Try it again.
+
+### 4. Publish it
+
+CI opens the pull request `chore: release <version>` into the branch once the introduction is there, or at once if the release needs
+none. It follows the branch by itself. Who may merge it, and when, is in [GOVERNANCE.md](../GOVERNANCE.md#merging).
+
+1. Open it and tap **Approve workflows to run**. GitHub asks for this because a workflow wrote the pull request.
+2. When the checks have passed, tap **Squash and merge**, and keep the title.
+
+An agent first checks it with the scripts of the newest `main`:
+
+```sh
+git fetch --tags origin
+git rev-parse <head commit>^ origin/release/<version>            # Have to be the same.
+scripts/check-release-branch.sh <version> origin/release/<version>
+scripts/check-prepared.sh <head commit>
+```
+
+Then it approves each waiting run with `POST .../actions/runs/<id>/approve`, and merges with the head commit pinned.
+
+CI runs once more on the branch, then the release is tagged, built and published. That takes about half an hour.
+
+### 5. Bring it back to `main`
+
+Right after publishing, a workflow opens the pull request `chore: bring <version> back to main`. It has the version, the
+section of the changelog and the [skill](ai-agents.md), and nothing else. No other release can start before it has landed.
+
+**Other pull requests wait for this one**, because every merge to `main` makes it again. That is one run of its checks. An
+agent writes the stop at the top of [#938](https://github.com/aruizrab/rusty-core/issues/938), and takes it away afterwards. Then
+approve and merge it as in step 4. The agent looks whether the parent of its commit is the newest `main`, and runs
+`scripts/check-brought-back.sh <head commit>`.
+
+After that, CI on `main` deletes the branch. The tag keeps its commits.
+
+Nobody reviews the pull requests of steps 4 and 5. The check `pr-policy` makes their commits again with our scripts, and
+fails if there is any difference. If a person or an agent pushes to one, another workflow, which the pull request cannot
+change, closes it. So do not edit them, and do not tap **Update branch**.
+
+### Give a branch up
+
+This is normal, and nothing is lost. Do it if a pick conflicts, if it changes the version, or if the fix of a vulnerability has
+to get out, which cannot be picked. It is too late once the release pull request is merged: then see
+[below](#if-something-goes-wrong).
+
+1. Close the release pull request `chore: release <version>`, if it is open.
+2. Delete the branch `release/<version>` under [Branches](https://github.com/aruizrab/rusty-core/branches), or with
+   `git push origin --delete release/<version>`.
+3. Start again with step 1. It takes the newest `main`, so compare the introduction with what landed since. The numbers of
+   the candidates go on.
+
 ## Release candidate
+
+On a branch of its own, [Start a release](https://github.com/aruizrab/rusty-core/actions/workflows/start-release.yml) makes the candidates.
+For the release on `main`, or to try the newest `main` while no release is being made, there is another workflow.
 
 Open [Start a release candidate](https://github.com/aruizrab/rusty-core/actions/workflows/start-candidate.yml),
 tap **Run workflow**, keep the branch `main`, and tap the green button. After about
@@ -47,6 +155,15 @@ the program knows its version, and `main` keeps the changelog for the official r
 
 ## Official release
 
+[GOVERNANCE.md](../GOVERNANCE.md#merging) says who may publish one and when. It begins with a
+[candidate](#release-candidate), which whoever releases uses as its users would. Only the maintainer can leave that out, for
+example to get the fix of a vulnerability out sooner. Make it on
+[a branch of its own](#a-release-on-a-branch-of-its-own).
+
+## A release on `main`
+
+The older way. All other merges wait from the candidate until the release is published.
+
 After each merge, once CI has passed on `main`, the workflow updates the
 [release pull request](https://github.com/aruizrab/rusty-core/pulls?q=is%3Aopen+head%3Aautomation%2Frelease).
 It holds the next version, its changelog and the [skill](ai-agents.md) for it. The readme, the
@@ -55,10 +172,6 @@ version too, so that `main` always shows how to try the newest release and links
 From the merge until the release is published, the quick start, container.md and the job name a version that is not
 there yet, so their commands fail. The command in the readme asks the [install script](install.md) for the newest release, so it goes
 on installing the one before.
-
-Start with a [release candidate](#release-candidate), and use it as its users would. Only the maintainer can leave that out,
-for example to get the fix of a vulnerability out sooner. [GOVERNANCE.md](../GOVERNANCE.md#merging) says what else an
-agent has to do.
 
 1. Open it and tap **Approve workflows to run**. GitHub asks for this because a workflow
    wrote the pull request.
@@ -113,9 +226,24 @@ or opens a new one.
 
 - **The build fails by chance:** open the run and tap **Re-run failed jobs**. Nothing is
   published before all files are signed and uploaded.
-- **The code of a candidate has to change:** fix `main` and start the next one.
+- **The code of a candidate has to change:** fix `main` and start the next one. On a release branch, [pick the
+  fix](#3-pick-a-fix-or-the-introduction) first.
+- **Start a release, or the last job of CI on a release branch, stops halfway:** run it again, with the version for the
+  workflow. It does only what is missing.
+- **The release branch is refused because of a commit:** it has something that is not exactly a commit of `main`, or has another
+  title. [Give it up](#give-a-branch-up).
+- **Somebody pushed to one of the pull requests of our workflows, so it was closed:** run **Start a release** with the
+  version for that of the release, or wait for the next merge to `main` for the other two.
+- **The pull request that brings a release back cannot be made:** the run says which file of `main` is in the way, because
+  somebody changed text that the release was made from. Put that text back on `main`, and what is new into another file in `changelog/`.
+- **A release branch is gone before its release is back on `main`:** create it again at the tag, because the checks look at it:
+  `git push origin 'v<version>^{commit}:refs/heads/release/<version>'`.
+- **`main` has a version without a tag while a release branch exists:** somebody merged the release pull request of `main`
+  although it was closed. Revert that commit.
+- **The release on a branch cannot be published, because its CI or its build cannot pass:** the maintainer deletes its draft
+  and its tag, as in the next point. Before that, no other release can start. Then [give the branch up](#give-a-branch-up).
 - **The merge made no release:** open the CI run of the merged commit and re-run it.
-- **CI of the merged commit cannot pass, or its release workflow cannot:** the release was never
+- **The same for a release on `main`:** the release was never
   published, so take it back. The maintainer deletes its draft under
   [Releases](https://github.com/aruizrab/rusty-core/releases) and its tag under
   [Tags](https://github.com/aruizrab/rusty-core/tags), if they exist. Then the pull request with the fix
@@ -141,7 +269,7 @@ The maintainer sets these once under
   Otherwise GitHub blocks the workflow that closes a changed release pull request, because it blocks
   the event `pull_request_target` in public repositories by default.
 - **Rules**, **Rulesets**: import [`ruleset-release.json`](../.github/ruleset-release.json), which protects branches
-  called `release/*`. No release uses one yet ([#1255](https://github.com/aruizrab/rusty-core/issues/1255)).
+  called `release/*`. The scripts do not rely on it: they check every commit of such a branch.
 - **General**, **Pull Requests**, **Allow squash merging**: select **Pull request title** as the default
   commit message, because the title is what we check and what the changelog uses.
 - **General**, **Releases**: select **Enable release immutability**. GitHub then refuses

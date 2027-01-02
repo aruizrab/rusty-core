@@ -37,8 +37,9 @@ No checks run in it, and the rules that protect `main` do not hold for a merge f
   `GHSA-xxxx-xxxx-xxxx.md`.
 
 The maintainer merges it. That makes the fix public, so it is best to do it only when there is time for an
-[official release](docs/releasing.md#official-release) right after it, which takes about an hour, and while no other pull
-request lands. The advisory is published with the release.
+[official release](docs/releasing.md#a-release-on-a-branch-of-its-own) right after it, which takes about an hour. Start it
+without an introduction, from the commit of the fix. If another release is under way, [give its branch
+up](docs/releasing.md#give-a-branch-up) first, because such a fix cannot be picked into it. The advisory is published with the release.
 
 ## Supported versions
 

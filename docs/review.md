@@ -7,9 +7,12 @@ seen how it was done.
 ## Rules
 
 1. **Every pull request is reviewed**, once its checks pass, it was
-   [tried](trying.md) if it has to be, and it is out of draft. The [release pull request](releasing.md#official-release) is the exception: a
-   script writes it, a check compares it with what the script makes, and
-   it brings nothing that was not reviewed when it landed. [GOVERNANCE.md](../GOVERNANCE.md#merging) says who may merge it.
+   [tried](trying.md) if it has to be, and it is out of draft. The pull requests that [make a release](releasing.md#4-publish-it) and
+   [bring it back to `main`](releasing.md#5-bring-it-back-to-main) are the exception: a
+   script writes them, a check compares them with what the script makes, and
+   they bring nothing that was not reviewed when it landed. [GOVERNANCE.md](../GOVERNANCE.md#merging) says who may merge them.
+   A commit that is [picked into a release branch](releasing.md#3-pick-a-fix-or-the-introduction) is reviewed again, for
+   whether it is complete there without the rest of `main`.
 2. **The reviewer starts fresh.** It is a new agent that has not seen the
    author's conversation. It may inherit general project background from the tool
    that starts it, such as project notes and this repository's agent

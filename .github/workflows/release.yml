@@ -51,6 +51,7 @@ jobs:
     permissions:
       checks: read # Asks whether CI passed.
       contents: read
+      pull-requests: read # Asks which pull requests brought something to a release branch.
     outputs:
       commit: ${{ steps.check.outputs.commit }} # The tag could move while this runs.
     steps:
@@ -184,6 +185,32 @@ jobs:
           BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
           COMMIT: ${{ needs.check.outputs.commit }}
         run: scripts/publish-release.sh "$TAG" "$COMMIT" dist "$BUNDLE"
+
+  # A release from a branch of its own has to come back to main. Each later commit of main makes the pull request again.
+  bring-back:
+    name: Bring the version and the changelog back to main
+    needs: publish
+    if: ${{ !contains(inputs.tag, '-') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      checks: read # Asks whether CI passed on the release.
+      contents: write # Creates the branch of the pull request.
+      pull-requests: write
+    steps:
+      # The newest scripts of main, because that may have moved on since this run began.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: refs/heads/main
+      # Otherwise it was made on main, where the last job of CI does the rest.
+      - run: |
+          gh auth setup-git
+          under_way=$(scripts/release-under-way.sh)
+          if [[ -n $under_way ]]; then scripts/update-release.sh; fi
+        env:
+          GH_TOKEN: ${{ github.token }}
 
   # After the release, so that there is never an image without one. Runs nothing of the image.
   publish-image:

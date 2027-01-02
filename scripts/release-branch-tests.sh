@@ -182,8 +182,10 @@ git reset -q --hard HEAD^
 git push -q --force origin main
 
 # Going on after a try that stopped halfway.
-echo 'Release v0.3.0-rc.1' >"$CALLS.building"
+echo 'in_progress Release v0.3.0-rc.1' >"$CALLS.building"
 expect "a candidate that is being built is not started again" "" "$(did start-release.sh --version 0.3.0)"
+echo 'completed Release v0.3.0-rc.1' >"$CALLS.building"
+expect "one whose build failed is" "build v0.3.0-rc.1" "$(did start-release.sh --version 0.3.0)"
 rm "$CALLS.building"
 expect "one whose build never started is" "build v0.3.0-rc.1" "$(did start-release.sh --version 0.3.0)"
 echo v0.3.0-rc.1 >>"$CALLS.published"
@@ -290,7 +292,7 @@ mv "$CALLS.pull.45" "$CALLS.pull.44"
 survives "a release that fails anywhere is finished" update-release-branch.sh 0.3.0 "$release"
 expect "the merged release is tagged and built" "build v0.3.0" "$(update_branch 0.3.0)"
 expect "the tag is the merged commit" "$release" "$(git ls-remote origin refs/tags/v0.3.0 | cut -f 1)"
-echo 'Release v0.3.0' >"$CALLS.building"
+echo 'queued Release v0.3.0' >"$CALLS.building"
 expect "its build is started once" "" "$(update_branch 0.3.0)"
 rm "$CALLS.building"
 expect "but again if it never started" "build v0.3.0" "$(update_branch 0.3.0)"

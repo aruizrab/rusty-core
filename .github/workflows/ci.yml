@@ -4,7 +4,7 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   push:
-    branches: [main]
+    branches: [main, release/*] # zizmor: ignore[cache-poisoning] The name of the branch looks like a release, but nothing is published from here.
   schedule:
     - cron: "17 5 * * 1" # Weekly, to catch new advisories without a code change.
 
@@ -24,7 +24,7 @@ env:
 # A new run for a pull request cancels the jobs of the one before it. So each job that `ci` needs has a group. One
 # for the whole workflow would make the new run wait until `ci` of the old one, which runs always, has a machine.
 # The jobs of a draft have groups of their own, because cancelling them once it is ready leaves a failed check.
-# Outside of pull requests each run has its own groups, so that every commit on main gets all checks.
+# Outside of pull requests each run has its own groups, so that every commit on main and on a release branch gets all checks.
 jobs:
   rust:
     name: Format, lint, test
@@ -433,15 +433,23 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      actions: write # Starts the release workflow.
+      actions: write # Starts the release workflow, and asks whether it runs already.
       checks: read # Asks whether CI passed.
       contents: write # Creates the tag, and the branch of the release pull request.
       pull-requests: write
     steps:
+      # For a release branch, the scripts of main. They check what the branch has before anything of it runs.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - run: gh auth setup-git && scripts/update-release.sh
+          ref: ${{ github.ref == 'refs/heads/main' && github.sha || 'refs/heads/main' }}
+      - run: |
+          gh auth setup-git
+          if [[ $GITHUB_REF == refs/heads/main ]]; then
+            scripts/update-release.sh
+          else
+            scripts/update-release-branch.sh "${GITHUB_REF_NAME#release/}" "$GITHUB_SHA"
+          fi
         env:
           GH_TOKEN: ${{ github.token }}
