@@ -273,6 +273,15 @@ pub enum Timer {
     Phone(ue::Timer),
 }
 
+/// What goes on by the clock, again and again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Repeated {
+    /// The traffic of a phone, which steps can change.
+    Traffic,
+    /// What a node does whatever happens, such as heartbeats.
+    Upkeep,
+}
+
 /// What a node reports about itself, or what is measured of it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Event {
@@ -1344,6 +1353,32 @@ impl From<ue::Message> for Message {
             ue::Message::Uplink(uplink) => Self::Uplink(uplink_from_phone(uplink)),
             ue::Message::Downlink(downlink) => Self::Downlink(downlink_from_phone(downlink)),
             ue::Message::NotSent(uplink) => Self::UplinkNotSent(uplink_from_phone(uplink)),
+        }
+    }
+}
+
+impl Timer {
+    /// What it is for, if the node sets it again and again by the clock, whatever happens in between. Not if it
+    /// only tries again because nobody answered.
+    #[must_use]
+    pub const fn repeats(&self) -> Option<Repeated> {
+        match self {
+            Self::Phone(ue::Timer::Burst(_) | ue::Timer::Count(_)) | Self::DataNetwork(_) => {
+                Some(Repeated::Traffic)
+            }
+            Self::Phone(
+                ue::Timer::Measurement | ue::Timer::PeriodicUpdate | ue::Timer::RestUpdate,
+            )
+            | Self::Gnb(gnb::Timer::Inactivity(_) | gnb::Timer::Rest(_))
+            | Self::Smf(smf::Timer::Heartbeat(_))
+            | Self::Upf(
+                upf::Timer::Heartbeat(_)
+                | upf::Timer::Period(..)
+                | upf::Timer::UsageTime(..)
+                | upf::Timer::Silence(_),
+            )
+            | Self::Pcf(pcf::Timer::Renew(_)) => Some(Repeated::Upkeep),
+            _ => None,
         }
     }
 }

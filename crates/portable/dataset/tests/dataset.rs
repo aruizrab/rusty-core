@@ -1060,6 +1060,255 @@ stop: {{at: 1min}}
     }
 }
 
+/// Phones with a place and with traffic of both kinds, until 70 s.
+fn run_with_traffic(faults: &str) -> Vec<Value> {
+    let yaml = format!(
+            "
+format: 2
+seed: 7
+network: {{plmn: 999-70, slices: [\"1\"]}}
+radio: {{environment: urban_macro}}
+gnbs: {{town: {{id: 000001/24, tracking_area: \"000001\", inactivity_timer: 5s, position: {{x: 0, y: 0}}}}}}
+phones: {{}}
+groups:
+  g:
+    count: 3
+    first_supi: imsi-999700000001001
+    gnbs: [town]
+    area: {{from: {{x: 0, y: 0}}, to: {{x: 50, y: 50}}}}
+    open_session_after: 1s
+    traffic: {{ask: {{every: 1s, uplink: {{size: 1kB}}}}, push: {{every: 1s, downlink: {{size: 2kB}}}}}}
+timeline:
+  start: {{at: 1s, who: g, do: register}}
+  quiet: {{at: 70s, who: g, do: change_traffic, traffic: none}}
+  {faults}
+capture: {{interfaces: []}}
+stop: {{at: 80s}}
+"
+        );
+    rows(&record(&yaml, ()))
+}
+
+/// What goes on by the clock is no part of a fault that came before it, or a short fault would have its label on nearly
+/// everything until the end.
+#[test]
+fn what_goes_on_by_the_clock_is_no_part_of_an_earlier_fault() {
+    let run = run_with_traffic;
+    let late = run(
+        "radio: {at: 0s, for: 3s, who: {interface: radio}, do: delay, by: 200ms}
+  n3: {at: 0s, for: 3s, who: {interface: n3}, do: delay, by: 200ms}
+  n4: {at: 0s, for: 12s, who: {interface: n4}, do: delay, by: 20ms}",
+    );
+    let named = |name: &'static str| {
+        let rows = late.iter().filter(move |row| row["name"] == name);
+        rows.filter(|row: &&Value| row["kind"] == "timer_set" || row["kind"] == "reported")
+    };
+    let goes_on = ["Burst", "Push", "Inactivity", "Heartbeat", "Measurement"];
+    for name in goes_on
+        .into_iter()
+        .chain(["PeriodicUpdate", "BurstSent", "PhoneReleased"])
+    {
+        assert!(named(name).count() >= 3, "{name}");
+        // The trail is still there.
+        assert!(named(name).all(|row| row.get("cause").is_some()), "{name}");
+        let labelled = named(name).find(|row| row.get("label").is_some());
+        assert_eq!(labelled, None, "{name}");
+    }
+    // What a fault does to single messages, and what soon follows from that.
+    for name in ["Registered", "SessionOpened"] {
+        let labelled = named(name).filter(|row| row.get("label").is_some());
+        assert!(labelled.count() >= 3, "{name}");
+    }
+    let time = |row: &Value| row["time_ns"].as_u64().unwrap();
+    let last = late
+        .iter()
+        .filter(|row| row.get("label").is_some())
+        .map(time)
+        .max();
+    assert!(last.unwrap() < 20_000_000_000, "{last:?}");
+
+    // If the traffic is the fault, it has the label until the step is undone.
+    let flood = run(
+        "flood: {at: 20500ms, for: 10300ms, who: g, do: change_traffic, fault: true,
+    traffic: {ask: {every: 1s, uplink: {size: 9kB}}, push: {every: 1s, downlink: {size: 9kB}}}}",
+    );
+    let began = flood
+        .iter()
+        .find(|row| row["name"] == "Began" && row["data"]["step"] == "flood");
+    let began = began.unwrap()["id"].clone();
+    for name in ["Burst", "Push"] {
+        let set = flood
+            .iter()
+            .filter(|row| row["name"] == name && row["kind"] == "timer_set");
+        let (during, others): (Vec<_>, _) =
+            set.partition(|row| (20_500_000_000..30_800_000_000).contains(&time(row)));
+        assert!(during.len() >= 30, "{name}");
+        assert!(
+            during.iter().all(|row| row["label"] == began),
+            "{name} {during:?}"
+        );
+        let others: Vec<_> = others;
+        assert!(others.len() >= 100, "{name}");
+        let labelled = others.iter().find(|row| row.get("label").is_some());
+        assert_eq!(labelled, None, "{name}");
+    }
+    for name in ["Inactivity", "Heartbeat", "Measurement"] {
+        let set = flood
+            .iter()
+            .filter(|row| row["name"] == name && row["kind"] == "timer_set");
+        assert_eq!(
+            set.filter(|row| row.get("label").is_some()).count(),
+            0,
+            "{name}"
+        );
+    }
+
+    let timers = |rows: &[Value], name: &str| -> Vec<Value> {
+        let set = rows
+            .iter()
+            .filter(|row| row["name"] == name && row["kind"] == "timer_set");
+        set.cloned().collect()
+    };
+    // Such traffic can make phones connect. What the gNB does by the clock then is no part of it.
+    let wake = run(
+        "wake: {at: 76500ms, who: g, do: change_traffic, fault: true,
+    traffic: {ask: {every: 500ms, uplink: {size: 9kB}}}}",
+    );
+    let connected = timers(&wake, "Inactivity");
+    let mut connected = connected.iter().filter(|row| time(row) > 76_500_000_000);
+    let first = connected.next().unwrap();
+    assert!(
+        wake.iter()
+            .any(|row| row["id"] == first["cause"] && row.get("label").is_some())
+    );
+    assert!(first.get("label").is_none(), "{first}");
+
+    // The order of a stream comes so late that the host sends its first burst at once.
+    let overdue = run("n3: {at: 0s, for: 4s, who: {interface: n3}, do: delay, by: 1500ms}");
+    let (at_once, others): (Vec<_>, Vec<_>) = timers(&overdue, "Push")
+        .into_iter()
+        .partition(|row| row["expires_ns"] == row["time_ns"]);
+    assert!(at_once.len() >= 3, "{at_once:?}");
+    assert!(at_once.iter().all(|row| row.get("label").is_some()));
+    assert!(others.len() >= 100);
+    assert!(others.iter().all(|row| row.get("label").is_none()));
+}
+
+/// Two phones whose traffic the steps change.
+fn run_with_steps(steps: &str) -> Vec<Value> {
+    let yaml = format!(
+            "
+format: 2
+seed: 7
+network: {{plmn: 999-70, slices: [\"1\"]}}
+gnbs: {{town: {{id: 000001/24, tracking_area: \"000001\", inactivity_timer: 5s}}}}
+phones: {{}}
+groups:
+  g:
+    count: 2
+    first_supi: imsi-999700000001001
+    gnbs: [town]
+    open_session_after: 1s
+    traffic: {{ask: {{every: 2s, uplink: {{size: 1kB}}}}, news: {{every: 3s, downlink: {{size: 1kB}}}}}}
+timeline:
+  start: {{at: 1s, who: g, do: register}}
+  {steps}
+capture: {{interfaces: []}}
+stop: {{at: 60s}}
+"
+        );
+    rows(&record(&yaml, ()))
+}
+
+/// Traffic that is a fault has the label of its step for as long as a phone has it, whatever happens in between.
+#[test]
+fn traffic_that_is_a_fault_keeps_the_label_of_its_step() {
+    let evil = "do: change_traffic, traffic: {
+    evil: {every: 1s, uplink: {size: 3kB}}, spam: {every: 1s, downlink: {size: 1kB}}}";
+    let second = 1_000_000_000;
+    for (case, [from, until], steps) in [
+        ("alone", [10, 30], format!("x: {{at: 10s, for: 20s, who: g, fault: true, {evil}}}")),
+        (
+            "under another fault",
+            [10, 30],
+            format!(
+                "x: {{at: 10s, for: 20s, who: g, fault: true, {evil}}}
+  y: {{at: 15s, for: 5s, who: g, fault: true, {evil}}}"
+            ),
+        ),
+        (
+            "under a harmless step",
+            [10, 30],
+            format!(
+                "x: {{at: 10s, for: 20s, who: g, fault: true, {evil}}}
+  y: {{at: 15s, for: 5s, who: g, do: change_traffic, traffic: {{fine: {{every: 1s, uplink: {{size: 1kB}}}}}}}}"
+            ),
+        ),
+        (
+            "over a harmless step",
+            [10, 20],
+            format!(
+                "fine: {{at: 5s, who: g, do: change_traffic, traffic: {{fine: {{every: 1s, uplink: {{size: 1kB}}}}}}}}
+  x: {{at: 10s, for: 10s, who: g, fault: true, {evil}}}"
+            ),
+        ),
+        (
+            "ordered late",
+            [10, 30],
+            format!(
+                "x: {{at: 10s, for: 20s, who: g, fault: true, {evil}}}
+  late: {{at: 9900ms, for: 200ms, who: {{interface: n6}}, do: delay, by: 50ms}}"
+            ),
+        ),
+        (
+            "before the session",
+            [1, 30],
+            format!("x: {{at: 1500ms, for: 28500ms, who: g, fault: true, {evil}}}"),
+        ),
+        (
+            "in a new session",
+            [10, 30],
+            format!(
+                "x: {{at: 10s, for: 20s, who: g, fault: true, {evil}}}
+  close: {{at: 15300ms, who: g, do: close_session}}
+  open: {{at: 17300ms, who: g, do: open_session}}"
+            ),
+        ),
+    ] {
+        let rows = run_with_steps(&steps);
+        let began = |step: &str| {
+            let mut began = rows.iter().filter(|row| row["name"] == "Began");
+            began
+                .find(|row| row["data"]["step"] == step)
+                .map(|row| row["id"].clone())
+        };
+        let (x, y) = (began("x"), began("y"));
+        for name in ["Burst", "Push"] {
+            let set = rows
+                .iter()
+                .filter(|row| row["kind"] == "timer_set" && row["name"] == name);
+            let mut of_x = 0;
+            for row in set {
+                let time = row["time_ns"].as_u64().unwrap();
+                // At these moments, both can happen.
+                if [from, 15, 20, until].iter().any(|at| time == at * second) {
+                    continue;
+                }
+                let is_hidden = y.is_some() && (15 * second..20 * second).contains(&time);
+                let is_fault = (from * second..until * second).contains(&time);
+                let expected = if is_hidden && case == "under another fault" {
+                    y.as_ref()
+                } else {
+                    x.as_ref().filter(|_| is_fault && !is_hidden)
+                };
+                assert_eq!(row.get("label"), expected, "{case} {row}");
+                of_x += usize::from(expected == x.as_ref());
+            }
+            assert!(of_x >= 15, "{case} {name} {of_x}");
+        }
+    }
+}
+
 /// The same happens, but `fault: false` leaves no mark.
 #[test]
 fn a_fault_can_belong_to_the_plan() {
@@ -1101,7 +1350,34 @@ fn a_fault_can_belong_to_the_plan() {
     assert_eq!(without_marks(marked), without_marks(as_planned));
 }
 
-/// Follows the causes of a complete table, while the recorder forgets what it needs no more.
+/// The phone with such traffic can make the core do something to others. Their own traffic is no part of that.
+#[test]
+fn traffic_that_is_a_fault_leaves_others_alone() {
+    let rows = run_with_steps(
+        "x: {at: 10s, for: 15s, who: g-1, fault: true, do: change_traffic, traffic: {
+    evil: {every: 1s, uplink: {size: 3kB}}, spam: {every: 1s, downlink: {size: 1kB}}}}
+  f: {at: 5s, who: upf, do: restart}
+  r: {at: 20500ms, who: upf, do: restart}",
+    );
+    let set = |name: &str| {
+        let set = rows.iter().filter(|row| row["kind"] == "timer_set");
+        set.filter(|row| row["name"] == name).collect::<Vec<_>>()
+    };
+    // By then, `g-1` has a data session again, and could tell the host that `spam` has ended.
+    let is_late = |row: &&&Value| row["time_ns"].as_u64() > Some(32_000_000_000);
+    let others = set("Burst").into_iter();
+    let others: Vec<_> = others.filter(|row| row["node"] == "g-2").collect();
+    let pushes = set("Push");
+    let pushes: Vec<_> = pushes.iter().filter(|row| is_late(row)).copied().collect();
+    assert!(others.iter().filter(is_late).count() >= 3);
+    assert!(pushes.len() >= 3);
+    for row in others.iter().chain(&pushes) {
+        assert_eq!(row.get("label"), None, "{row}");
+    }
+}
+
+/// Follows the causes of a complete table, while the recorder forgets what it needs no more. None of these scenarios
+/// has traffic that is a fault, for which there is [another test](traffic_that_is_a_fault_keeps_the_label_of_its_step).
 #[test]
 fn labels_follow_the_causes() {
     // Also faults that strike the messages of phones that misbehave.
@@ -1130,6 +1406,12 @@ fn labels_follow_the_causes() {
                 let injected = (origin["kind"] == "fault").then_some(cause);
                 injected.or(misbehaves.get(&cause).copied()).or(label)
             });
+            // What goes on by the clock ends the trail, unless it is due at once.
+            let goes_on = row["kind"] == "timer_set"
+                && row["expires_ns"].as_u64() > row["time_ns"].as_u64()
+                && ["Burst", "Inactivity", "Heartbeat", "PeriodicUpdate"]
+                    .contains(&row["name"].as_str().unwrap());
+            let expected = expected.filter(|_| !goes_on);
             assert_eq!(row["label"].as_u64(), expected, "{row}");
             known.insert(id, (row, expected));
             if row["name"] == "Misbehaves" {

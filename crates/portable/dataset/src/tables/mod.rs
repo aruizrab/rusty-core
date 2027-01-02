@@ -669,9 +669,13 @@ impl Needed {
     /// Whether the recorder reads the message of this event. If not, any other can take its place.
     pub fn message(&mut self, event: &RunEvent<'_, Message, Timer, Event>) -> bool {
         match event.kind {
-            // Nobody sends it, so there is no row that has its name.
+            // Nobody sends the first, so there is no row that has its name. The labels need to know what phones are
+            // told.
             EventKind::Input(Input::Message { message, .. })
-                if matches!(message.with_keys(), Message::Overloaded(_)) =>
+                if matches!(
+                    message.with_keys(),
+                    Message::Overloaded(_) | Message::Command(_)
+                ) =>
             {
                 true
             }
