@@ -503,10 +503,11 @@ A slice needs one of the two. This is what happens when it is full:
   one for each phone. Then the phone asks again by itself, as often as needed. Before that it does not get the slice, also
   not in another tracking area. The same happens if a slice that [went away](#slices-that-go-away) comes back and others
   take all the places.
-- A phone that got no slice at all and is told to `register` before its time is over stops waiting, if it has no default
-  slice to get. It may not name the full one yet (TS 24.501 §5.5.1.2.5, cause 62), so the core rejects it with
-  `NoSuitableCells`. After that it has to keep away from the tracking area (cause 15 there), also when its time
-  is over. It comes back if it is told to `register` after that, or if it [moves](#movement) to another area.
+- A phone that got no slice at all stops waiting if it registers before its time is over, because it is told to `register` or
+  [moves](#movement) to another tracking area. It may not name the full slice yet (TS 24.501 §5.5.1.2.5, cause 62), so the
+  core rejects it with `NoSuitableCells` if it has no default slice for it. Then the phone has to keep away from that
+  area (cause 15 there), also when its time is over. It comes back if it is told to `register` after that, or if it moves
+  to an area that has not rejected it so. One that moves also tries the others again [after 12 hours](#quiet-phones).
 - A default slice with a limit for `phones` is only for phones that ask for it in `requested_slices` (TS 24.501 §5.5.1.2.4).
   The core rejects a phone that could get nothing else. If it has no `requested_slices`, `validate` says so, and it does not
   come back by itself.
