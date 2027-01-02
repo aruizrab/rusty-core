@@ -99,7 +99,7 @@ fn compare(yaml: &str) -> BTreeSet<&'static str> {
         if scenario.gnbs.keys().any(|gnb| gnb.as_str() == name) {
             return Kind::Gnb;
         }
-        if name == "upf" {
+        if name == "upf" || scenario.network.upfs.keys().any(|upf| upf.as_str() == name) {
             return Kind::Upf;
         }
         if name == "internet" {
@@ -126,6 +126,16 @@ fn compare(yaml: &str) -> BTreeSet<&'static str> {
 fn steps_wait_for_what_the_tables_show() {
     let mut seen = BTreeSet::new();
     for yaml in [
+        include_str!("../../../../scenarios/chained-upfs.yaml"),
+        // N9 and the packets in a UPF behind another one get full.
+        &include_str!("../../../../scenarios/calls.yaml")
+            .replace(
+                "\ngnbs:",
+                "  upfs: {near: {servers: [], upfs: [far]}, far: {gnbs: []}}\n\
+             limits: {links: {n9: {rate: 500kbps, queue: 2kB}}, \
+             functions: {far: {user_plane: {packets: 20, queue: 2kB}}}}\n\ngnbs:",
+            )
+            .replace("\nstop:\n  at: 40s", "\nstop:\n  at: 21s"),
         include_str!("../../../../scenarios/faults.yaml"),
         include_str!("../../../../scenarios/misbehaving-phones.yaml"),
         include_str!("../../../../scenarios/moving-phones.yaml"),
@@ -155,6 +165,7 @@ fn steps_wait_for_what_the_tables_show() {
         "HandedOver",
         "HandOver",
         "Moves",
+        "PathMeasured",
         "SliceWithdrawn",
         "Dropped",
         "Full",

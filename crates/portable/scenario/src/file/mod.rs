@@ -84,6 +84,9 @@ pub(crate) const DEFAULT_SESSION: PduSessionId = match PduSessionId::new(1) {
 };
 
 const NO_XN: &str = "`xn` needs the section `radio`, because only moving phones need it";
+
+/// What a file without connected UPFs hears about `n9`.
+const NO_N9: &str = "`n9` needs a UPF whose key `upfs` names another one, because only they use it";
 /// Our choice. There are more than ten measurements for each interval, also if nothing happens.
 pub(crate) const MIN_MEASURE_EVERY: Duration = Duration::from_millis(1);
 /// Our choice. With less, the phone could be let go while the core still answers it.
@@ -223,8 +226,8 @@ struct NetworkFile {
         transform = without_default
     )]
     upfs: Option<UpfFiles>,
-    /// What decides which UPF a data session gets, among those that work, reach the gNB of the phone
-    /// and serve the slice. Needs the key `upfs`.
+    /// What decides which UPF a data session gets, among those that work, have a way to the gNB of
+    /// the phone and serve the slice. Needs the key `upfs`.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "UpfChoice", extend("default" = "nearest"))]
     upf_choice: Option<Spanned<Word<UpfChoice>>>,

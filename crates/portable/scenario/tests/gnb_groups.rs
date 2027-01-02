@@ -336,13 +336,6 @@ const WRONG: &[(&str, &str, u64, &str)] = &[
         "no UPF reaches masts-1, so add it to `gnbs` of one",
     ),
     (
-        "slices: [\"1\"]",
-        "slices: [\"1\"], upfs: {upf: {gnbs: [town], upfs: [e]}, e: {gnbs: [masts], servers: []}}",
-        8,
-        "masts-1 gets to a server only through a second UPF, and the core cannot send packets from \
-         one UPF to another yet",
-    ),
-    (
         "  masts:",
         "  fans:",
         8,

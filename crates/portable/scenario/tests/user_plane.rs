@@ -41,7 +41,7 @@ fn network(lines: &str, steps: &[&str]) -> String {
 /// Two UPFs: one in the center, and one near a gNB and a server.
 const TWO: &str = "upfs:
   central: {servers: [internet]}
-  edge: {gnbs: [west], upfs: [central]}
+  edge: {gnbs: [west]}
 servers:
   cache: {}";
 
@@ -77,7 +77,10 @@ fn json(scenario: &Scenario) -> serde_json::Value {
 
 #[test]
 fn upfs_say_what_they_reach() {
-    let scenario = parse(&network(TWO, &[]));
+    let scenario = parse(&network(
+        &TWO.replace("[west]", "[west], upfs: [central]"),
+        &[],
+    ));
     let network = &json(&scenario)["network"];
     let expected = serde_json::json!({
         "central": {"gnbs": ["east", "west"], "servers": ["internet"], "upfs": ["edge"]},
@@ -218,11 +221,42 @@ fn every_gnb_needs_a_upf_and_every_upf_a_way_out() {
 }
 
 #[test]
-fn refuses_a_gnb_that_needs_a_chain_of_upfs() {
-    let lines = "upfs: {edge: {gnbs: [west], servers: [], upfs: [far]}, far: {gnbs: [east]}}";
-    let message = "west gets to a server only through a second UPF, and the core cannot send \
-                   packets from one UPF to another yet";
-    rejects(&network(lines, &[]), &[("\"000001/24\"", message)]);
+fn a_gnb_can_need_a_chain_of_upfs() {
+    let chain = "upfs:
+  edge: {gnbs: [west], servers: []}
+  between: {gnbs: [], servers: [], upfs: [edge, far]}
+  far: {gnbs: [east]}
+servers: {cache: {}}";
+    let step = "p: {at: 2s, who: many, do: ping, server: cache}";
+    parse(&network(chain, &[step]));
+    let cut = chain.replace("upfs: [edge, far]", "upfs: [far]");
+    let message = "no UPF brings packets from west to cache";
+    let found = problems(&network(&cut, &[step]));
+    assert!(
+        found.contains(&("cache}".to_owned(), message.to_owned())),
+        "{found:?}"
+    );
+
+    // Each of them has to take the slice.
+    let slices = |between: &str| {
+        let slices = format!("between: {{slices: [{between}], ");
+        let chain = chain.replace("between: {", &slices);
+        two_slices(&chain, &[step]).replacen("count: 4", "count: 4, slice: \"2\"", 1)
+    };
+    parse(&slices("\"2\""));
+    let message = "no UPF for slice 2 brings packets from west to cache";
+    rejects(&slices("\"1\""), &[("cache", message)]);
+
+    // The same goes for traffic. With one slice, there is no need to name it.
+    let traffic = "count: 4, profile: simple_sensor/1, server: cache";
+    let sends = |yaml: &str| yaml.replacen("count: 4", traffic, 1);
+    let yaml =
+        sends(&slices("\"1\"")).replace("  p: {at: 2s, who: many, do: ping, server: cache}\n", "");
+    rejects(&yaml, &[("cache", message)]);
+    let one = network(&cut, &[]).replacen("count: 4", "count: 4, slice: \"1\"", 1);
+    let found = problems(&sends(&one));
+    let message = "no UPF brings packets from west to cache";
+    assert!(found.iter().any(|(_, it)| it == message), "{found:?}");
 }
 
 #[test]
@@ -328,7 +362,7 @@ fn a_file_with_many_steps_and_long_lists_is_checked_soon() {
         &far,
         ", area: {from: {x: 0, y: 0}, to: {x: 1, y: 1}}",
     ));
-    let message = "no UPF reaches both far and a gNB of these phones";
+    let message = "no UPF brings packets from a gNB of these phones to far";
     let found = found.iter().filter(|problem| problem.1 == message);
     assert_eq!(found.count(), STEPS);
 }
@@ -388,22 +422,22 @@ fn refuses_a_ping_to_a_server_without_a_way() {
         (
             "who: bob, do: ping, server: cache",
             "cache",
-            "no UPF reaches both east and cache",
+            "no UPF brings packets from east to cache",
         ),
         (
             "who: many, do: ping, server: cache",
             "cache",
-            "no UPF reaches both east and cache",
+            "no UPF brings packets from east to cache",
         ),
         (
             "who: many-2, do: ping, server: cache",
             "cache",
-            "no UPF reaches both east and cache",
+            "no UPF brings packets from east to cache",
         ),
         (
             "who: many-4, do: ping, server: cache",
             "cache",
-            "no UPF reaches both east and cache",
+            "no UPF brings packets from east to cache",
         ),
         (
             "who: ann, do: register, server: cache",
@@ -413,7 +447,7 @@ fn refuses_a_ping_to_a_server_without_a_way() {
         (
             "who: [ann, bob], do: ping, server: cache",
             "cache",
-            "no UPF reaches both east and cache",
+            "no UPF brings packets from east to cache",
         ),
         // Whoever it is.
         (
@@ -424,12 +458,12 @@ fn refuses_a_ping_to_a_server_without_a_way() {
         (
             "who: {of: [bob, many-2], count: 1}, do: ping, server: cache",
             "cache",
-            "no UPF reaches both cache and a gNB of these phones",
+            "no UPF brings packets from east to cache",
         ),
         (
             "who: {at_gnb: east}, do: ping, server: cache",
             "cache",
-            "no UPF reaches both cache and a gNB of these phones",
+            "no UPF brings packets from east to cache",
         ),
     ] {
         let step = format!("p: {{at: 2s, {step}}}");
@@ -442,7 +476,7 @@ fn refuses_a_ping_to_a_server_without_a_way() {
         "p: {at: 3s, who: {at_gnb: east}, do: change_traffic, server: cache, \
          traffic: {a: {every: 1s, uplink: {packets: 1, octets: 90}}}}",
     ];
-    let message = "no UPF reaches both cache and a gNB of these phones";
+    let message = "no UPF brings packets from east to cache";
     rejects(&network(TWO, &steps), &[("cache", message)]);
     // Those who are chosen may be the others.
     for who in [
@@ -458,7 +492,7 @@ fn refuses_a_ping_to_a_server_without_a_way() {
     parse(&network(lines, &["p: {at: 2s, who: bob, do: ping}"]));
     rejects(
         &network(lines, &["p: {at: 2s, who: ann, do: ping}"]),
-        &[("ping", "no UPF reaches both west and internet")],
+        &[("ping", "no UPF brings packets from west to internet")],
     );
 }
 
@@ -489,7 +523,10 @@ fn groups_send_to_a_server() {
             .as_ref();
         assert_eq!(server.unwrap().as_str(), "cache");
         let yaml = with_group(TWO, &format!("{sends}, server: cache"));
-        rejects(&yaml, &[("cache", "no UPF reaches both east and cache")]);
+        rejects(
+            &yaml,
+            &[("cache", "no UPF brings packets from east to cache")],
+        );
     }
     rejects(
         &with_group(everywhere, "open_session_after: 1s, server: cache"),
@@ -534,7 +571,7 @@ fn moving_phones_need_a_way_from_one_gnb() {
   b: {gnbs: [], servers: [cache]}
 servers: {cache: {}}";
     let nowhere = nowhere.replace("a: {}", "a: {servers: [internet]}");
-    let message = "no UPF reaches both cache and a gNB of these phones";
+    let message = "no UPF brings packets from a gNB of these phones to cache";
     rejects(&moving(&nowhere), &[("cache", message)]);
 }
 
@@ -607,6 +644,44 @@ fn steps_name_upfs_and_servers() {
     }
 }
 
+#[test]
+fn faults_can_strike_connected_upfs() {
+    let upfs = "upfs: {a: {}, b: {upfs: [a]}, c: {upfs: [b]}}";
+    let step = |link: &str| format!("l: {{at: 1s, do: drop, who: {{interface: n9, {link}}}}}");
+    for link in [
+        "from: a, to: b",
+        "from: b, to: a",
+        "from: b, to: c",
+        "to: c",
+    ] {
+        parse(&network(upfs, &[&step(link)]));
+    }
+    for (link, at, message) in [
+        ("from: a, to: c", "c", "a does not reach c"),
+        (
+            "from: a, to: a",
+            "a",
+            "no message goes from such a node to another one here",
+        ),
+        ("from: west", "west", "west is not on this interface"),
+    ] {
+        let found = problems(&network(upfs, &[&step(link)]));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].0.contains(at));
+        assert_eq!(found[0].1, message);
+    }
+}
+
+#[test]
+fn n9_needs_connected_upfs() {
+    let step = "l: {at: 1s, do: drop, who: {interface: n9}}";
+    let message = "`n9` needs a UPF whose key `upfs` names another one, because only they use it";
+    for upfs in ["", "upfs: {a: {}, b: {upfs: []}}"] {
+        rejects(&network(upfs, &[step]), &[("n9", message)]);
+    }
+    parse(&network("upfs: {a: {}, b: {upfs: [a]}}", &[step]));
+}
+
 /// The network with a second slice.
 fn two_slices(lines: &str, steps: &[&str]) -> String {
     network(lines, steps).replacen(r#"slices: ["1"]"#, r#"slices: ["1", "2"]"#, 1)
@@ -632,11 +707,12 @@ upf_choice: weighted";
 
 #[test]
 fn every_slice_needs_a_upf_with_a_gnb_and_a_server() {
-    let missing = "no UPF that reaches a gNB and a server takes data sessions of slice 2";
+    let missing = "no UPF or chain of UPFs for slice 2 connects a gNB with a server";
     for upfs in [
         "upfs: {a: {slices: [\"1\"]}}",
         "upfs: {a: {slices: [\"1\"]}, b: {servers: [], upfs: [a]}}",
         "upfs: {a: {slices: [\"1\"]}, b: {slices: [\"2\"], gnbs: []}}",
+        "upfs: {a: {slices: [\"1\"]}, b: {slices: [\"2\"], gnbs: [], upfs: [a]}}",
     ] {
         rejects(&two_slices(upfs, &[]), &[("\"2\"]", missing)]);
     }
@@ -689,6 +765,18 @@ servers:
     for (step, keys) in [
         ("p: {at: 2s, who: many-1, do: ping, server: cache}", ""),
         ("p: {at: 2s, who: many, do: ping, server: cache}", ""),
+        (
+            "p: {at: 2s, who: {of: many, count: 2}, do: ping, server: cache}",
+            "",
+        ),
+        (
+            "p: {at: 2s, who: {of: many, at_gnb: west}, do: ping, server: cache}",
+            "",
+        ),
+        (
+            "p: {at: 2s, who: {of: many-1, at_gnb: west}, do: ping, server: cache}",
+            "",
+        ),
         ("", traffic),
     ] {
         let group = |slice: &str| {
@@ -698,14 +786,58 @@ servers:
             yaml.replacen("count: 4,", &keys, 1)
         };
         parse(&group("2"));
-        let message = "no UPF for slice 1 reaches both west and cache";
+        let message = "no UPF for slice 1 brings packets from west to cache";
         rejects(&group("1"), &[("cache", message)]);
     }
+    // Of two groups, only one has no way, whichever comes first.
+    for (first, second) in [("1", "2"), ("2", "1")] {
+        let others = format!(
+            "groups:\n  others: {{count: 1, slice: \"{second}\", first_supi: \
+             imsi-999700000000031, gnbs: [west]}}"
+        );
+        let yaml = |who: &str| {
+            let step = format!("p: {{at: 2s, who: {who}, do: ping, server: cache}}");
+            two_slices(upfs, &[&step])
+                .replacen("gnbs: [west, east]}", "gnbs: [west]}", 1)
+                .replacen("count: 4", &format!("count: 4, slice: \"{first}\""), 1)
+                .replacen("groups:", &others, 1)
+        };
+        let message = "no UPF for slice 1 brings packets from west to cache";
+        rejects(&yaml("[many, others]"), &[("cache", message)]);
+        // Here, the other one can do it.
+        parse(&yaml("{of: [many, others], count: 1}"));
+        parse(&yaml("{of: [many, others], at_gnb: west}"));
+    }
+    // Phones of the slice are elsewhere.
+    let step = "p: {at: 2s, who: {of: WHO, at_gnb: east}, do: ping, server: cache}";
+    let yaml = |who| {
+        let yaml = two_slices(upfs, &[&step.replace("WHO", who)]);
+        yaml.replacen("count: 4", "count: 4, slice: \"2\"", 1)
+    };
+    let message = "no UPF for slice 2 brings packets from east to cache";
+    rejects(&yaml("many"), &[("cache", message)]);
+    // The profiles of a group can have different slices.
+    let mixed = |step: &str| {
+        let profiles = "profiles: {one: {slice: \"1\"}, two: {slice: \"2\"}}\ngroups:\n  many: {profile: {one: \"50%\", two: \"50%\"},";
+        let step = format!("p: {{at: 2s, who: {step}, do: ping, server: cache}}");
+        let yaml = two_slices(upfs, &[&step]).replacen("gnbs: [west, east]}", "gnbs: [west]}", 1);
+        yaml.replacen("groups:\n  many: {", profiles, 1)
+    };
+    let message = "no UPF for slice 1 brings packets from west to cache";
+    parse(&mixed("{of: many, at_gnb: west}"));
+    parse(&mixed("{of: many, at_gnb: west, profile: two}"));
+    rejects(
+        &mixed("{of: many, at_gnb: west, profile: one}"),
+        &[("cache", message)],
+    );
     // With only one slice, the message does not name it.
     let upfs = "upfs: {center: {servers: [internet]}, near: {gnbs: [west]}}\nservers: {cache: {}}";
     let yaml = network(upfs, &["p: {at: 2s, who: many-2, do: ping, server: cache}"]);
     let yaml = yaml.replacen("count: 4", "count: 4, slice: \"1\"", 1);
-    rejects(&yaml, &[("cache", "no UPF reaches both east and cache")]);
+    rejects(
+        &yaml,
+        &[("cache", "no UPF brings packets from east to cache")],
+    );
 }
 
 /// The hints about a file, each with what is at its place.

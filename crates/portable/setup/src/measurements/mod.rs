@@ -7,6 +7,7 @@ mod cells;
 mod count;
 mod handovers;
 mod limits;
+mod n9;
 
 use std::{mem, time::Duration};
 
@@ -33,13 +34,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Event, Limit, LimitEvent, Message, Timer,
-    core::{AMF, SMF},
+    core::{AMF, SMF, UPF},
     limits::Limits,
     simulation::phone_node,
 };
 use cells::{Cells, LastSent, packets_in};
 use count::{Counter, Gauge, Now, Times, rounded};
 use handovers::Handovers;
+use n9::Paths;
 
 /// The value of one measurement for one interval. The time of the event is the end of the interval.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -129,6 +131,20 @@ pub enum Measurement {
     SetupFailures,
     /// User packets for a gNB that were lost on N3 (TS 28.552 §5.1.1.34).
     PacketsLostToGnb,
+    /// User packets that the UPF at the data network got on N9 (TS 28.552 §5.4.4.2.1).
+    N9PacketsIn,
+    /// User packets that it sent on N9 (TS 28.552 §5.4.4.2.2).
+    N9PacketsOut,
+    /// Octets of the packets that it got (TS 28.552 §5.4.4.2.3).
+    N9OctetsIn,
+    /// Octets of the packets that it sent (TS 28.552 §5.4.4.2.4).
+    N9OctetsOut,
+    /// How many microseconds it takes from there to the next UPF and back, as the mean
+    /// (TS 28.552 §5.4.4.1.1).
+    AnchorDelayMean,
+    /// The same from a UPF nearer to the phones to the next one on the way to the data network
+    /// (TS 28.552 §5.4.4.1.3).
+    IntermediateDelayMean,
     /// Handovers that a gNB asked another one for (TS 28.552 §5.1.1.6.1.1).
     PreparationRequests,
     /// Those that the other gNB agreed to (TS 28.552 §5.1.1.6.1.2).
@@ -204,6 +220,12 @@ impl Measurement {
             Self::ConnectionsRejected => "RRC.ConnEstabFailCause.NetworkReject",
             Self::SetupFailures => "SM.PDUSessionSetupFail",
             Self::PacketsLostToGnb => "GTP.InDataPktPacketLossN3gNB",
+            Self::N9PacketsIn => "GTP.InDataPktN9PsaUpf",
+            Self::N9PacketsOut => "GTP.OutDataPktN9PsaUpf",
+            Self::N9OctetsIn => "GTP.InDataOctN9PsaUpf",
+            Self::N9OctetsOut => "GTP.OutDataOctN9PsaUpf",
+            Self::AnchorDelayMean => "GTP.RttDelayN9PsaUpfMean",
+            Self::IntermediateDelayMean => "GTP.RttDelayN9IUpfMean",
             Self::PreparationRequests => "MM.HoPrepInterReq",
             Self::Preparations => "MM.HoPrepInterSucc",
             Self::PreparationFailures => "MM.HoPrepInterFail",
@@ -245,6 +267,10 @@ impl Measurement {
             | Self::ConnectionsRejected
             | Self::SetupFailures
             | Self::PacketsLostToGnb
+            | Self::N9PacketsIn
+            | Self::N9PacketsOut
+            | Self::N9OctetsIn
+            | Self::N9OctetsOut
             | Self::PreparationRequests
             | Self::Preparations
             | Self::PreparationFailures
@@ -267,6 +293,8 @@ impl Measurement {
             | Self::DelayFromPhones
             | Self::ConnectionsMean
             | Self::ConnectionsMax
+            | Self::AnchorDelayMean
+            | Self::IntermediateDelayMean
             | Self::ExecutionTimeMean
             | Self::ExecutionTimeMax
             | Self::DownlinkUse
@@ -320,14 +348,25 @@ impl Clock {
 
 impl Measurements {
     /// Measures each interval of `every`. The last one ends at `stop`, if that is planned.
+    /// `connected` are the UPFs with a connection to others, and whether each reaches a server.
     pub(crate) fn new(
         slices: &[Snssai],
         (upfs, gnbs): (impl Iterator<Item = NodeId>, impl Iterator<Item = NodeId>),
+        connected: impl Iterator<Item = (NodeId, bool)>,
         every: Duration,
         stop: Option<Duration>,
     ) -> Self {
         let nanos = |duration: Duration| u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX);
         // Slices that nobody asks for, and UPFs and gNBs that nobody uses, have values too, all of them 0.
+        let mut of_upfs = BTreeMap::<_, Traffic>::new();
+        for upf in upfs {
+            of_upfs.insert(upf, Traffic::default());
+        }
+        for (upf, can_be_anchor) in connected {
+            if let Some(upf) = of_upfs.get_mut(&upf) {
+                upf.paths = Some(Paths::new(can_be_anchor));
+            }
+        }
         Self {
             clock: Clock {
                 every: nanos(every),
@@ -338,7 +377,7 @@ impl Measurements {
                 slices: (slices.iter().map(|slice| (*slice, OfSlice::default()))).gather(),
                 ..Sessions::default()
             },
-            upfs: upfs.map(|upf| (upf, Traffic::default())).gather(),
+            upfs: of_upfs,
             cells: Cells::new(gnbs),
             ..Self::default()
         }
@@ -407,6 +446,16 @@ impl Measurements {
             }
             _ => true,
         };
+        if event.node.group() == UPF.group()
+            && let Some(upf) = self.upfs.get_mut(&event.node)
+            && let Some((datagram, then)) = upf.add(&event.kind, now)
+            && let Some(departure) = &datagram.departure
+            && let Some(session) = departure.session
+        {
+            let slice = self.smf.slice(departure.from, session);
+            let volume = &mut upf.received;
+            volume.arrived(departure, datagram.stands_for, slice, then);
+        }
         match (&event.kind, event.node) {
             (EventKind::Reported(Event::Amf(report)), _) => self.amf.reported(report, now),
             (EventKind::Reported(Event::Smf(report)), _) => self.smf.reported(report, now),
@@ -441,27 +490,9 @@ impl Measurements {
                     self.smf.answered(answer.id, result, now);
                 }
             }
-            (EventKind::Sent { message, .. }, node) if let Some(upf) = self.upfs.get_mut(&node) => {
-                if let Message::N3(datagram) = message.without_keys() {
-                    upf.sent.add(&datagram, now);
-                }
-            }
             (EventKind::Input(Input::Message { message, .. }), SMF) => {
                 if let Message::Nsmf(message) = message.without_keys() {
                     self.smf.received(&message, now);
-                }
-            }
-            (EventKind::Input(Input::Message { message, .. }), node)
-                if let Some(upf) = self.upfs.get_mut(&node) =>
-            {
-                if let Message::N3(datagram) = message.with_keys() {
-                    upf.received.add(datagram, now);
-                    if let Some(departure) = &datagram.departure {
-                        let phone = (departure.from, departure.session);
-                        let slice = phone.1.and_then(|session| self.smf.slice(phone.0, session));
-                        upf.received
-                            .arrived(departure, datagram.stands_for, slice, now);
-                    }
                 }
             }
             (EventKind::Input(Input::Message { message, .. }), phone) => {
@@ -799,6 +830,8 @@ const TENTH_OF_MILLISECOND: u128 = 100_000;
 struct Traffic {
     received: Volume,
     sent: Volume,
+    /// If it is connected to other UPFs.
+    paths: Option<Paths>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -840,6 +873,11 @@ impl Volume {
         self.octets.add(amount.octets.saturating_add(headers), now);
     }
 
+    fn close(&mut self, [packets, octets]: [Measurement; 2], add: Add<'_>) {
+        add(packets, Part::Whole, self.packets.close());
+        add(octets, Part::Whole, self.octets.close());
+    }
+
     /// Something came to its end that began its way like this. A session that nobody knows any more has no slice.
     fn arrived(
         &mut self,
@@ -858,8 +896,50 @@ impl Volume {
 }
 
 impl Traffic {
+    /// Returns a packet of a phone that has come to the UPF at the data network, and when it came.
+    fn add(
+        &mut self,
+        event: &EventKind<'_, Message, Timer, Event>,
+        now: Now,
+    ) -> Option<(TunnelDatagram, Now)> {
+        let message = match event {
+            EventKind::Input(Input::Message { message, .. }) | EventKind::Sent { message, .. } => {
+                Some(message.without_keys())
+            }
+            _ => None,
+        };
+        let is_sent = matches!(event, EventKind::Sent { .. });
+        if let Some(Message::N3(datagram)) = &message {
+            let volume = if is_sent {
+                &mut self.sent
+            } else {
+                &mut self.received
+            };
+            volume.add(datagram, now);
+        }
+        let Some(paths) = &mut self.paths else {
+            return match message {
+                Some(Message::N3(datagram)) if !is_sent => Some((datagram, now)),
+                _ => None,
+            };
+        };
+        match (event, message) {
+            (EventKind::Input(_), message) => {
+                paths.handles(message, now);
+                None
+            }
+            (EventKind::Sent { .. }, Some(message)) => paths.sent(&message, now),
+            (EventKind::Reported(Event::Upf(report)), _) => paths.reported(report, now),
+            _ => None,
+        }
+    }
+
     fn close(&mut self, add: Add<'_>) {
-        let Self { received, sent } = self;
+        let Self {
+            received,
+            sent,
+            paths,
+        } = self;
         for (volume, [packets, octets, lost, delay]) in [
             (
                 received,
@@ -880,8 +960,7 @@ impl Traffic {
                 ],
             ),
         ] {
-            add(packets, Part::Whole, volume.packets.close());
-            add(octets, Part::Whole, volume.octets.close());
+            volume.close([packets, octets], add);
             add(lost, Part::Whole, volume.lost.close());
             for (slice, delays) in mem::take(&mut volume.delays) {
                 if delays.packets > 0 {
@@ -890,6 +969,9 @@ impl Traffic {
                     add(delay, Part::Slice(slice), value);
                 }
             }
+        }
+        if let Some(paths) = paths {
+            paths.close(add);
         }
     }
 }

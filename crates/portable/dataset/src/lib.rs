@@ -64,6 +64,7 @@ const N1_DECRYPTED: &str = "n1-decrypted.pcapng";
 const N2: &str = "n2.pcapng";
 const N3: &str = "n3.pcapng";
 const N4: &str = "n4.pcapng";
+const N9: &str = "n9.pcapng";
 const XN: &str = "xn.pcapng";
 const XN_U: &str = "xn-u.pcapng";
 const KEYS: &str = "keys.json";
@@ -99,11 +100,14 @@ pub struct Recorder<W: Write + Send, F> {
     /// With their names. A core for radios outside has none.
     phones: Vec<(&'static str, PhoneTable<Hashing<W>>)>,
     metrics: OpenMetrics,
+    /// Those with a capture.
+    interfaces: Vec<Interface>,
     n1: Option<N1Capture<Hashing<W>>>,
     decrypted: Option<(Decrypter, N1Capture<Hashing<W>>)>,
     n2: Option<SctpCapture<Hashing<W>>>,
     n3: Option<UdpCapture<Hashing<W>>>,
     n4: Option<UdpCapture<Hashing<W>>>,
+    n9: Option<UdpCapture<Hashing<W>>>,
     xn: Option<SctpCapture<Hashing<W>>>,
     xn_u: Option<UdpCapture<Hashing<W>>>,
     /// Only if something needs the keys.
@@ -132,7 +136,7 @@ pub struct Dataset<W> {
 
 impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
     /// Starts a dataset. `yaml` is the text that `scenario` was parsed from, and
-    /// `names` says what to call the nodes. `addresses` has those on N3 and N4
+    /// `names` says what to call the nodes. `addresses` has those on N3, N4 and N9
     /// of nodes that are not outside.
     ///
     /// # Errors
@@ -288,11 +292,13 @@ impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
             tables: Some(tables),
             phones: Vec::new(),
             metrics: OpenMetrics::default(),
+            interfaces: Vec::new(),
             n1: None,
             decrypted: None,
             n2: None,
             n3: None,
             n4: None,
+            n9: None,
             xn: None,
             xn_u: None,
             authentications: None,
@@ -304,6 +310,7 @@ impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
     }
 
     fn capture_all(&mut self, interfaces: &[Interface]) -> io::Result<()> {
+        self.interfaces = interfaces.to_vec();
         for interface in interfaces {
             match interface {
                 Interface::N2 => {
@@ -317,6 +324,10 @@ impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
                 Interface::N4 => {
                     let file = Hashing::new((self.create)(N4)?);
                     self.n4 = Some(UdpCapture::new(file, "n4", PFCP_PORT)?);
+                }
+                Interface::N9 => {
+                    let file = Hashing::new((self.create)(N9)?);
+                    self.n9 = Some(UdpCapture::new(file, "n9", GTP_U_PORT)?);
                 }
                 Interface::Xn => {
                     let file = Hashing::new((self.create)(XN)?);
@@ -453,6 +464,9 @@ impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
         if let Some(n4) = self.n4.take() {
             self.complete(N4, n4.into_inner())?;
         }
+        if let Some(n9) = self.n9.take() {
+            self.complete(N9, n9.into_inner())?;
+        }
         if let Some(xn) = self.xn.take() {
             self.complete(XN, xn.into_inner())?;
         }
@@ -477,25 +491,35 @@ impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
 
     /// How many messages each capture has.
     fn captured(&self) -> Vec<Captured> {
-        let n1 = self.n1.as_ref().map(|it| (N1, "n1", it.messages()));
-        let decrypted = self.decrypted.as_ref();
-        let decrypted = decrypted.map(|(_, it)| (N1_DECRYPTED, "n1", it.messages()));
-        let n2 = self.n2.as_ref().map(|it| (N2, "n2", it.messages()));
-        let n3 = self.n3.as_ref().map(|it| (N3, "n3", it.messages()));
-        let n4 = self.n4.as_ref().map(|it| (N4, "n4", it.messages()));
-        // Both files of Xn are on the same interface.
-        let xn = self.xn.as_ref().zip(self.xn_u.as_ref());
-        let xn = xn.map(|(xn, xn_u)| {
-            let both = "xn.pcapng and xn-u.pcapng";
-            (both, "xn", xn.messages() + xn_u.messages())
+        let on = |interface: &Interface| {
+            let sctp =
+                |capture: &Option<SctpCapture<_>>| capture.as_ref().map(SctpCapture::messages);
+            let udp = |capture: &Option<UdpCapture<_>>| capture.as_ref().map(UdpCapture::messages);
+            let (file, interface, messages) = match interface {
+                Interface::N1 => (N1, "n1", self.n1.as_ref().map(N1Capture::messages)),
+                Interface::N2 => (N2, "n2", sctp(&self.n2)),
+                Interface::N3 => (N3, "n3", udp(&self.n3)),
+                Interface::N4 => (N4, "n4", udp(&self.n4)),
+                Interface::N9 => (N9, "n9", udp(&self.n9)),
+                // Both files are on the same interface.
+                Interface::Xn => {
+                    let both = sctp(&self.xn).zip(udp(&self.xn_u));
+                    let both = both.map(|(xn, xn_u)| xn + xn_u);
+                    ("xn.pcapng and xn-u.pcapng", "xn", both)
+                }
+            };
+            Captured {
+                file,
+                interface,
+                messages: messages.unwrap_or_default(),
+            }
+        };
+        let decrypted = self.decrypted.as_ref().map(|(_, it)| Captured {
+            file: N1_DECRYPTED,
+            interface: "n1",
+            messages: it.messages(),
         });
-        let all = [n1, decrypted, n2, n3, n4, xn].into_iter().flatten();
-        all.map(|(file, interface, messages)| Captured {
-            file,
-            interface,
-            messages,
-        })
-        .collect()
+        self.interfaces.iter().map(on).chain(decrypted).collect()
     }
 
     fn write(&mut self, name: &'static str, content: &[u8]) -> io::Result<()> {
@@ -614,6 +638,11 @@ impl<W: Write + Send, F> Recorder<W, F> {
                     n4.sent(when, nodes, datagram.into(), &self.addresses, name)?;
                 }
             }
+            Message::N9(datagram) => {
+                if let Some(n9) = &mut self.n9 {
+                    n9.sent(when, nodes, datagram.into(), &self.addresses, name)?;
+                }
+            }
             _ => {}
         }
         Ok(())
@@ -647,4 +676,55 @@ fn json(value: &impl Serialize) -> io::Result<Vec<u8>> {
     let mut text = serde_json::to_vec_pretty(value)?;
     text.push(b'\n');
     Ok(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use rusty_core_node::Time;
+
+    use super::*;
+
+    const CHAINED: &str = include_str!("../../../../scenarios/chained-upfs.yaml");
+
+    type Capture = (&'static str, fn(&mut InMemory));
+    type InMemory = Recorder<Vec<u8>, fn(&str) -> io::Result<Vec<u8>>>;
+
+    /// A recorder of a whole run that captures all interfaces, before it finishes.
+    fn recorded(scenario: &Scenario, yaml: &str) -> InMemory {
+        let mut simulation = Simulation::new(scenario).unwrap();
+        let (names, addresses) = (simulation.names.clone(), simulation.addresses.clone());
+        let create: fn(&str) -> _ = |_| Ok(Vec::new());
+        let mut recorder = Recorder::new(scenario, yaml, names, addresses, create).unwrap();
+        let end = Time::ZERO.after(scenario.stop.at);
+        simulation.sim.run_until(end, &mut recorder);
+        recorder
+    }
+
+    /// Each capture is compared with the event table.
+    #[test]
+    fn notices_a_capture_without_its_messages() {
+        let yaml = CHAINED.replace("[n3, n4, n9]", "[n1, n2, n3, n4, n9, xn]");
+        assert_ne!(yaml, CHAINED);
+        let scenario = Scenario::parse(&yaml).unwrap();
+        let captures: [Capture; 5] = [
+            (N1, |it| it.n1 = None),
+            (N2, |it| it.n2 = None),
+            (N3, |it| it.n3 = None),
+            (N4, |it| it.n4 = None),
+            (N9, |it| it.n9 = None),
+        ];
+        for (file, lose) in captures {
+            let mut recorder = recorded(&scenario, &yaml);
+            assert_eq!(recorder.captured().len(), 6);
+            lose(&mut recorder);
+            let problems = recorder.finish(None).unwrap().problems;
+            let start = format!("recording: {file} has 0 messages");
+            assert!(
+                matches!(&problems[..], [problem] if problem.starts_with(&start)),
+                "{file}: {problems:?}"
+            );
+        }
+        let whole = recorded(&scenario, &yaml).finish(None).unwrap();
+        assert!(whole.problems.is_empty(), "{:?}", whole.problems);
+    }
 }

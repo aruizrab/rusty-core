@@ -17,7 +17,7 @@ pub(super) struct CanFill {
     places: BTreeSet<(EventLimit, End, End)>,
     /// The UPFs of the file, in the order of their names.
     upfs: BTreeMap<Name, usize>,
-    /// To which UPFs each other end of N3, N4 and N6 has a rate without any step, if the file lists any. There can be
+    /// To which UPFs each other end of N3, N4, N6 and N9 has a rate without any step, if the file lists any. There can be
     /// very many of these pairs.
     to_upfs: BTreeMap<(EventLimit, End), UpfSet>,
     /// A step has a mistake of its own, so nobody knows what it sets.
@@ -182,6 +182,16 @@ impl CanFill {
             self.add_to_upfs(EventLimit::N6, ends, reached);
         }
 
+        let n9 = links(FaultInterface::N9);
+        for other in upfs.keys() {
+            let reached = n9.iter().filter(|(_, upf, link)| {
+                link.rate.is_some() && *upf != other && file.is_connected(upf, other)
+            });
+            let reached = reached.map(|(number, ..)| *number).collect();
+            let ends = [End::Some(Kind::Upf), End::Named(other.clone())];
+            self.add_to_upfs(EventLimit::N9, ends, reached);
+        }
+
         let n3 = links(FaultInterface::N3);
         for (name, gnb) in &file.gnbs {
             let reached = n3.iter().filter(|(_, upf, link)| {
@@ -253,6 +263,7 @@ impl CanFill {
                     FaultInterface::N3 => EventLimit::N3,
                     FaultInterface::N4 => EventLimit::N4,
                     FaultInterface::N6 => EventLimit::N6,
+                    FaultInterface::N9 => EventLimit::N9,
                     FaultInterface::Xn => EventLimit::Xn,
                     // The others have no such rows.
                     _ => return,

@@ -75,7 +75,7 @@ SMF apply local policy when there is no dynamic policy.
 2. **Reproducible arithmetic.** Rust documents the precision of functions such as `ln` and `powf` as
    [varying by platform](https://doc.rust-lang.org/nightly/std/primitive.f64.html). State machines use
    integers. The radio model uses one bundled math library on every platform.
-3. **Real bytes.** N1, N2, N3, N4 and Xn messages are always encoded and decoded, never passed as structures.
+3. **Real bytes.** N1, N2, N3, N4, N9 and Xn messages are always encoded and decoded, never passed as structures.
    Calls between functions are passed directly by default. Planned, and not waiting for `distributed`: a capture
    renders them as HTTP/2, and a setting makes `sim` and `run` exchange real HTTP/2 instead. Once `distributed`
    exists, a test keeps that rendering equal to what it sends. The signaling of the radio is not encoded, except for the

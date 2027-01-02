@@ -176,6 +176,9 @@ pub struct NewSession {
     pub qers: Vec<CreateQer>,
     /// Usage reporting rules.
     pub urrs: Vec<CreateUrr>,
+    /// Whether the UPF says when nothing came for as long as
+    /// [`Config::inactivity_timer`](crate::Config::inactivity_timer) says. Of several UPFs, only the one at the gNB does.
+    pub is_watched: bool,
 }
 
 /// Something that a UPF is asked to do with a session.
@@ -330,6 +333,9 @@ pub enum Event {
         session: PduSessionId,
         /// The UPF.
         upf: NodeId,
+        /// The UPFs between the gNB and that one, beginning at the gNB.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        through: Vec<NodeId>,
         /// Why this one.
         reason: UpfReason,
     },

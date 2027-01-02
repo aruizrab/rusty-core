@@ -1,7 +1,6 @@
 //! Opens a data session (TS 23.502 §4.3.2.2.1, TS 24.501 §6.4.1).
 
-use alloc::boxed::Box;
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use core::time::Duration;
 
 use rusty_core_codec::{
@@ -22,17 +21,18 @@ use rusty_core_node::{Ctx, NodeId, Time};
 use rusty_core_types::{Dnn, PduSessionId, Supi, collections::BTreeSet};
 
 use super::{
-    Asker, DataSession, End, Offer, Stage, UserPlane, Way, answer_other_session, answer_unreadable,
-    encode,
+    Asker, Chain, DataSession, End, Offer, Stage, UserPlane, Way, answer_other_session,
+    answer_unreadable, encode,
     modification::{is_handover, refused_flows},
     protection::is_unprotected,
     update_error,
 };
 use crate::{
-    DataNetwork, Event, NoUpf, NotSent, Smf,
+    DataNetwork, Event, NewSession, NoUpf, NotSent, Smf,
     policy::{self, Anchor, Choice, Refusal, Share, Terms, Wish},
     pool::Pool,
     rules::{self, PlaneChange},
+    ways::{Choices, Ways},
 };
 
 /// How long the UDM and the PCF may take together. Our choice: shorter than a phone waits for the network
@@ -49,6 +49,27 @@ pub(super) const MAX_TRIES: u8 = 5;
 /// How long the AMF and the gNB may take to set a session up. Our choice: longer than the
 /// AMF holds messages back while a phone switches to new keys, which can take 30 seconds.
 pub(super) const GNB_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Says which UPF a session gets and by which way, or why none.
+fn which_upf(
+    (supi, session): (Supi, PduSessionId),
+    chosen: &Result<(Choice<'_>, Vec<NodeId>), NoUpf>,
+) -> Event {
+    match chosen {
+        Ok((Choice { anchor, reason, .. }, between)) => Event::UpfChosen {
+            supi,
+            session,
+            upf: anchor.upf,
+            through: between.iter().rev().copied().collect(),
+            reason: *reason,
+        },
+        Err(reason) => Event::NoUpf {
+            supi,
+            session,
+            reason: *reason,
+        },
+    }
+}
 
 impl Smf {
     /// Steps 3 and 4.
@@ -139,6 +160,7 @@ impl Smf {
             drops: false,
             call: None,
             user_plane: None,
+            chain: None,
             for_gnb: None,
             registration: None,
             is_counted: false,
@@ -339,31 +361,19 @@ impl Smf {
             nsmf::Error::InsufficientResources,
             SmCause::InsufficientSliceAndDnnResources,
         );
-        let (network, sessions) = self.network_of(session).ok_or(failure)?;
-        let works = |upf| self.is_associated(upf);
-        let chosen = network.anchor_for(session.gnb, works, full, sessions);
+        let chosen = self.choose_upf(session, full).ok_or(failure)?;
         // Otherwise there is nothing to choose.
         if self.config.upfs.len() > 1 {
-            let session = number;
-            ctx.emit(|| match chosen {
-                Ok(Choice { anchor, reason, .. }) => Event::UpfChosen {
-                    supi,
-                    session,
-                    upf: anchor.upf,
-                    reason,
-                },
-                Err(reason) => Event::NoUpf {
-                    supi,
-                    session,
-                    reason,
-                },
-            });
+            ctx.emit(|| which_upf((supi, number), &chosen));
         }
-        let Choice {
-            anchor: &Anchor { upf, addresses, .. },
-            instead_of,
-            ..
-        } = chosen.map_err(|why| match why {
+        let (
+            Choice {
+                anchor: &Anchor { upf, addresses, .. },
+                instead_of,
+                ..
+            },
+            between,
+        ) = chosen.map_err(|why| match why {
             NoUpf::OutOfReach | NoUpf::NotWorking => no_upf,
             NoUpf::NoAddresses => no_address,
             NoUpf::Full => self.no_upf_takes_it(ctx),
@@ -384,7 +394,10 @@ impl Smf {
         let accept = session.and_then(|session| session.message(Some(session.transaction), accept));
         let result = accept.ok_or(failure).and_then(|accept| {
             let monitoring = counted.map(|(_, monitoring)| monitoring);
-            let rules = rules::user_plane(address, &dnn, &terms, is_open, monitoring);
+            let rules = NewSession {
+                is_watched: between.is_empty(),
+                ..rules::user_plane(address, &dnn, &terms, is_open, monitoring)
+            };
             let seid = self
                 .establish(upf, rules, ctx)
                 .map_err(|error| match error {
@@ -406,11 +419,12 @@ impl Smf {
             session: number,
             slice,
             dnn,
-            address,
+            address: Some(address),
         };
         self.data_sessions.user_planes.insert(seid, plane);
         if let Some(session) = self.data_sessions.contexts.get_mut(&id) {
             session.user_plane = Some(seid);
+            session.chain = (!between.is_empty()).then(|| Box::new(Chain::new(between)));
             if let Some(policy) = session.policy.as_deref_mut() {
                 policy.has_open_gates = is_open;
             }
@@ -438,6 +452,11 @@ impl Smf {
         if is_possible {
             let (terms, until) = (terms.clone(), *until);
             self.forget_counting(id);
+            // The other UPFs on the way may have it already, and the gNB must not get the old tunnel.
+            self.drop_user_plane(id, ctx);
+            if let Some(session) = self.data_sessions.contexts.get_mut(&id) {
+                session.for_gnb = None;
+            }
             let full = self.full_upfs(id, ctx);
             self.create_again(id, terms, until, &full, ctx);
         }
@@ -475,13 +494,56 @@ impl Smf {
         Some((network, sessions))
     }
 
+    /// The ways of a session through the UPFs that are like this, and those without the ones that are full.
+    fn choices(
+        &self,
+        session: &DataSession,
+        network: &DataNetwork,
+        is_usable: impl Fn(NodeId) -> bool,
+        full: &BTreeSet<NodeId>,
+    ) -> Choices {
+        let ways = |is_usable: &dyn Fn(NodeId) -> bool| {
+            let at = (session.slice, session.gnb);
+            Ways::new(&network.anchors, &self.config.waypoints, at, is_usable)
+        };
+        let has_room = |upf: NodeId| is_usable(upf) && !full.contains(&upf);
+        Choices {
+            all: None,
+            working: ways(&is_usable),
+            with_room: (!full.is_empty()).then(|| ways(&has_room)),
+        }
+    }
+
+    /// Chooses among the UPFs that work, and says which ones are on the way there, beginning at the chosen one. `None`
+    /// if the SMF does not know the network.
+    fn choose_upf(
+        &self,
+        session: &DataSession,
+        full: &BTreeSet<NodeId>,
+    ) -> Option<Result<(Choice<'_>, Vec<NodeId>), NoUpf>> {
+        let (network, sessions) = self.network_of(session)?;
+        let works = |upf| self.is_associated(upf);
+        let mut choices = self.choices(session, network, works, full);
+        if !self.config.upfs.iter().all(|&upf| works(upf)) {
+            let nobody = BTreeSet::new();
+            let all = self.choices(session, network, |_| true, &nobody);
+            choices.all = Some(all.working);
+        }
+        let chosen = network.anchor_for(&choices, sessions);
+        Some(chosen.map(|choice| (choice, choices.open().before(choice.anchor.upf))))
+    }
+
+    /// Whether no UPF can take a session now, but soon one can, because it or one on the way to it
+    /// restarted.
     fn has_to_wait(&self, id: SmContextRef, full: &BTreeSet<NodeId>) -> bool {
         let session = self.data_sessions.contexts.get(&id);
-        let network = session.and_then(|session| Some((session.gnb, self.network_of(session)?)));
-        network.is_some_and(|(gnb, (network, sessions))| {
+        let known = session.and_then(|session| Some((session, self.network_of(session)?)));
+        known.is_some_and(|(session, (network, sessions))| {
             let works = |upf| self.is_associated(upf);
-            let returns = |upf| self.returning.contains(&upf);
-            network.has_to_wait(gnb, works, returns, full, sessions)
+            let now = self.choices(session, network, works, full);
+            let is_up_soon = |upf| works(upf) || self.returning.contains(&upf);
+            let soon = || self.choices(session, network, is_up_soon, full);
+            network.has_to_wait(&now, soon, sessions)
         })
     }
 
@@ -548,7 +610,7 @@ impl Smf {
         self.close(id, End::Refused(cause), ctx);
     }
 
-    /// Step 10b: the UPF is ready.
+    /// Step 10b: the UPF at the gNB is ready.
     pub(super) fn user_plane_created(
         &mut self,
         id: SmContextRef,
@@ -558,7 +620,7 @@ impl Smf {
         let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
             return;
         };
-        let Stage::Creating { terms, accept, .. } = &session.stage else {
+        let Stage::Creating { terms, .. } = &session.stage else {
             return;
         };
         let transfer = rules::uplink_tunnel(created)
@@ -567,12 +629,19 @@ impl Smf {
             // The UPF accepted without a tunnel that can be used.
             return self.reject_late(id, SmCause::NetworkFailure, ctx);
         };
-        let offer = Offer {
-            accept: accept.clone(),
-            tries: 0,
-        };
         session.for_gnb = Some(transfer);
-        self.offer(id, offer, ctx);
+        self.offer_once_connected(id, ctx);
+    }
+
+    /// Goes on if packets for the phone get to the UPF at the gNB.
+    pub(super) fn offer_once_connected(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) {
+        let session = self.data_sessions.contexts.get(&id);
+        if let Some(Stage::Creating { accept, .. }) = session.map(|session| &session.stage)
+            && !self.chain_is_open(id)
+        {
+            let accept = accept.clone();
+            self.offer(id, Offer { accept, tries: 0 }, ctx);
+        }
     }
 
     /// Step 11: has the AMF tell the phone and the gNB.
@@ -789,7 +858,7 @@ impl Smf {
             recovery_time: self.recovery_time,
         };
         let (supi, number) = (session.supi, session.session);
-        let seid = session.user_plane;
+        let anchor = session.anchor();
         let flows = session
             .policy
             .as_ref()
@@ -803,8 +872,8 @@ impl Smf {
         }
         self.wait_for(id, udm, registration);
         self.answer_update(update, Ok(Updated { nas: None, gnb }), ctx);
-        let plane = seid.and_then(|seid| self.data_sessions.user_planes.get(&seid));
-        if let Some(&UserPlane { address, .. }) = plane {
+        let plane = anchor.and_then(|seid| self.data_sessions.user_planes.get(&seid));
+        if let Some(address) = plane.and_then(|plane| plane.address) {
             ctx.emit(|| Event::DataSessionOpened {
                 supi,
                 session: number,

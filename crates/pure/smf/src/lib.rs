@@ -182,7 +182,9 @@ mod policy;
 mod pool;
 mod rules;
 mod sessions;
+mod ways;
 
+use alloc::vec::Vec;
 use core::{net::Ipv4Addr, time::Duration};
 
 use rusty_core_codec::{
@@ -210,6 +212,7 @@ pub use interface::{
 pub use policy::{Anchor, DataNetwork, NoUpf, SharedAddresses, UpfChoice, UpfReason};
 pub use pool::{AddressRange, InvalidRange};
 use sessions::Session;
+pub use ways::Waypoint;
 
 /// What an operator decides about an SMF.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -220,6 +223,9 @@ pub struct Config {
     pub address: Ipv4Addr,
     /// The UPFs to work with.
     pub upfs: BTreeSet<NodeId>,
+    /// The UPFs that pass packets to other UPFs, all of them among [`Config::upfs`]. Two that
+    /// reach each other name each other.
+    pub waypoints: Vec<Waypoint>,
     /// Knows what phones may do.
     pub udm: NodeId,
     /// Decides what sessions may do. Without one, that is what the subscription says.

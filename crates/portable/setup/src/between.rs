@@ -192,7 +192,9 @@ impl Hook<AnyNode> for Between {
 fn note_departure(now: Time, from: NodeId, message: &mut Message) {
     let (departure, session, stands_for) = match message {
         // One that a gNB or a UPF only passes on has set out before.
-        Message::N3(datagram) => (&mut datagram.departure, None, datagram.stands_for),
+        Message::N3(datagram) | Message::N9(datagram) => {
+            (&mut datagram.departure, None, datagram.stands_for)
+        }
         Message::Uplink(Uplink::Data {
             session, packet, ..
         }) => (&mut packet.departure, Some(*session), packet.stands_for),

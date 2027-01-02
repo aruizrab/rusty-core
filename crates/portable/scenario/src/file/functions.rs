@@ -389,7 +389,10 @@ fn no_user_plane(name: &Name) -> String {
 /// What the messages are called that a function gets and that take its time.
 fn messages_to(function: Kind) -> BTreeSet<&'static str> {
     let exchanges = EXCHANGES.iter().filter(|exchange| {
-        let carries_packets = matches!(exchange.interface, EventInterface::N3 | EventInterface::N6);
+        let carries_packets = matches!(
+            exchange.interface,
+            EventInterface::N3 | EventInterface::N6 | EventInterface::N9
+        );
         exchange.to == function && !carries_packets && exchange.from != Kind::Other(super::TIMELINE)
     });
     let names = exchanges.flat_map(|exchange| exchange.names);

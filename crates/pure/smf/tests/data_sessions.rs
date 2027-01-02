@@ -54,6 +54,7 @@ use rusty_core_codec::{
 use rusty_core_node::NodeId;
 use rusty_core_smf::{
     self as smf, AddressRange, Anchor, Command, DataNetwork, Event, Message, NotForwarded, Smf,
+    Waypoint,
 };
 use rusty_core_types::{
     Dnn, GnbId, PduSessionId, Qfi, Supi, Teid,
@@ -1432,6 +1433,7 @@ fn the_smf_says_why_it_chose_a_upf() {
                 supi,
                 session,
                 upf: UPF,
+                through: vec![],
                 reason,
             },
             Err(reason) => Event::NoUpf {
@@ -1692,6 +1694,102 @@ fn a_upf_that_refuses_the_tunnel_leaves_nothing_behind() {
         let release = transfer_in(sent[0].clone()).operation;
         finish_release(&mut core, context, &release, false);
     }
+}
+
+/// The UPF at the data network could not send anything to the other one.
+#[test]
+fn a_second_upf_without_a_tunnel_for_the_first_leaves_nothing_behind() {
+    let at_gnb = NodeId::new(UPF.group(), UPF.index() + 1);
+    let mut config = config();
+    config.upfs.insert(at_gnb);
+    let gnb = "000001/24".parse().unwrap();
+    for network in config.networks.values_mut().flat_map(BTreeMap::values_mut) {
+        network.anchors[0].gnbs = Some([].into());
+    }
+    let waypoint = |upf, gnbs: &[GnbId], next| Waypoint {
+        upf,
+        gnbs: Some(gnbs.iter().copied().collect()),
+        slices: None,
+        upfs: [next].into(),
+    };
+    config.waypoints = vec![waypoint(UPF, &[], at_gnb), waypoint(at_gnb, &[gnb], UPF)];
+    let mut core = Core::with(config);
+
+    // The test plays the second UPF.
+    let answer = |core: &mut Core, caught: &RefCell<Vec<u8>>, body: pfcp::Body| {
+        core.network.run(Duration::ZERO);
+        let request = pfcp::Message::decode(&caught.borrow()).unwrap().message;
+        let session = match request.body {
+            pfcp::Body::SessionEstablishmentRequest(request) => Some(request.cp_seid.seid),
+            _ => None,
+        };
+        let header = pfcp::Header {
+            sequence: request.header.sequence,
+            session,
+            priority: None,
+        };
+        let response = pfcp::Message { header, body }.encode().unwrap();
+        core.network.fate = Box::new(deliver);
+        core.network.arrive_at_smf(at_gnb, Datagram(response));
+    };
+    let node = pfcp::NodeId::Name("second.example".into());
+    let cause = pfcp::Cause::RequestAccepted;
+    let caught = core.catch(common::HEARTBEAT);
+    core.network.run(SECONDS * 5);
+    let started = pfcp::Timestamp::from_unix(1_800_000_000);
+    answer(
+        &mut core,
+        &caught,
+        pfcp::HeartbeatResponse { started }.into(),
+    );
+    let caught = core.catch(common::SETUP);
+    core.network.run(SECONDS);
+    let accepted = pfcp::AssociationSetupResponse {
+        node: node.clone(),
+        cause,
+        started: Some(started),
+        up_features: pfcp::UpFeatures::FTUP | pfcp::UpFeatures::EMPU,
+        cp_features: pfcp::CpFeatures::default(),
+    };
+    answer(&mut core, &caught, accepted.into());
+
+    core.create(1);
+    let caught = Rc::new(RefCell::<Vec<u8>>::default());
+    let (copy, mut is_second) = (Rc::clone(&caught), false);
+    core.network.fate = Box::new(move |from, octets| {
+        if octets[1] == common::ESTABLISHMENT && std::mem::replace(&mut is_second, true) {
+            *copy.borrow_mut() = octets.to_vec();
+            return Vec::new();
+        }
+        deliver(from, octets)
+    });
+    core.answer_question(Ok(subscription()));
+    let context = core.created().unwrap();
+    let addresses = Addresses::V4(GNB);
+    let tunnel = pfcp::Tunnel {
+        teid: Teid(5),
+        addresses,
+    };
+    let established = pfcp::SessionEstablishmentResponse {
+        node,
+        cause,
+        offending_element: None,
+        up_seid: Some(pfcp::FSeid {
+            seid: pfcp::Seid(9),
+            addresses,
+        }),
+        created_pdrs: vec![pfcp::CreatedPdr {
+            id: PdrId(1),
+            tunnel: Some(tunnel),
+            phone: vec![],
+        }],
+        failed_rule: None,
+        overload: None,
+    };
+    core.network.smf_events.clear();
+    answer(&mut core, &caught, established.into());
+    assert_rejected_late(&mut core, context, SmCause::NetworkFailure);
+    assert_eq!(core.network.sessions_of_upf(), []);
 }
 
 /// TS 24.501 §6.4.1.7 e.

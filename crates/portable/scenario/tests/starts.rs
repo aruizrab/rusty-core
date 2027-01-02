@@ -267,6 +267,53 @@ fn rejects_events_that_cannot_happen() {
 }
 
 #[test]
+fn only_connected_upfs_send_packets_to_each_other() {
+    let example = include_str!("../../../../scenarios/chained-upfs.yaml");
+    let step = "\ntimeline:\n  a: {when: {kind: sent, node: near-east, peer: central, interface: n9, \
+                name: Data}, who: amf, do: restart}\n";
+    let connected = example.replacen("\ntimeline:\n", step, 1);
+    Scenario::parse(&connected).expect("they are connected");
+
+    let example = include_str!("../../../../scenarios/two-groups.yaml");
+    let step = "\ntimeline:\n  a: {when: {kind: sent, interface: n9}, who: amf, do: restart}\n";
+    let problems = Scenario::parse(&example.replacen("\ntimeline:\n", step, 1));
+    let problems = problems.expect_err("only one UPF");
+    let impossible = "no such event can happen between these nodes in this scenario";
+    assert_eq!(problems[0].message, impossible);
+
+    let waits = |event: &str, limits: &str, example: &str| {
+        let step = format!(
+            "\ntimeline:\n  a: {{when: {{kind: limit, {event}}}, who: amf, do: restart}}\n"
+        );
+        let yaml = example.replacen("\ntimeline:\n", &step, 1);
+        let yaml = yaml.replacen("\ngnbs:\n", &format!("\nlimits: {{{limits}}}\ngnbs:\n"), 1);
+        Scenario::parse(&yaml).map_err(|problems| problems[0].message.clone())
+    };
+    let chain = include_str!("../../../../scenarios/chained-upfs.yaml");
+    let slow = "links: {n9: {rate: 1Mbps}}";
+    let link = "limit: n9, node: near-east, peer: central, name: Full";
+    waits(link, slow, chain).expect("N9 can get full");
+    let unset = "nothing sets this limit, neither `limits` nor a step";
+    let n3 = "links: {n3: {rate: 1Mbps}}";
+    assert_eq!(waits(link, n3, chain).expect_err("only N3"), unset);
+    waits("limit: n9, peer: upf", slow, chain).expect_err("nothing is called upf");
+    waits("limit: n9, peer: regional", slow, chain).expect("from near-west and central");
+    let apart = "limit: n9, node: near-east, peer: near-west";
+    assert_eq!(waits(apart, slow, chain).expect_err("no link"), unset);
+    let later = "\ntimeline:\n  narrow: {at: 2s, who: {interface: n9, to: central}, do: change_limits, \
+                 rate: 1Mbps}\n";
+    let narrowed = chain.replacen("\ntimeline:\n", later, 1);
+    waits(link, n3, &narrowed).expect("a step makes it narrow");
+    let busy = "functions: {central: {user_plane: {packets: 100}}}";
+    let inside = "limit: user_plane, node: central, peer: near-east, name: Dropped";
+    waits(inside, busy, chain).expect("packets come from there");
+    for event in ["limit: n9", "limit: user_plane, peer: upf"] {
+        let problem = waits(event, n3, example).expect_err("only one UPF");
+        assert_eq!(problem, impossible, "{event}");
+    }
+}
+
+#[test]
 fn rejects_limits_that_cannot_get_full() {
     let impossible = "no such event can happen between these nodes in this scenario";
     let unset = "nothing sets this limit, neither `limits` nor a step";

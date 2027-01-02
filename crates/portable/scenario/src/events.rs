@@ -67,6 +67,8 @@ pub enum EventLimit {
     N4,
     /// A link between a UPF and a data network.
     N6,
+    /// A link between two UPFs.
+    N9,
     /// A link between two gNBs.
     Xn,
     /// The messages in a core function.
@@ -101,6 +103,8 @@ pub enum EventInterface {
     N4,
     /// Between a UPF and a data network.
     N6,
+    /// Between two UPFs.
+    N9,
     /// Between two gNBs.
     Xn,
     /// With the service of the AMF.
@@ -134,6 +138,7 @@ impl EventInterface {
             Self::N3 => "n3",
             Self::N4 => "n4",
             Self::N6 => "n6",
+            Self::N9 => "n9",
             Self::Xn => "xn",
             Self::Namf => "namf",
             Self::Nausf => "nausf",
@@ -230,10 +235,13 @@ pub fn limit_rows() -> impl Iterator<Item = LimitRows> {
                 (EventInterface::N3, _) => Some(on(EventLimit::N3, LOSES)),
                 (EventInterface::N4, _) => Some(on(EventLimit::N4, LOSES)),
                 (EventInterface::N6, _) => Some(on(EventLimit::N6, LOSES)),
+                (EventInterface::N9, _) => Some(on(EventLimit::N9, LOSES)),
                 _ => None,
             };
             let (limit, is_there) = match exchange.interface {
-                EventInterface::N3 | EventInterface::N6 => (EventLimit::UserPlane, to == Kind::Upf),
+                EventInterface::N3 | EventInterface::N6 | EventInterface::N9 => {
+                    (EventLimit::UserPlane, to == Kind::Upf)
+                }
                 _ => {
                     let is_function =
                         matches!(to, Kind::Upf | Kind::Other(_)) && to != THE_TIMELINE;
@@ -598,6 +606,7 @@ pub const EXCHANGES: &[Exchange] = &[
     ),
     exchange(EventInterface::N6, Kind::Upf, Kind::Server, &[]),
     exchange(EventInterface::N6, Kind::Server, Kind::Upf, &[]),
+    exchange(EventInterface::N9, Kind::Upf, Kind::Upf, IN_TUNNELS),
     exchange(EventInterface::Namf, SMF, AMF, &["N1N2MessageTransfer"]),
     exchange(
         EventInterface::Namf,
@@ -995,6 +1004,7 @@ pub const REPORTS: &[Reports] = &[
             "Ignored",
             "NotReported",
             "NotSent",
+            "PathMeasured",
             "Refused",
             "SessionDeleted",
             "SessionEstablished",

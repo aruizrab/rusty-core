@@ -142,6 +142,7 @@ fn boxed(message: &Message) -> usize {
         | Message::Nnsacf(_)
         | Message::N4(_)
         | Message::N3(_)
+        | Message::N9(_)
         | Message::Xn(_)
         | Message::XnU(_)
         | Message::N6(_)

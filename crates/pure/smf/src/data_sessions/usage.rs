@@ -153,7 +153,7 @@ impl Smf {
         if matches!(session.stage, Stage::Creating { .. }) {
             return;
         }
-        let plane = session.user_plane;
+        let plane = session.anchor();
         let Some((policy, seid)) = session.policy.as_deref_mut().zip(plane) else {
             return;
         };
@@ -183,7 +183,7 @@ impl Smf {
         let Some(policy) = session.policy.as_deref() else {
             return;
         };
-        let (reference, wanted, plane) = (policy.reference, policy.monitoring, session.user_plane);
+        let (reference, wanted, plane) = (policy.reference, policy.monitoring, session.anchor());
         let of_flows = policy.at_upf.pdrs();
         let counting = &self.data_sessions.counting;
         let counted = counting.of_context.get(&context).copied();

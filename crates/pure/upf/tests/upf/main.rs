@@ -11,6 +11,7 @@ mod early;
 mod end_markers;
 mod forwarding;
 mod n4;
+mod n9;
 mod rates;
 mod relays;
 mod usage;

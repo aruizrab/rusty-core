@@ -30,6 +30,7 @@ const SLICES: &str = include_str!("../../../../scenarios/slices.yaml");
 const OUTAGES: &str = include_str!("../../../../scenarios/slice-outages.yaml");
 const TWO_GNBS: &str = include_str!("../../../../scenarios/two-gnbs.yaml");
 const UPFS: &str = include_str!("../../../../scenarios/several-upfs.yaml");
+const CHAINED: &str = include_str!("../../../../scenarios/chained-upfs.yaml");
 
 type Create = fn(&str) -> io::Result<Vec<u8>>;
 type Files = Recorder<Vec<u8>, Create>;
@@ -758,6 +759,49 @@ fn start_at(steps: &str, millis: u64) -> Value {
     json(&run.finish(Rest::Unrecorded), "start.json")
 }
 
+/// In the west, three UPFs pass packets on.
+#[test]
+fn it_lists_all_upfs_of_a_session() {
+    let mut run = Run::new(&everything(CHAINED));
+    run.play_to(9000);
+    run.record();
+    let start = json(&run.finish(Rest::Unrecorded), "start.json");
+    let sessions = start["network_sessions"].as_array().unwrap();
+    let of = |phone: &str| sessions.iter().find(|it| it["phone"] == phone).unwrap();
+    // Nothing is left over that only a UPF would have.
+    assert_eq!(sessions.len(), 12);
+    let session = of("people-1");
+    let near = &session["n4"];
+    let [regional, central] = &session["n4_behind"].as_array().unwrap()[..] else {
+        panic!("{session}");
+    };
+    let names = [near, regional, central].map(|it| it["upf"].as_str().unwrap());
+    assert_eq!(names, ["near-west", "regional", "central"]);
+    assert_eq!(near["to_gnbs"][0]["gnb"], "west");
+    // Each one sends to where the next one gets its packets, in both directions.
+    for (from, to) in [
+        (near, regional),
+        (regional, near),
+        (regional, central),
+        (central, regional),
+    ] {
+        let next = from["to_upfs"].as_array().unwrap().iter();
+        let next = next.filter(|it| it["upf"] == to["upf"]);
+        let teids: Vec<_> = next.map(|it| &it["upf_teid"]).collect();
+        let [teid] = teids[..] else {
+            panic!("{from}");
+        };
+        assert!(
+            to["upf_teids"].as_array().unwrap().contains(teid),
+            "{from} {to}"
+        );
+    }
+    assert_eq!(regional["to_gnbs"], json!([]));
+    assert_eq!(regional["to_upfs"].as_array().unwrap().len(), 2);
+    let behind = &of("people-2")["n4_behind"];
+    assert_eq!(behind.as_array().unwrap().len(), 1);
+}
+
 #[test]
 fn it_lists_what_only_one_side_still_has() {
     // The phone and the SMF are done with it, but the UPF has not said so.
@@ -978,13 +1022,13 @@ fn it_explains_the_numbers_that_follow() {
     let slow = "  slow-n2: {at: 0s, who: {interface: n2}, do: delay, by: 30ms, fault: false}
   slow-n4: {at: 0s, who: {interface: n4}, do: delay, by: 300ms, fault: false}
   slow-n11: {at: 0s, who: {interface: sbi}, do: delay, by: 70ms, fault: false}";
-    for yaml in [SLICES, STOLEN, UPFS, OUTAGES, POWER_CUT] {
+    for yaml in [SLICES, STOLEN, UPFS, CHAINED, OUTAGES, POWER_CUT] {
         check_numbers(yaml);
         check_numbers(&with(yaml, slow));
     }
     check_numbers(FAULTS);
     // Sessions that give their radio back and get it again while the phone stays connected.
-    for yaml in [UPFS, FAULTS] {
+    for yaml in [UPFS, CHAINED, FAULTS] {
         check_numbers(&with_quiet_sessions(yaml));
     }
 }

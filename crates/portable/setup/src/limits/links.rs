@@ -116,7 +116,7 @@ impl Links {
             LinkKind::N3 => of_upf().or_else(of_gnb),
             LinkKind::Xn => self.of_gnbs.get(&from),
             LinkKind::N4 | LinkKind::N6 => of_upf(),
-            LinkKind::Sbi => None,
+            LinkKind::N9 | LinkKind::Sbi => None,
         };
         let limits = own.unwrap_or(&self.of_kind).get(&kind);
         limits.copied().unwrap_or_default()
@@ -392,6 +392,7 @@ impl From<LinkKind> for Limit {
             LinkKind::N3 => Self::N3,
             LinkKind::N4 => Self::N4,
             LinkKind::N6 => Self::N6,
+            LinkKind::N9 => Self::N9,
             LinkKind::Xn => Self::Xn,
             LinkKind::Sbi => Self::Sbi,
         }
@@ -404,6 +405,7 @@ pub(super) const fn kind(message: &Message) -> Option<LinkKind> {
         Message::N3(_) => LinkKind::N3,
         Message::N4(_) => LinkKind::N4,
         Message::N6(_) => LinkKind::N6,
+        Message::N9(_) => LinkKind::N9,
         Message::Xn(_) | Message::XnU(_) => LinkKind::Xn,
         Message::Namf(_)
         | Message::Nausf(_)

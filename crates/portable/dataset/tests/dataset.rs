@@ -34,6 +34,7 @@ const REGISTRATION: &str = include_str!("../../../../scenarios/one-registration.
 const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
 const TWO_GROUPS: &str = include_str!("../../../../scenarios/two-groups.yaml");
 const FAULTS: &str = include_str!("../../../../scenarios/faults.yaml");
+const CHAINED: &str = include_str!("../../../../scenarios/chained-upfs.yaml");
 const MOVING: &str = include_str!("../../../../scenarios/moving-phones.yaml");
 const MISBEHAVIOR: &str = include_str!("../../../../scenarios/misbehaving-phones.yaml");
 
@@ -381,6 +382,30 @@ fn captures_have_everything_between_gnb_upf_and_smf() {
         let captured: Vec<_> = captured.collect();
         assert_eq!(captured, expected.collect::<Vec<_>>());
         assert!(captured.len() >= 4, "{name}");
+    }
+}
+
+/// The events have each message between UPFs, and so has the capture, also one that a fault loses.
+#[test]
+fn packets_between_upfs_are_captured() {
+    let mut dataset = record(CHAINED, ());
+    let sent: Vec<_> = (rows(&dataset).into_iter())
+        .filter(|row| row["kind"] == "sent" && row["interface"] == "n9")
+        .collect();
+    let of_name = |name: &str| sent.iter().filter(|row| row["name"] == name).count();
+    assert!(of_name("Data") > 0 && of_name("EchoRequest") > 0);
+    let capture = dataset.files.remove("n9.pcapng").expect("a capture of N9");
+    // A packet is a block of type 6, and the length of a block is at both of its ends.
+    let (mut at, mut packets) = (0, 0);
+    while at < capture.len() {
+        let word = |from: usize| u32::from_le_bytes(capture[from..from + 4].try_into().unwrap());
+        packets += usize::from(word(at) == 6);
+        at += word(at + 4) as usize;
+    }
+    assert_eq!(packets, sent.len());
+    for name in ["near-east", "near-west", "regional", "central"] {
+        let mut parts = capture.windows(name.len());
+        assert!(parts.any(|part| part == name.as_bytes()), "{name}");
     }
 }
 

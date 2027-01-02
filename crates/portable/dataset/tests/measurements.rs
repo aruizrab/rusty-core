@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 
 const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
 const TRAFFIC: &str = include_str!("../../../../scenarios/traffic.yaml");
+const CHAINED: &str = include_str!("../../../../scenarios/chained-upfs.yaml");
 const SEVERAL_UPFS: &str = include_str!("../../../../scenarios/several-upfs.yaml");
 const CROWDED: &str = include_str!("../../../../scenarios/crowded-cell.yaml");
 const FAULTS: &str = include_str!("../../../../scenarios/faults.yaml");
@@ -880,6 +881,140 @@ fn the_connections_of_each_gnb_are_measured() {
     let mean = |gnb: &str| run.sum(gnb, "RRC.ConnMean");
     assert!(mean("west") > 0 && mean("east") > 0);
     assert!((28..=29).contains(&(mean("west") + mean("east"))));
+}
+
+/// Only the anchor of a session counts its packets. Each UPF measures the paths that it uses.
+#[test]
+fn packets_between_upfs_are_measured() {
+    let run = run(CHAINED);
+    let of_upf = |upf: &str, name: &str| -> Vec<_> {
+        let rows = run.measured.iter();
+        rows.filter(|row| row["node"] == upf && row["name"] == name)
+            .map(|row| row["data"]["value"].as_u64().unwrap())
+            .collect()
+    };
+    let total = |upf: &str, name: &str| of_upf(upf, name).iter().sum::<u64>();
+    let events = |interface: &str, end: &str| {
+        let rows = run.events.iter().filter(|row| {
+            row["kind"] == "received" && row["interface"] == interface && row[end] == "central"
+        });
+        rows.count() as u64
+    };
+    let packets = events("n6", "peer");
+    assert!(packets > 0);
+    assert_eq!(total("central", "GTP.InDataPktN9PsaUpf"), packets);
+    assert_eq!(
+        total("central", "GTP.OutDataPktN9PsaUpf"),
+        events("n6", "node")
+    );
+    let nothing: [u64; 0] = [];
+    for upf in ["near-east", "near-west", "regional"] {
+        for name in ["InDataPkt", "OutDataPkt", "InDataOct", "OutDataOct"] {
+            assert_eq!(total(upf, &format!("GTP.{name}N9PsaUpf")), 0, "{upf}");
+        }
+        assert_eq!(of_upf(upf, "GTP.RttDelayN9PsaUpfMean"), nothing);
+    }
+    // 10 ms there and 10 ms back.
+    let far = [20_000];
+    assert_eq!(of_upf("central", "GTP.RttDelayN9PsaUpfMean"), far);
+    assert_eq!(of_upf("central", "GTP.RttDelayN9IUpfMean"), nothing);
+    assert_eq!(of_upf("near-east", "GTP.RttDelayN9IUpfMean"), far);
+    assert_eq!(of_upf("regional", "GTP.RttDelayN9IUpfMean"), far);
+    assert_eq!(of_upf("near-west", "GTP.RttDelayN9IUpfMean"), [0]);
+    let line = "\nfivegs_ep_n9_gtp_indatapktn9psaupf_total{node=\"central\"} ";
+    assert!(run.metrics.contains(line));
+
+    // A UPF without a connection to another one has no such rows.
+    let alone = self::run(PING);
+    let of_n9 = |row: &&Value| row["name"].as_str().unwrap().contains("N9");
+    assert_eq!(alone.measured.iter().filter(of_n9).count(), 0);
+}
+
+/// As on N3, a packet of a phone counts even if the UPF drops it. One for a phone does not.
+#[test]
+fn packets_that_a_upf_drops_count_for_the_anchor_only() {
+    // How many packets of a phone each UPF dropped, and how many it counted from other UPFs.
+    let run = |steps: &str| {
+        let run = run(&changed(
+            CHAINED,
+            "  sensors-start:",
+            &format!("{steps}\n  # "),
+        ));
+        move |upf: &str| {
+            let of_upf = |row: &&Value| row["node"] == upf;
+            let dropped = run.events.iter().filter(of_upf);
+            let dropped = dropped.filter(|row| row["name"] == "Dropped").count();
+            let counted = run.measured.iter().filter(of_upf);
+            let counted = counted.filter(|row| row["name"] == "GTP.InDataPktN9PsaUpf");
+            let counted = counted.map(|row| row["data"]["value"].as_u64().unwrap());
+            (dropped, counted.sum::<u64>())
+        }
+    };
+    let first = run(
+        "  slow: {at: 5s, for: 2s, who: {interface: n6, to: central}, do: delay, by: 2s}
+  forgets: {at: 7s, who: near-east, do: restart}",
+    );
+    // The last answer, and the next ping. After that, the gNB releases the session.
+    assert_eq!(first("near-east"), (2, 0));
+    let last = run("  forgets: {at: 11s, who: central, do: restart}");
+    // Two before it restarted, one at 12 s, because the west has no way to it then, and two after that.
+    assert_eq!(last("central"), (3, 5));
+    // This one gets packets of phones from another UPF too, but reaches no server.
+    let middle = run("  forgets: {at: 5500ms, who: regional, do: restart}");
+    assert_eq!(middle("regional"), (2, 0));
+}
+
+/// The same for packets that are above the rate of the session, or that come when its data is used up.
+#[test]
+fn packets_that_an_anchor_does_not_let_pass_count() {
+    for (contract, packets, limit) in [
+        ("data: {included: 5kB, then: stop}", 1, "IncludedData"),
+        (
+            "session_rate: {uplink: 100kbps, downlink: 1Mbps}",
+            50,
+            "SessionRate",
+        ),
+    ] {
+        let run = run(&format!(
+            r#"
+format: 2
+seed: 1
+network:
+  plmn: 999-70
+  slices: ["1"]
+  pcf: {{}}
+  upfs:
+    center: {{gnbs: [], servers: [internet]}}
+    near: {{servers: [], upfs: [center]}}
+gnbs: {{west: {{id: 000001/24, tracking_area: "000001"}}}}
+phones: {{}}
+contracts: {{small: {{{contract}}}}}
+groups:
+  p:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [west]
+    contract: small
+    open_session_after: 500ms
+    traffic: {{data: {{every: 1s, uplink: {{packets: {packets}, octets: 1000}}}}}}
+timeline:
+  start: {{at: 1s, who: p, do: register}}
+  twice: {{at: 1s, for: 15s, who: {{interface: n3, from: west}}, do: duplicate}}
+capture:
+  interfaces: []
+stop: {{at: 20s}}
+"#
+        ));
+        let mut events = run.events.iter();
+        assert!(events.any(|row| row["node"] == "center" && row["data"]["limit"] == limit));
+        let came = run.packets(|row| {
+            let is_here = row["node"] == "center" && row["interface"] == "n9";
+            is_here && row["kind"] == "received" && row["name"] == "Data"
+        });
+        assert!(came > 0);
+        assert_eq!(run.sum("center", "GTP.InDataPktN9PsaUpf"), came, "{limit}");
+        assert_eq!(run.sum("near", "GTP.InDataPktN3UPF"), came, "{limit}");
+    }
 }
 
 /// The table in Parquet has a part at its end that grows with the run.

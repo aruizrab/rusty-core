@@ -16,7 +16,9 @@ use super::drawn::{self, EachTimeSchema, drawn, problem_of};
 use super::functions::{FunctionChangeFile, FunctionFile, Room};
 use super::user_plane::UpfFile;
 use super::values::{Rate, Scale, Size};
-use super::{File, GnbFile, NO_XN, Problems, SchemaMap, Time, place, present, without_default};
+use super::{
+    File, GnbFile, NO_N9, NO_XN, Problems, SchemaMap, Time, place, present, without_default,
+};
 use crate::{
     CellChange, CellLimits, FaultInterface, Limited, LinkChange, LinkLimits, Name, NetworkLimits,
     NewLimit, UpfLimits,
@@ -112,6 +114,9 @@ struct LinksFile {
     /// The link between the UPF and the data network.
     #[serde(default)]
     n6: LinkFile,
+    /// Each link between two UPFs that are connected with `upfs`.
+    #[serde(default)]
+    n9: LinkFile,
     /// Each link between two gNBs.
     #[serde(default)]
     xn: LinkFile,
@@ -583,13 +588,14 @@ impl UpfLinksFile {
 
 impl LinksFile {
     /// All but the SBI.
-    fn each(&self) -> [(FaultInterface, &LinkFile); 5] {
+    fn each(&self) -> [(FaultInterface, &LinkFile); 6] {
         [
             (FaultInterface::N2, &self.n2),
             (FaultInterface::N3, &self.n3),
             (FaultInterface::Xn, &self.xn),
             (FaultInterface::N4, &self.n4),
             (FaultInterface::N6, &self.n6),
+            (FaultInterface::N9, &self.n9),
         ]
     }
 }
@@ -701,11 +707,17 @@ impl File {
         }
         for (interface, written, limits) in links {
             written.check(limits.get(&interface), problems);
-            if let Some(at) = written.place()
-                && interface == FaultInterface::Xn
-                && self.radio.is_none()
-            {
-                problems.add(at, NO_XN.to_owned());
+            let Some(at) = written.place() else {
+                continue;
+            };
+            match interface {
+                FaultInterface::Xn if self.radio.is_none() => {
+                    problems.add(at, NO_XN.to_owned());
+                }
+                FaultInterface::N9 if !self.connects_upfs() => {
+                    problems.add(at, NO_N9.to_owned());
+                }
+                _ => {}
             }
         }
     }

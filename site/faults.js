@@ -1,7 +1,7 @@
 // What a visitor breaks: steps in the scenario that are faults, as docs/scenarios.md describes them.
 
 /** The names that the scenario has for interfaces. Calls between core functions are all `sbi`. */
-const INTERFACES = { n1: "radio", radio: "radio", n2: "n2", n3: "n3", n4: "n4", n6: "n6", xn: "xn" };
+const INTERFACES = { n1: "radio", radio: "radio", n2: "n2", n3: "n3", n4: "n4", n6: "n6", n9: "n9", xn: "xn" };
 
 /** Whether an event is no message for a fault: what a gNB knows about phones that only listen. */
 const isUnseen = ({ name }) => /^(Listen|StopListening|N2Lost)$/.test(name);

@@ -329,7 +329,8 @@ once. The schema cannot express these rules, so use `validate` to be sure.
 
 User plane functions (UPFs) forward the packets of phones between gNBs and the data network. A network has one called
 `upf`, unless the section `network` lists others. It can also have servers besides `internet`, for example one near some
-gNBs. Try [`several-upfs.yaml`](../scenarios/several-upfs.yaml).
+gNBs. Try [`several-upfs.yaml`](../scenarios/several-upfs.yaml), and
+[`chained-upfs.yaml`](../scenarios/chained-upfs.yaml), where packets pass more than one.
 
 ```yaml
 network:
@@ -347,38 +348,41 @@ network:
 |---|---|---|
 | `gnbs` | The gNBs that it reaches (N3) | All |
 | `servers` | The servers that it reaches (N6), among them `internet`, the host in the center that is always there | All |
-| `upfs` | Other UPFs to which it is connected (N9). It is enough if one of the two says so | None |
-| `slices` | The slices whose data sessions it takes. It gets none if it reaches no server | All |
+| `upfs` | Other UPFs to which it is connected (N9), so that packets can pass both. It is enough if one of the two says so | None |
+| `slices` | The slices whose data sessions it takes | All |
 | `weight` | Its share of the data sessions, 0 to 65,535 | 1 |
 | `limits` | What its links can [carry](#limits-of-the-network), where that is not as in the section `limits` | As in the section |
 
 A server has no keys, so write `{}`. A network has at most 256 UPFs and 253 servers besides `internet`.
 
-- **The core chooses the UPF when a data session opens** (TS 23.501 §6.3.3.3), among those that reach the gNB of the
-  phone and a server, serve the slice, work, and have an address left. It takes the nearest one, which is the one that
-  reaches the fewest gNBs.
-  Equally near ones share the data sessions by `weight`: the next one goes where, counted with it, there are the fewest open
-  ones of the slice for the weight, and to the first name if that is equal. So with the same weights, they take turns.
-- **If that UPF has just lost its state, or does not answer, the core chooses again**, but not later than 15 seconds after
-  the first time. The phone asks anew after 16 seconds, which replaces what the core is still trying. If the only ones
-  left have lost their state, the data session waits until one works again, which the SMF reports as `DataSessionWaits`.
-  Until the core has noticed that a UPF does not answer, other data sessions can still go there. That takes 12.5 seconds, or
-  up to 16 if the UPF fell silent in the middle of its answers
+- **The core chooses the UPF when a data session opens** (TS 23.501 §6.3.3.3), among those that reach a server, serve the
+  slice, work, have an address left, and have a way to the gNB of the phone, over N3 or
+  [through other UPFs](#chains-of-upfs). It takes the nearest one, which is the one with the fewest other UPFs on the way,
+  and among those the one that reaches the fewest gNBs. Equally near ones share the data sessions by `weight`: the next one
+  goes where, counted with it, there are the fewest open ones of the slice for the weight, and to the first name if that is
+  equal. So with the same weights, they take turns.
+- **If a UPF on the way has just lost its state, or does not answer, the core chooses again**, but not later than 15
+  seconds after the first time. The phone asks anew after 16 seconds, which replaces what the core is still trying. If
+  there is only a way with ones that have lost their state, the data session waits until they work again, which the SMF
+  reports as `DataSessionWaits`. Until the core has noticed that a UPF does not answer, other data sessions can still go
+  there. That takes 12.5 seconds, or up to 16 if the UPF fell silent in the middle of its answers
   ([#868](https://github.com/aruizrab/rusty-core/issues/868)).
 - **`upf_choice: weighted`** in the section `network` makes all of them share, however near they are. The default is
   `nearest`.
 - **A UPF with `weight: 0` is a spare.** It only gets data sessions if no other UPF can take them, even if it is nearer.
 - **If no UPF is left, the core refuses the data session.** That also happens in a slice that no UPF near the phone serves,
-  which `validate` does not report if the slice has a UPF elsewhere.
+  which `validate` does not report if the slice has a UPF elsewhere. It refuses a UPF from which no way leads to a
+  server.
 - **The events say what was chosen and why.** In a scenario with more than one UPF, the SMF reports `UpfChosen` with a
   `reason`, such as `Nearest` or `OnlyOneWorking`, or `NoUpf`. [Events](datasets.md#events) lists them.
 - **The core does not know which server a phone is going to use**, so give a UPF near the phones all that they need.
 - **A phone reaches the servers of its UPF.** The key `server` of a `ping` or of a [group](#groups) names one, and is
   `internet` if absent, also for a `ping` of a group that exchanges its traffic with another one. `validate` refuses it
-  if no UPF reaches both the gNB and the server, but if the core chooses another UPF than you expect, it drops the
+  if no UPF of the server has a way to the gNB, but if the core chooses another UPF than you expect, it drops the
   packets with the reason `NoRoute`. It also goes by the slice if the [group](#groups) has the key `slice`. The core
   decides on the slice of other phones during the run, so only `sim` finds out that no UPF near them serves it.
-- **A data session keeps its UPF.** A phone is not handed over to a gNB that none of its UPFs reach. It stays at its gNB
+- **A data session keeps its UPF.** A phone is not handed over to a gNB that none of its UPFs reach. In a chain, only the
+  first one counts, which gets the packets from the gNB, even if another one reaches the new gNB. The phone stays at its gNB
   and keeps its data session, however bad the signal is. If only some of its data sessions have a UPF that reaches the
   gNB, the phone goes there, and the others carry nothing until it is back. The same happens to all of them if it has no
   connection when it gets there
@@ -397,13 +401,28 @@ A server has no keys, so write `{}`. A network has at most 256 UPFs and 253 serv
   each UPF that reaches a server, and add them up. If that is at most 16, it is 524,286 for each slice of a UPF, and half
   as many each time that this sum doubles. With 256 UPFs, it is 32,766 with one slice and 2,046 with 16. More data
   sessions go to other UPFs, or are refused if none is left.
-- **The core does not send packets from one UPF to another yet**
-  ([#736](https://github.com/aruizrab/rusty-core/issues/736)). So `upfs` has no effect so far, and `validate` refuses
-  a gNB that would need it to get to a server.
 
 Phones at different UPFs have addresses from different ranges. [Steps](#steps), captures, tables and
 [measurements](datasets.md#measurements) have the name or the address of each UPF. A UPF that loses its state only takes the
 data sessions of its own phones along.
+
+### Chains of UPFs
+
+With `upfs`, a data session can pass several UPFs (TS 23.501 §4.2.7): from the one that reaches the gNB, through others,
+to the one that the core chose at the servers, its anchor. Packets go between them in tunnels over N9.
+
+- **The core takes the way with the fewest UPFs.** If there are several, it takes the one that begins at the UPF that
+  reaches the fewest gNBs, and then the first names. All UPFs on it have to serve the slice and work. `weight` only counts for the anchor.
+- **The way stays the same** as long as the data session is open, also if the phone moves or a shorter one gets free.
+- **If one of the UPFs loses its state**, the data sessions that pass it end once the core notices, and all others go on.
+  That takes up to a minute, until it asks the UPF again, and they carry nothing meanwhile.
+- **Each has its own job.** The one at the gNB keeps the packets of a phone without a connection. The address of
+  the phone belongs to the anchor.
+- **UPFs ask each other whether they are there**, when the first data session uses a path and then every minute while one
+  does. That is how [measurements](datasets.md#measurements) say how long N9 takes, and the UPF reports `PathMeasured` in
+  the events. If no answer comes, nothing follows from it.
+- **[Limits](#limits-of-the-network) and [faults](#faults) are for N9 too**, with the key `n9` in `links` and with `interface: n9`. With a
+  `delay`, a path takes as long as the real one would.
 
 ## Slices
 
@@ -743,7 +762,7 @@ timeline:
   the nodes in the file can't have, and lists those that they can. Encrypted messages have no name there, so wait for
   a report instead, such as `{kind: reported, node: phone-1, name: Registered}`.
 - **For a [limit](#limits-of-the-network)**, `limit` is `downlink`, `uplink` or `phones` for a cell, `n2`, `n3`, `n4`,
-  `n6` or `xn` for a link, `function` or `user_plane` for a core function, `session_rate` or `phone_rate` for a
+  `n6`, `n9` or `xn` for a link, `function` or `user_plane` for a core function, `session_rate` or `phone_rate` for a
   [rate](#rates-that-are-kept), `flow_rate` for that of a [flow of its own](#flows-of-their-own), `slice_rate` for that
   of a phone in a slice, and `included_data` for a phone that is stopped because its [data](#included-data) is used up.
   `{kind: limit, node: town, limit: downlink, name: Full}` waits until the cell of `town` is full.
@@ -1514,8 +1533,8 @@ timeline:
   without it. One with the same name replaces the other as a whole. A stream is in one flow only, so of several, the
   newest gets it. Such a step has no `session_rate`, `five_qi`, `serving_priority` or `phone_rate`.
 - **Open data sessions change too**, and lose no packets because of that, with one exception: if
-  [N3 is slower](#limits-of-the-network) than N2 and N4, the UPF gives an old flow up before the last packets of the
-  phone in it arrive, and drops these with `no rule is about it`. The UPF counts the rate of the data session anew after a
+  [N3 or N9 is slower](#limits-of-the-network) than N2 and N4, the UPF gives an old flow up before the last packets
+  of the phone in it arrive, and drops these with `no rule is about it`. The UPF counts the rate of the data session anew after a
   change, so up to two seconds' worth of it can pass there once more. The gNB still counts everything, and drops
   what is too much for a phone with one data session.
 - At most 15 streams of a data session can be in such flows, because phones have room for 16 packet filters
@@ -1993,7 +2012,7 @@ gnbs:
 | `queue` | How much can wait for each phone, and how much from it, for each [priority](#who-goes-first-in-a-full-cell). What finds no room is lost, but never signaling. At least `2kB` | No limit |
 | `phones` | The most phones that can be connected. The gNB sends others away for 1 to 16 seconds. Emergency calls, priority users and phones that the network calls get in anyway. A phone that uses the gNB as its [second one](#two-gnbs-at-once) counts too | No limit |
 
-`links` has a key for each interface: `n2`, `n3`, `n4`, `n6`, `xn`, and `sbi` for the calls between core functions. It
+`links` has a key for each interface: `n2`, `n3`, `n4`, `n6`, `n9` if [any UPFs are connected](#chains-of-upfs), `xn`, and `sbi` for the calls between core functions. It
 holds for every link of this kind, and each direction has all of it for itself:
 
 | Key | Says | If absent |
@@ -2334,6 +2353,8 @@ reduce their requests (TS 29.500 §6.4.3, and TS 29.244 §6.2.4 for UPFs). Funct
   SMF considers the load (TS 23.501 §6.3.3.3). If there is none, the SMF refuses them. If several are full, each
   gets as much less as it asks for, but those that ask for less also take what the others do not get. What others took counts
   for the full one until these data sessions end. So it does not get all new ones afterwards, although it has the fewest.
+- **A full UPF on the way counts too.** The next data session takes [another way](#chains-of-upfs) with as few UPFs. If
+  there is none, those behind the full one count as full. With `upf_choice: weighted`, they get it also by a longer way.
 - **Let all UPFs that share phones ask**, or none. One with `tell_others: none` gets what the others do not take, and can be
   lost for that.
 - **If a UPF restarts and no other one has room, sessions wait for it.** All that waited go on at once. That can be too much
@@ -2422,7 +2443,7 @@ four, `who` is a link:
 
 | Key of `who` | Says | If absent |
 |---|---|---|
-| `interface` | Which messages it strikes: those on the `radio`, `n2`, `n3`, `n4`, `n6` or `xn`, or between the core functions (`sbi`) | Required |
+| `interface` | Which messages it strikes: those on the `radio`, `n2`, `n3`, `n4`, `n6`, `n9` or `xn`, or between the core functions (`sbi`) | Required |
 | `from` | Only messages from this node: a gNB, a phone, also one of a group, a core function, such as a UPF, or a server, such as `internet` | Any node |
 | `to` | Only messages to this node | Any node |
 
@@ -2491,9 +2512,10 @@ A few things to know:
     opened more than 10,000 sessions for each second since the start before.
   - After a restart of the AMF, it is the next session that the AMF asks an SMF for, and the next phone
     that it registers at the UDM or the PCF. The phones have to register again.
-  - After a restart of the UPF, it is the next packet of a phone in an old session, the next session that the
-    SMF asks it for or changes, or the next time they ask each other whether they still work, which they do every
-    60 seconds. That time counts in whole seconds, so if the UPF restarts within the second in which it started, only
+  - After a restart of the UPF, it is the next packet of a phone in an old session, if the gNB sends it
+    straight to that UPF ([#169](https://github.com/aruizrab/rusty-core/issues/169) is about the others), the next session that
+    the SMF asks it for or changes, or the next time they ask each other whether they still work, which they do
+    every 60 seconds. That time counts in whole seconds, so if the UPF restarts within the second in which it started, only
     a packet or a session shows it. A restarted SMF contacts the UPF at once. The phones are told that their sessions ended. The
     first session that a phone opens after a restart of the UPF takes 5 seconds longer, because the SMF waits
     before it sets up a new association. If another UPF reaches the gNB, that one takes the session at once. A

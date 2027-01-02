@@ -188,7 +188,68 @@ pub(crate) fn user_plane(
         ],
         qers,
         urrs: monitoring.map(count_until).into_iter().collect(),
+        is_watched: true,
     }
+}
+
+/// The rules for a UPF between a gNB and another UPF, which sends packets from the phone on to this
+/// tunnel. The other way works like in [`user_plane`]. It neither looks into packets nor limits
+/// them: the UPF at the data network does. TS 23.501 §5.7.1.8 leaves that to the SMF. `None` if
+/// it cannot use the tunnel.
+pub(crate) fn between(onward: ngap::Tunnel) -> Option<NewSession> {
+    let onward = tunnel_to_upf(onward)?;
+    let pdr = |(id, far), source| CreatePdr {
+        id,
+        precedence: PDR_PRECEDENCE,
+        detection: Pdi {
+            source,
+            tunnel: Some(LocalTunnel::Choose {
+                family: Family::V4,
+                same_as: None,
+            }),
+            network: None,
+            phone: Vec::new(),
+            filters: Vec::new(),
+            application: None,
+            // Any. The packets stay in the flow in which they come.
+            flows: Vec::new(),
+        },
+        outer_header_removal: Some(OuterHeaderRemoval::GtpUdpIpv4),
+        far: Some(far),
+        urrs: Vec::new(),
+        qers: Vec::new(),
+        predefined_rules: Vec::new(),
+    };
+    Some(NewSession {
+        pdn_type: PdnType::Ipv4,
+        pdrs: vec![
+            pdr(UPLINK, SourceInterface::Access),
+            pdr(DOWNLINK, SourceInterface::Core),
+        ],
+        fars: vec![
+            CreateFar {
+                id: UPLINK.1,
+                action: ApplyAction::FORW,
+                forwarding: Some(ForwardingParameters {
+                    destination: DestinationInterface::Core,
+                    network: None,
+                    outer_header: Some(OuterHeaderCreation(onward)),
+                    transport_level_marking: None,
+                }),
+                bar: None,
+            },
+            CreateFar {
+                id: DOWNLINK.1,
+                action: ApplyAction::DROP,
+                forwarding: None,
+                bar: None,
+            },
+        ],
+        qers: Vec::new(),
+        urrs: Vec::new(),
+        // The one at the gNB begins when it hears of the tunnel there.
+        is_watched: false,
+    })
 }
 
 /// Marks packets for the phone with their flow, and lets them pass or not.
@@ -264,6 +325,16 @@ pub(crate) fn uplink_tunnel(created: &[CreatedPdr]) -> Option<ngap::Tunnel> {
     chosen_tunnel(created, UPLINK.0)
 }
 
+/// The tunnel that a UPF with the rules of [`between`] chose for packets to the phone.
+pub(crate) fn tunnel_between(created: &[CreatedPdr]) -> Option<Tunnel> {
+    tunnel_to_upf(chosen_tunnel(created, DOWNLINK.0)?)
+}
+
+/// The same tunnel, for the rules of another UPF. `None` if that cannot use it.
+pub(crate) fn tunnel_to_upf(tunnel: ngap::Tunnel) -> Option<Tunnel> {
+    gnb_tunnel(tunnel, [FLOW])
+}
+
 fn chosen_tunnel(created: &[CreatedPdr], rule: PdrId) -> Option<ngap::Tunnel> {
     let created = created.iter().find(|created| created.id == rule)?;
     let tunnel = created.tunnel?;
@@ -301,6 +372,8 @@ pub(crate) enum PlaneChange {
     /// Send packets for the phone to the gNB. If the second value is true, tell the gNB before that
     /// one that nothing more comes there (TS 23.501 §5.8.2.9.1).
     Towards(Tunnel, bool),
+    /// Send packets for the phone to the next UPF on the way to the gNB.
+    TowardsUpf(Tunnel),
     /// Keep packets for the phone and report them, because no gNB takes them (TS 23.502 §4.2.6,
     /// step 6a).
     TowardsNobody,
@@ -344,24 +417,26 @@ impl From<PlaneChange> for SessionModificationRequest {
             }]
         };
         let keep = || far(ApplyAction::BUFF | ApplyAction::NOCP, None);
+        let towards = |tunnel, ends_old| Self {
+            update_fars: far(
+                ApplyAction::FORW,
+                Some(UpdateForwardingParameters {
+                    destination: Some(DestinationInterface::Access),
+                    network: None,
+                    outer_header: Some(OuterHeaderCreation(tunnel)),
+                    transport_level_marking: None,
+                    flags: if ends_old {
+                        ModificationFlags::SNDEM
+                    } else {
+                        ModificationFlags::default()
+                    },
+                }),
+            ),
+            ..Self::default()
+        };
         match change {
-            PlaneChange::Towards(gnb, ends_old) => Self {
-                update_fars: far(
-                    ApplyAction::FORW,
-                    Some(UpdateForwardingParameters {
-                        destination: Some(DestinationInterface::Access),
-                        network: None,
-                        outer_header: Some(OuterHeaderCreation(gnb)),
-                        transport_level_marking: None,
-                        flags: if ends_old {
-                            ModificationFlags::SNDEM
-                        } else {
-                            ModificationFlags::default()
-                        },
-                    }),
-                ),
-                ..Self::default()
-            },
+            PlaneChange::Towards(gnb, ends_old) => towards(gnb, ends_old),
+            PlaneChange::TowardsUpf(upf) => towards(upf, false),
             PlaneChange::TowardsNobody => Self {
                 update_fars: keep(),
                 ..Self::default()

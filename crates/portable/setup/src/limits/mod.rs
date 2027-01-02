@@ -82,7 +82,7 @@ impl CellLimits {
 /// What one link can carry in each direction, apart from the other one. What is absent has no limit.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkLimits {
-    /// Bits per second. They count the IP packets on N3 and N6 and in the tunnels between gNBs, with the
+    /// Bits per second. They count the IP packets on N3, N6 and N9 and in the tunnels between gNBs, with the
     /// headers of tunnels, and the messages themselves on N2, N4 and Xn.
     pub rate: Option<NonZeroU64>,
     /// How long everything takes from when it is sent until it arrives, in nanoseconds.
@@ -103,6 +103,8 @@ pub enum LinkKind {
     N4,
     /// Between the UPF and a data network.
     N6,
+    /// Between two UPFs.
+    N9,
     /// Between two gNBs, for signaling and packets.
     Xn,
     /// Between two core functions that call each other. Such messages have no size here, so only a delay means
@@ -180,6 +182,8 @@ pub enum Limit {
     N4,
     /// One direction of a link between the UPF and a data network.
     N6,
+    /// One direction of a link between two UPFs.
+    N9,
     /// One direction of a link between two gNBs.
     Xn,
     /// One direction between two core functions. It never gets full.
@@ -200,6 +204,7 @@ impl Limit {
             Self::N3 => EventLimit::N3,
             Self::N4 => EventLimit::N4,
             Self::N6 => EventLimit::N6,
+            Self::N9 => EventLimit::N9,
             Self::Xn => EventLimit::Xn,
             Self::Sbi => return None,
             Self::Function => EventLimit::Function,

@@ -1,6 +1,7 @@
 //! The data sessions of phones, as the AMF and the phones know them (TS 23.502 §4.3).
 //! Each one has a session in a UPF, which this module calls its user plane.
 
+mod chain;
 mod counting;
 mod handover;
 mod modification;
@@ -46,6 +47,7 @@ use crate::{
     policy::{Terms, Wish, refusal_by_upf},
     pool::{Pool, first_place},
 };
+use chain::Chain;
 use handover::Handover;
 use modification::{Notice, Policy};
 use relay::Relay;
@@ -116,7 +118,10 @@ struct DataSession {
     drops: bool,
     /// The last request to call the phone for them that has no answer yet.
     call: Option<RequestId>,
+    /// What it has in the UPF at the gNB.
     user_plane: Option<Seid>,
+    /// The other UPFs, if it passes several.
+    chain: Option<Box<Chain>>,
     /// What a gNB needs to set the session up, once the UPF has its end of the tunnel.
     for_gnb: Option<Transfer>,
     /// The request that told the UDM that this SMF serves the session.
@@ -336,7 +341,8 @@ struct UserPlane {
     session: PduSessionId,
     slice: Snssai,
     dnn: Dnn,
-    address: Ipv4Addr,
+    /// The address of the phone, if this is the UPF at the data network.
+    address: Option<Ipv4Addr>,
 }
 
 /// What became of a user plane.
@@ -464,7 +470,7 @@ fn answer_other_session(message: &sm::Message) -> Option<NasContainer> {
 }
 
 /// What the SMF has for a data session, or still has in a UPF after its end.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Known<'a> {
     /// What it calls the session on N11. `None` once that has ended.
     pub context: Option<SmContextRef>,
@@ -476,15 +482,16 @@ pub struct Known<'a> {
     pub slice: Snssai,
     /// The data network that it leads to.
     pub data_network: &'a Dnn,
-    /// The address of the phone in it, and where that is used, once there is one.
-    pub in_upf: Option<InUpf>,
+    /// The address of the phone in it, once there is one.
+    pub address: Option<Ipv4Addr>,
+    /// Where that is used: the UPF at the gNB first, and the one at the data network last. Only one of them if the
+    /// session has ended.
+    pub in_upfs: Vec<InUpf>,
 }
 
 /// What the SMF has in a UPF for a data session, or has asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InUpf {
-    /// The address of the phone.
-    pub address: Ipv4Addr,
     /// The UPF.
     pub upf: NodeId,
     /// What the SMF calls the session on N4.
@@ -507,7 +514,11 @@ impl Smf {
             session: context.session,
             slice: context.slice,
             data_network: &context.dnn,
-            in_upf: context.user_plane.and_then(|local| self.in_upf(local)),
+            address: context.address_in(user_planes),
+            in_upfs: context
+                .planes()
+                .filter_map(|local| self.in_upf(local))
+                .collect(),
         });
         let ended = user_planes.iter().filter(|(_, it)| it.context.is_none());
         going_on.chain(ended.map(|(&local, plane)| Known {
@@ -516,14 +527,14 @@ impl Smf {
             session: plane.session,
             slice: plane.slice,
             data_network: &plane.dnn,
-            in_upf: self.in_upf(local),
+            address: plane.address,
+            in_upfs: self.in_upf(local).into_iter().collect(),
         }))
     }
 
     fn in_upf(&self, local: Seid) -> Option<InUpf> {
         let session = self.sessions.get(&local)?;
         Some(InUpf {
-            address: self.data_sessions.user_planes.get(&local)?.address,
             upf: session.upf,
             local,
             remote: session.remote(),
@@ -533,9 +544,7 @@ impl Smf {
     /// The data sessions that it has a context for, with the address of each that has one.
     pub fn data_sessions(&self) -> impl Iterator<Item = (Supi, PduSessionId, Option<Ipv4Addr>)> {
         self.data_sessions.contexts.values().map(|session| {
-            let planes = &self.data_sessions.user_planes;
-            let plane = session.user_plane.and_then(|seid| planes.get(&seid));
-            let address = plane.map(|plane| plane.address);
+            let address = session.address_in(&self.data_sessions.user_planes);
             (session.supi, session.session, address)
         })
     }
@@ -806,10 +815,12 @@ impl Smf {
                 address,
                 ..
             } = plane;
-            self.data_sessions.give_back(slice, &dnn, address);
+            if let Some(address) = address {
+                self.data_sessions.give_back(slice, &dnn, address);
+            }
             if let Some(id) = context {
                 if let Some(session) = self.data_sessions.contexts.get_mut(&id) {
-                    session.user_plane = None;
+                    session.user_plane.take_if(|first| *first == seid);
                 }
                 self.relay_lost(id, ctx);
             }
@@ -819,8 +830,12 @@ impl Smf {
             return;
         };
         match change {
-            Change::Created(created) => self.user_plane_created(id, created, ctx),
-            Change::Modified => self.user_plane_modified(id, ctx),
+            Change::Created(created) => self.chain_goes_on(id, created, ctx),
+            Change::Modified => {
+                if !self.chain_modified(id, seid, ctx) {
+                    self.user_plane_modified(id, ctx);
+                }
+            }
             Change::Refused(_, cause) => self.user_plane_failed(id, refusal_by_upf(*cause), ctx),
             Change::Gone if self.try_again(id, ctx) => {}
             Change::Gone => self.user_plane_failed(id, SmCause::InsufficientResources, ctx),
@@ -860,21 +875,23 @@ impl Smf {
         }
     }
 
-    /// Has the UPF delete what it has for a session. The address is free again once that is
+    /// Has the UPFs delete what they have for a session. The address is free again once that is
     /// done.
     fn drop_user_plane(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) {
         self.relay_lost(id, ctx);
-        let session = self.data_sessions.contexts.get_mut(&id);
-        let Some(seid) = session.and_then(|session| session.user_plane.take()) else {
+        let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
             return;
         };
+        let planes = session.take_planes();
         self.count_the_rest(id);
-        if let Some(plane) = self.data_sessions.user_planes.get_mut(&seid) {
-            plane.context = None;
-        }
-        // If the association is ending, the session in the UPF ends with it.
-        if let Err(NotSent::Invalid(error)) = self.delete(seid, ctx) {
-            ctx.emit(|| Event::NotSent(error));
+        for seid in planes {
+            if let Some(plane) = self.data_sessions.user_planes.get_mut(&seid) {
+                plane.context = None;
+            }
+            // If the association is ending, the session in the UPF ends with it.
+            if let Err(NotSent::Invalid(error)) = self.delete(seid, ctx) {
+                ctx.emit(|| Event::NotSent(error));
+            }
         }
     }
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Record a ping through the core, and gNBs that connect to each other, and have Wireshark read the captures. Needs tshark 4.2
+# Record a ping through the core, gNBs that connect to each other and UPFs that do, and have Wireshark read the captures. Needs tshark 4.2
 # or later.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -14,6 +14,7 @@ declare -A good=(
   [n2]='ngap && sctp.checksum.status == 1'
   [n3]='gtp && icmp && all ip.checksum.status == 1 && all udp.checksum.status == 1 && all icmp.checksum.status == 1'
   [n4]='pfcp && ip.checksum.status == 1 && udp.checksum.status == 1'
+  [n9]='gtp && all ip.checksum.status == 1 && all udp.checksum.status == 1'
   [xn]='xnap && sctp.checksum.status == 1'
   [xn-u]='gtp && ip.checksum.status == 1 && udp.checksum.status == 1'
 )
@@ -40,6 +41,7 @@ count() { # interface, directory
     n2) messages='(amf|gnb-1) +sends [A-Z].* octets\) to (amf|gnb-1)$' ;;
     n3) messages='(gnb-1|upf) +sends tunnel .* octets\) to (gnb-1|upf)$' ;;
     n4) messages='(smf|upf) +sends .* octets\) to (smf|upf)$' ;;
+    n9) messages='(near-west|near-east|regional|central) +sends tunnel .* octets\) to (near-west|near-east|regional|central)$' ;;
     xn) messages='(west|middle|east) +sends [A-Z].* octets\) to (west|middle|east)$' ;;
     xn-u) messages='(west|middle|east) +sends .*tunnel.* octets\) to (west|middle|east)$' ;;
   esac
@@ -65,6 +67,10 @@ between_gnbs=$(count xn "$work/moving")
 dissect xn "$work/moving/xn.pcapng" "$between_gnbs"
 forwarded=$(count xn-u "$work/moving")
 dissect xn-u "$work/moving/xn-u.pcapng" "$forwarded"
+
+record scenarios/chained-upfs.yaml "$work/chained"
+between_upfs=$(count n9 "$work/chained")
+dissect n9 "$work/chained/n9.pcapng" "$between_upfs"
 
 # Without encryption, Wireshark also sees what the phone and the core say.
 sed 's/^  security:$/&\n    ciphering: nea0/' "$scenario" >"$work/nea0.yaml"
@@ -131,8 +137,10 @@ n1 encrypted nas-5gs nas-eps
 n2 encrypted gnb-1 gnb-2
 n3 encrypted \xA5\xA5 \xA5\xA6
 n4 encrypted internet Internet
+n9 chained \xA5\xA5 \xA5\xA6
 xn moving \x99\xF9\x07 \x99\xF9\x08
 END
 
 echo "Wireshark understands all $total messages of a ping on N1, N2, N3 and N4,"
-echo "and all $between_gnbs between gNBs on Xn, with $forwarded more in tunnels"
+echo "and all $between_gnbs between gNBs on Xn, with $forwarded more in tunnels,"
+echo "and all $between_upfs between UPFs on N9"

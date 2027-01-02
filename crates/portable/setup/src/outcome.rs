@@ -2,7 +2,7 @@
 
 use std::{fmt, net::Ipv4Addr};
 
-use rusty_core_codec::{nas::sm::PduAddress, traffic::Amount};
+use rusty_core_codec::{nas::sm::PduAddress, pfcp::Seid, traffic::Amount};
 use rusty_core_gnb::Gnb;
 use rusty_core_node::NodeId;
 use rusty_core_types::{
@@ -290,8 +290,9 @@ impl Explained {
             out_of_reach: gnbs.flat_map(|gnb| gnb.out_of_reach()).gather(),
             ..Self::default()
         };
+        let behind = addresses_behind_upfs(simulation);
         let has_delays = !simulation.expected().settling.within().is_zero();
-        for node in nodes() {
+        for (id, node) in simulation.sim.nodes() {
             if let AnyNode::Gnb(gnb) = node {
                 for (phone, amount) in gnb.lost_between_gnbs() {
                     if has_delays {
@@ -311,19 +312,19 @@ impl Explained {
             }
             if let AnyNode::Upf(upf) = node {
                 for (_, session) in upf.sessions() {
+                    let known = behind.get(&(id, session.smf(), session.remote()));
+                    let phones = || session.rules().phones().into_iter().chain(known.copied());
                     let amount = session.traffic().not_wanted;
                     if amount != Amount::default() {
-                        let phones = session.rules().phones().into_iter();
                         found
                             .not_wanted
-                            .extend(phones.map(|address| (address, amount)));
+                            .extend(phones().map(|address| (address, amount)));
                     }
                     let amount = session.traffic().no_room;
                     if amount != Amount::default() {
-                        let phones = session.rules().phones().into_iter();
                         found
                             .no_room
-                            .extend(phones.map(|address| (address, amount)));
+                            .extend(phones().map(|address| (address, amount)));
                         totals.no_room += amount.packets;
                     }
                 }
@@ -361,6 +362,22 @@ impl Explained {
         let missing = wanted.packets.saturating_sub(known.packets);
         missing.min(not_wanted.packets)
     }
+}
+
+/// The address of the phone for each session in a UPF, by the UPF, the SMF, and what that calls it. A UPF does not
+/// know it itself if another one is between it and the data network.
+fn addresses_behind_upfs(simulation: &Simulation) -> BTreeMap<(NodeId, NodeId, Seid), Ipv4Addr> {
+    let nodes = simulation.sim.nodes();
+    let sessions = nodes.filter_map(|(id, node)| match node {
+        AnyNode::Smf(smf) => Some(smf.known_sessions().map(move |known| (id, known))),
+        _ => None,
+    });
+    let addresses = sessions.flatten().flat_map(|(smf, known)| {
+        let address = known.address;
+        let in_upfs = known.in_upfs.into_iter();
+        in_upfs.filter_map(move |it| Some(((it.upf, smf, it.local), address?)))
+    });
+    addresses.gather()
 }
 
 /// What is recorded for the addresses that a phone has.

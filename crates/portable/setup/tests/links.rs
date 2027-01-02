@@ -76,9 +76,10 @@ fn on_link(message: &Message) -> Option<(LinkKind, Amount)> {
         Message::Xn(octets) => (LinkKind::Xn, one(octets)),
         Message::N4(datagram) => (LinkKind::N4, one(&datagram.0)),
         Message::N6(packet) => (LinkKind::N6, packet.amount()),
-        Message::N3(datagram) | Message::XnU(datagram) => {
+        Message::N3(datagram) | Message::N9(datagram) | Message::XnU(datagram) => {
             let kind = match message {
                 Message::N3(_) => LinkKind::N3,
+                Message::N9(_) => LinkKind::N9,
                 _ => LinkKind::Xn,
             };
             let packet = gtpu::Packet::decode(&datagram.octets).map(|packet| packet.message);
@@ -273,6 +274,30 @@ fn links_that_are_too_small_drop_packets_and_the_same_again() {
         sim.run_until(END, &mut second);
         assert!(first.events.iter().chain(&second.0).eq(&wires.events));
     }
+}
+
+/// Most packets are bursts here, which a link sends and drops in parts.
+#[test]
+fn packets_between_upfs_have_a_link_of_their_own() {
+    let upfs = "network:
+  upfs:
+    near: {servers: [], upfs: [far]}
+    far: {gnbs: [], servers: [internet]}";
+    let yaml = EXAMPLE.replace("network:", upfs);
+    let wires = run(&yaml, [(LinkKind::N9, link(2000, 5, 50_000))]);
+    assert!(wires.dropped.keys().eq([&LinkKind::N9]));
+    assert_eq!(wires.full, [Limit::N9].into());
+    // It takes 200 ms to send so much.
+    let longest = wires.longest[&LinkKind::N9];
+    assert!(longest > Duration::from_millis(200) && longest < Duration::from_millis(206));
+    // A table says of a part what it is.
+    let is_part = |event: &String| {
+        event.contains("Waited { limit: N9") && event.contains("part: Some(Example")
+    };
+    assert!(wires.events.iter().any(is_part));
+    // Not more than the rate.
+    let received = wires.received[&LinkKind::N9];
+    assert!(received.octets < 2 * 30 * 2_000_000 / 8, "{received:?}");
 }
 
 /// Bursts lose about as much as the packets that they stand for.

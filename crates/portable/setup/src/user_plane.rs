@@ -15,7 +15,9 @@ use rusty_core_codec::{
 };
 use rusty_core_node::NodeId;
 use rusty_core_scenario::{self as scenario, Contract, Name, UserTraffic};
-use rusty_core_smf::{self as smf, AddressRange, Anchor, DataNetwork, NsacfChoice, Smf, UpfChoice};
+use rusty_core_smf::{
+    self as smf, AddressRange, Anchor, DataNetwork, NsacfChoice, Smf, UpfChoice, Waypoint,
+};
 use rusty_core_types::{
     Dnn, Gather as _, GnbId, SmallMap, Snssai,
     collections::{BTreeMap, BTreeSet},
@@ -55,13 +57,15 @@ const MAX_PHONE_BITS: u32 = 19;
 pub(crate) struct UpfPlace {
     pub(crate) node: NodeId,
     pub(crate) name: String,
-    /// On N3 and N4.
+    /// On N3, N4 and N9.
     pub(crate) address: Ipv4Addr,
     pub(crate) gnbs: Gnbs,
     /// The identities of these gNBs, if the network has other gNBs too.
     pub(crate) gnb_ids: Option<BTreeSet<GnbId>>,
     /// Hosts in the data network.
     pub(crate) servers: BTreeSet<NodeId>,
+    /// The other UPFs that it reaches, by their address on N9.
+    pub(crate) upfs: BTreeMap<Ipv4Addr, NodeId>,
     /// The slices whose sessions it takes. All if absent.
     pub(crate) slices: Option<BTreeSet<Snssai>>,
     /// Its share of the sessions.
@@ -85,6 +89,7 @@ impl UpfPlace {
             gnbs,
             gnb_ids: None,
             servers: [INTERNET_NODE].into(),
+            upfs: BTreeMap::new(),
             slices: None,
             weight: 1,
         }
@@ -128,29 +133,44 @@ pub(crate) fn upfs(
     gnbs: &BTreeMap<&Name, (NodeId, GnbId, Ipv4Addr)>,
 ) -> Vec<UpfPlace> {
     if network.upfs.is_empty() {
-        let gnbs = gnbs.values().map(|&(node, _, address)| (address, node));
-        let gnbs = Gnbs::Listed(gnbs.gather());
+        let mut at = BTreeMap::new();
+        for &(node, _, address) in gnbs.values() {
+            at.insert(address, node);
+        }
         return vec![UpfPlace {
             servers: servers.iter().map(|server| server.node).gather(),
-            ..UpfPlace::only(gnbs, UPF_ADDRESS)
+            ..UpfPlace::only(Gnbs::Listed(at), UPF_ADDRESS)
         }];
     }
-    let places = network.upfs.iter().zip(0..).map(|((name, upf), number)| {
-        let reached = || upf.gnbs.iter().filter_map(|gnb| gnbs.get(gnb));
+    let node = |number| NodeId::new(UPF.group(), number);
+    let mut places = Vec::new();
+    for ((name, upf), number) in network.upfs.iter().zip(0..) {
+        let (mut at, mut ids) = (BTreeMap::new(), BTreeSet::new());
+        for &(node, id, address) in upf.gnbs.iter().filter_map(|gnb| gnbs.get(gnb)) {
+            at.insert(address, node);
+            ids.insert(id);
+        }
+        let mut connected = BTreeMap::new();
+        for (other, number) in network.upfs.keys().zip(0..) {
+            if upf.upfs.contains(other) {
+                connected.insert(after(UPF_ADDRESS, number), node(number));
+            }
+        }
         let servers = servers.iter();
         let servers = servers.filter(|it| upf.servers.iter().any(|name| name.as_str() == it.name));
-        UpfPlace {
+        places.push(UpfPlace {
             node: upf_node(number),
             name: name.to_string(),
             address: after(UPF_ADDRESS, number),
-            gnbs: Gnbs::Listed(reached().map(|&(node, _, at)| (at, node)).gather()),
-            gnb_ids: Some(reached().map(|&(_, id, _)| id).gather()),
+            gnbs: Gnbs::Listed(at),
+            gnb_ids: Some(ids),
             servers: servers.map(|server| server.node).gather(),
+            upfs: connected,
             slices: upf.slices.clone(),
             weight: upf.weight,
-        }
-    });
-    places.collect()
+        });
+    }
+    places
 }
 
 /// What decides which UPF a session gets.
@@ -299,10 +319,18 @@ pub(crate) fn smf(
         };
         (slice, [(internet(), network)].into_iter().gather())
     });
+    let connected = upfs.iter().filter(|upf| !upf.upfs.is_empty());
+    let waypoints = connected.map(|upf| Waypoint {
+        upf: upf.node,
+        gnbs: upf.gnb_ids.clone(),
+        slices: (upf.slices.as_ref()).map(|slices| slices.iter().copied().gather()),
+        upfs: upf.upfs.values().copied().gather(),
+    });
     Smf::new(smf::Config {
         name: pfcp::NodeId::Ipv4(address),
         address,
         upfs: upfs.iter().map(|upf| upf.node).gather(),
+        waypoints: waypoints.collect(),
         udm: UDM,
         pcf,
         nsacf,
@@ -385,6 +413,7 @@ pub(crate) fn upf(
         smfs: [smf].into(),
         data_networks: parts.gather(),
         gnbs: place.gnbs,
+        upfs: place.upfs,
         checks_senders,
         enforces_rates,
         // Neither restarts during a run.

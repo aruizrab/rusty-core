@@ -2,7 +2,7 @@ import { type Signal, useSignal } from "@preact/signals";
 import { useLayoutEffect, useMemo, useRef } from "preact/hooks";
 import type { Capture, Messages } from "../run/capture.ts";
 import { partOfAll } from "../run/parts.ts";
-import { kindNumber as kinds, NONE, type Run } from "../run/run.ts";
+import { isUnderWay, kindNumber as kinds, NONE, type Run } from "../run/run.ts";
 import { answersLostBefore, causesOf, lostBefore } from "../run/view.ts";
 import { duration, nameOf } from "../text.ts";
 import { keyOf, type Open, opened } from "./between.ts";
@@ -442,7 +442,7 @@ function withSpeaker(run: Run, net: Network, node: number): Network {
 /** The marks between which a message goes, or the same one twice for anything else. The timeline has no mark. */
 function endsOf(run: Run, { markOf }: Network, row: number): [number, number] | undefined {
   const message = run.message[row] as number;
-  const sent = run.kind[row] === kinds.fault && message >= 0 ? message : row;
+  const sent = isUnderWay(run.kind[row]) && message >= 0 ? message : row;
   let from = markOf[run.node[sent] as number] as number;
   let to = run.peer[sent] === NONE ? from : (markOf[run.peer[sent] as number] as number);
   // What arrives has its receiver first in the table.

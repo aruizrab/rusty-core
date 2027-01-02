@@ -129,6 +129,10 @@ impl Simulation {
         let usual = network_limits(scenario, |name| directory.node(name))?;
         let mut limits = Limits::new(&usual, scenario.limits.full_after, scenario.seed);
         limits.add(Changes::new(scenario, 0, |name| directory.node(name))?);
+        let connected = network.upfs.iter().filter(|(_, upf)| !upf.upfs.is_empty());
+        let connected =
+            connected.map(|(name, upf)| Ok((directory.node(name)?, !upf.servers.is_empty())));
+        let connected: Result<Vec<_>, SetupError> = connected.collect();
         *simulation.sim.hook_mut() = Between {
             expected: Expected::new(scenario, refused, traffic(scenario, &directory)?),
             timeline,
@@ -139,6 +143,7 @@ impl Simulation {
                     (simulation.names.keys().copied()).filter(|node| node.group() == UPF.group()),
                     scenario.gnbs.values().map(|gnb| gnb_node(gnb.id)),
                 ),
+                connected?.into_iter(),
                 scenario.capture.measure_every,
                 Some(scenario.stop.at),
             ),

@@ -230,6 +230,7 @@ const fn interface(message: &Message) -> Option<FaultInterface> {
         Message::Uplink(_) | Message::Downlink(_) => FaultInterface::Radio,
         Message::N2(_) => FaultInterface::N2,
         Message::N3(_) => FaultInterface::N3,
+        Message::N9(_) => FaultInterface::N9,
         Message::Xn(_) | Message::XnU(_) => FaultInterface::Xn,
         Message::N4(_) => FaultInterface::N4,
         Message::N6(_) => FaultInterface::N6,
@@ -259,7 +260,9 @@ const fn interface(message: &Message) -> Option<FaultInterface> {
 const fn octets(message: &mut Message) -> Option<&mut Vec<u8>> {
     match message {
         Message::N2(octets) | Message::Xn(octets) => Some(octets),
-        Message::N3(datagram) | Message::XnU(datagram) => Some(&mut datagram.octets),
+        Message::N3(datagram) | Message::N9(datagram) | Message::XnU(datagram) => {
+            Some(&mut datagram.octets)
+        }
         Message::N4(datagram) => Some(&mut datagram.0),
         Message::N6(packet)
         | Message::Uplink(Uplink::Data { packet, .. })

@@ -34,6 +34,7 @@ breaks messages.
 | `n2.pcapng` | The messages between gNBs and the AMF, with those of phones inside | If `interfaces` has `n2` |
 | `n3.pcapng` | The packets of phones in tunnels (GTP-U) between gNBs and UPFs | If `interfaces` has `n3` |
 | `n4.pcapng` | The messages between the SMF and UPFs (PFCP) | If `interfaces` has `n4` |
+| `n9.pcapng` | The packets of phones in tunnels (GTP-U) from UPF to UPF, and the messages with which these ask whether the other is there | If `interfaces` has `n9` |
 | `xn.pcapng` | The messages between gNBs that [moving phones](scenarios.md#movement) share (XnAP) | If `interfaces` has `xn` |
 | `xn-u.pcapng` | The packets that go from the old gNB of a phone to the new one, in tunnels (GTP-U) | If `interfaces` has `xn` |
 | `validation.json` | Whether the dataset is [valid](#is-the-dataset-valid), and why not | Always |
@@ -148,7 +149,8 @@ missing, so:
     `to` the new gNB, or to a UPF that knows the way. `phone` is missing if the old gNB does not know who it is.
   - `network_sessions` has each data session of an `smf`, or of a UPF for this SMF: whose it is (`phone`, `number`), its `address`,
     `data_network` and `slice`, what the functions of the core call it between them (`context`), and what N4 does (`n4`), with the tunnels in which the UPF gets
-    its packets (`upf_teids`) and sends them `to_gnbs`. It belongs to the entry in `phones` with the same `phone`, `number` and `address`. If there is none, the phone
+    its packets (`upf_teids`) and sends them `to_gnbs`. In a session through several UPFs, `n4` is about the one at the gNB, `n4_behind`
+    has the others up to the one at the data network, and `to_upfs` says where they send packets to each other. It belongs to the entry in `phones` with the same `phone`, `number` and `address`. If there is none, the phone
     does not know of it yet or any more, or never learned of it. After its end, a session has no `context`, and stays until the UPF has deleted it. If the SMF has
     restarted and the UPF does not know that yet, only the `address` says whose it was. If only the AMF still thinks that the SMF has a session, there is neither `address` nor `n4`.
 - **What was just under way is not listed.** An answer can have the `id` of a question from before, the AUSF the number of an authentication that had
@@ -318,26 +320,27 @@ is the number of the node, as in its `started` row.
 
 If the network has several UPFs, the SMF reports `UpfChosen` for each data session, and once more each time that it
 [has to choose again](scenarios.md#upfs-and-servers). `upf` in `data` is the number of the
-node, and `reason` is what left only this one after all the steps above it:
+node, `through` lists the other UPFs that packets [pass](scenarios.md#chains-of-upfs), from the gNB on, and is absent if
+there are none, and `reason` is what left only this one after all the steps above it:
 
 | `reason` of `UpfChosen` | Means |
 |---|---|
-| `OnlyOneInReach` | No other UPF reaches the gNB of the phone and a server, and serves the slice |
+| `OnlyOneInReach` | No other UPF has a way to the gNB of the phone, reaches a server and serves the slice |
 | `OnlyOneWorking` | The SMF cannot use the others, for example because they do not answer |
 | `OnlyOneWithAddresses` | The others have no address left for a phone |
-| `OnlyOneNotFull` | The others have too much to do, and [asked for fewer sessions](scenarios.md#functions-that-ask-others-to-hold-back) |
+| `OnlyOneNotFull` | The others, or UPFs on the way there, have too much to do, and [asked for fewer sessions](scenarios.md#functions-that-ask-others-to-hold-back) |
 | `OnlyOneNotSpare` | The others have `weight: 0` |
-| `Nearest` | It reaches fewer gNBs than the others |
+| `Nearest` | It has fewer UPFs on the way to the gNB than the others, or as few and reaches fewer gNBs |
 | `FewestSessions` | Counted with this one, it has the fewest open data sessions of the slice for its `weight`, or as few as others with a later name. Those that another UPF has because this one was [full](scenarios.md#functions-that-ask-others-to-hold-back) count for this one |
 
 `NoUpf` says that there is none, so that the data session is refused:
 
 | `reason` of `NoUpf` | Means |
 |---|---|
-| `OutOfReach` | No UPF reaches the gNB of the phone and a server, and serves the slice |
+| `OutOfReach` | No UPF has a way to the gNB of the phone, reaches a server and serves the slice |
 | `NotWorking` | Some do, but the SMF cannot use any of them, for example because they do not answer |
 | `NoAddresses` | Those that it can use have no address left for a phone |
-| `Full` | Those that it can use have too much to do, and [asked for fewer sessions](scenarios.md#functions-that-ask-others-to-hold-back) |
+| `Full` | Those that it can use, or UPFs on the way there, have too much to do, and [asked for fewer sessions](scenarios.md#functions-that-ask-others-to-hold-back) |
 
 A phone that leaves and one that vanishes differ:
 
@@ -402,7 +405,7 @@ the names of the new `phones`, `groups` and `steps`.
 |---|---|---|
 | `n1` | Phone and gNB, for the AMF | The NAS message in `octets`. One that its header calls encrypted has no `name`, also with `nea0`, and neither has one that cannot be read |
 | `radio` | Phone and gNB | Everything else on the radio, which is not encoded. User packets are in `octets` |
-| `n2`, `n3`, `n4`, `xn` | As in the [captures](#capture) | The NGAP, GTP-U, PFCP or XnAP message in `octets`. On `xn` there is also GTP-U. It has no `name` if it cannot be read |
+| `n2`, `n3`, `n4`, `n9`, `xn` | As in the [captures](#capture) | The NGAP, GTP-U, PFCP or XnAP message in `octets`. On `xn` there is also GTP-U. It has no `name` if it cannot be read |
 | `n6` | UPF and data network | The IP packet in `octets` |
 | `namf`, `nausf`, `neir`, `nnsacf`, `nnssf`, `npcf`, `nsmf`, `nudm` | Core functions, by the service that they use | The request or response in `data`, because it is not encoded. Octets in it are lists of numbers. `overload` in a response [asks for fewer requests](scenarios.md#functions-that-ask-others-to-hold-back): `reduction` percent less, for the time `validity` |
 | `command` | The timeline and a phone, the AMF, an SMF, the NSSF or the PCF | What a [step](scenarios.md#steps) makes it do |
@@ -488,7 +491,7 @@ other, and rows of the kind `limit` say what happens because of that. `limit` in
 
 - **In a cell:** `Downlink` to the phones, `Uplink` from them, or `Phones`, the number of phones that can be connected.
   `node` is the gNB.
-- **On a link:** `N2`, `N3`, `N4`, `N6` or `Xn`. Each direction is a limit of its own: `node` is the sender, and `peer`
+- **On a link:** `N2`, `N3`, `N4`, `N6`, `N9` or `Xn`. Each direction is a limit of its own: `node` is the sender, and `peer`
   the receiver.
 - **In a core function:** `Function` for its messages, or `UserPlane` for the user packets in a UPF. `node` is the
   function. In a `Dropped` row, `peer` is who sent the message.
@@ -678,6 +681,9 @@ FROM 'runs/first/events.parquet' WHERE name = 'RM.RegisteredSubNbrMean' ORDER BY
 | `RRC.ConnMean`, `RRC.ConnMax` | §5.1.1.4.1, §5.1.1.4.2 | Phones that are connected to this gNB. Those that [rest](#phones-that-rest) are not |
 | `RRC.ConnEstabFailCause.NetworkReject` | §5.1.1.15.3 | Phones that this gNB turned away, for example because it [has no room](#limits) |
 | `SM.PDUSessionSetupFail` | §5.1.1.5.3 | Data sessions that this gNB could not serve, by `cause` |
+| `GTP.InDataPktN9PsaUpf`, `GTP.InDataOctN9PsaUpf` | §5.4.4.2.1, §5.4.4.2.3 | User packets that each UPF got from other UPFs as the anchor of the data session, and their octets with the GTP-U header |
+| `GTP.OutDataPktN9PsaUpf`, `GTP.OutDataOctN9PsaUpf` | §5.4.4.2.2, §5.4.4.2.4 | The same from each anchor to other UPFs |
+| `GTP.RttDelayN9PsaUpfMean`, `GTP.RttDelayN9IUpfMean` | §5.4.4.1 | Microseconds that a question to another UPF and its answer took, for paths on which this one is the anchor, or not |
 | `RRU.PrbTotDl`, `RRU.PrbTotUl` | §5.1.1.2.1, §5.1.1.2.2 | How much of its cell this gNB used, to phones and from them, in percent. Only if the cell has a [limit](scenarios.md#limits-of-the-network) in this direction |
 | `DRB.AirIfDelayDl` | §5.1.1.1.1 | How long it took until a user packet was sent to its phone, on average, in tenths of a millisecond. Only if the cell has a limit in this direction |
 | `MM.HoPrepInterReq` | §5.1.1.6.1.1 | [Handovers](scenarios.md#movement) that this gNB asked for, over Xn or N2 |
@@ -709,7 +715,8 @@ the start of the run belongs to the first. The last interval ends with the run a
 A time has no row if nothing was timed in the interval, and a failure has none before the first with
 its cause. The rows about handovers of a gNB begin with its first one, and so do those about phones that it turned away
 and about packets that it lost. Those about the limit of a link or function begin with its first message, and those
-about any limit end with it, or when nothing is left that waited. Everything else has a row for each interval, also if it is 0.
+about any limit end with it, or when nothing is left that waited. Only a UPF that `upfs` connects to another one has rows
+about N9. Everything else has a row for each interval, also if it is 0.
 
 What differs from TS 28.552, or is easy to misread:
 
@@ -745,6 +752,7 @@ What differs from TS 28.552, or is easy to misread:
   queue, but not the `delay` of the cell. Lost packets do not count. There is no `DRB.AirIfDelayUl`, because that
   only begins when the gNB lets the phone send. `Limit.WaitMean` for `Uplink` has the time that packets waited in phones.
 - **The delay between UPF and phone** has everything on the way: links, queues, the radio and forwarding after a handover,
+  and [other UPFs](scenarios.md#chains-of-upfs) with what packets wait there, because only the UPF at the data network measures it,
   but not what a packet for a phone waits in the UPF before that sends it. Each packet that arrives counts, in the interval in
   which it does, while the document takes samples. The simulator knows when each left, so no gNB has to say it. The document has a real number, and this is a
   whole one. Packets that the UPF then drops, because it does not know the session any more, count too. An interval without packets has no row.
@@ -758,8 +766,13 @@ What differs from TS 28.552, or is easy to misread:
 - **A phone that a gNB sends to another one** is no longer connected to it from that moment on.
 - **Only refusals of new connections count** as `NetworkReject`. The other two causes of the document never happen here:
   phones always answer, and nothing else fails.
-- **All user packets on N3 count**, also those that the UPF then drops. One that
+- **All user packets on N3 count**, also those that the UPF then drops. On N9, those that a UPF drops
+  count if it reaches a server, because it does not know then whether it is the anchor of the data session. One that
   [stands for many](scenarios.md#traffic) counts as all of them.
+- **`GTP.RttDelayN9IUpfMean` is the time to the next UPF**, which can be one in the middle. The document means the time to
+  the anchor.
+- **Paths between UPFs are not split** by their quality class, slice or other end, and there is no distribution of the
+  delays. Every minute, each UPF asks once for each path in use, so many intervals have no row.
 - **A function that restarts** has nothing registered or open any more. What it counted in the
   interval so far stays.
 
@@ -810,10 +823,10 @@ so some of what it shows is made up:
 - **Packets** have correct checksums, and there is one for each message. On N1 there is no packet
   around the message, only a header that tells Wireshark what it is. On N2 and Xn they are
   SCTP over IPv6, without a handshake or acknowledgements, as if the capture began
-  later. On N3 and N4 and in `xn-u.pcapng` they are UDP over IPv4.
-- **Addresses** on N1, N2 and Xn come from the range for documentation. On N3 and N4 and in
+  later. On N3, N4 and N9 and in `xn-u.pcapng` they are UDP over IPv4.
+- **Addresses** on N1, N2 and Xn come from the range for documentation. On N3, N4 and N9 and in
   `xn-u.pcapng` they are [those that the nodes use](scenarios.md#run). The file has the name of each.
-- **A comment** such as "stands for 100 packets with 135800 octets" marks a packet on N3 or in
+- **A comment** such as "stands for 100 packets with 135800 octets" marks a packet on N3 or N9 or in
   `xn-u.pcapng` that is sent in place of others, see [`real_packets`](scenarios.md#traffic).
 - **The packet identifier** is the number of the event in which the message was sent.
 
@@ -826,7 +839,7 @@ Every message is recorded once, when it is sent, even if nobody gets it. So
 before, and a copy is missing. The [event tables](#events) have both.
 
 K_gNB, the key that the AMF gives a gNB, and the one that a gNB gives another are always replaced by zeros. If a message
-cannot be decoded, nobody can say where it holds a key, so all of it is zeros. N3 and N4
+cannot be decoded, nobody can say where it holds a key, so all of it is zeros. N3, N4 and N9
 carry no keys.
 
 ## Encrypted messages

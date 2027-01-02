@@ -221,6 +221,7 @@ impl Upf {
             left_by_phone: Vec::new(),
         };
         self.store(id, session);
+        self.use_paths(id, ctx);
         Ok((id, changed.created))
     }
 
@@ -330,6 +331,7 @@ impl Upf {
         (session.rules, session.order) = (rules, order);
         session.remote = request.cp_seid.unwrap_or(session.remote);
         self.store(id, session);
+        self.use_paths(id, ctx);
         Ok((created, ended, measured))
     }
 
@@ -409,9 +411,9 @@ impl Upf {
         for phone in session.rules.phones() {
             self.phones.insert((phone, id));
         }
-        for address in session.rules.all_gnbs() {
-            if let Some(gnb) = self.gnb_at(address) {
-                self.served.insert((gnb, id));
+        for address in session.rules.all_peers() {
+            if let Some(peer) = self.peer_at(address) {
+                self.served.insert((peer, id));
             }
         }
         self.sessions.insert(id, Box::new(session));
@@ -427,9 +429,9 @@ impl Upf {
             for phone in old.rules.phones() {
                 self.phones.remove(&(phone, id));
             }
-            for address in old.rules.all_gnbs() {
-                if let Some(gnb) = self.gnb_at(address) {
-                    self.served.remove(&(gnb, id));
+            for address in old.rules.all_peers() {
+                if let Some(peer) = self.peer_at(address) {
+                    self.served.remove(&(peer, id));
                 }
             }
         }

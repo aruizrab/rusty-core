@@ -221,6 +221,7 @@ fn family(what: Measurement) -> String {
         Some(("RM", _)) => "amffunction",
         Some(("SM", _)) => "smffunction",
         Some(("MM" | "RRC", _)) => "nrcellcu",
+        _ if what.name().contains("N9") => "ep_n9",
         Some(("RRU" | "DRB", _)) => "nrcelldu",
         _ => "ep_n3",
     };

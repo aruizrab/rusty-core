@@ -153,8 +153,12 @@ struct NetworkSession {
     /// What the SMF calls it on N11, or has called it if only the AMF still has it.
     #[serde(skip_serializing_if = "Option::is_none")]
     context: Option<u64>,
+    /// At the UPF that sends to the gNB.
     #[serde(skip_serializing_if = "Option::is_none")]
     n4: Option<OnN4>,
+    /// At the UPFs behind that one, up to the one at the data network.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    n4_behind: Vec<OnN4>,
 }
 
 /// What a data session is called on N4.
@@ -168,12 +172,21 @@ struct OnN4 {
     upf_teids: BTreeSet<Teid>,
     /// Those in which it can send packets to gNBs. A gNB can have forgotten its end.
     to_gnbs: Vec<ToGnb>,
+    /// Those to other UPFs, in both directions.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    to_upfs: Vec<ToUpf>,
 }
 
 #[derive(Serialize)]
 struct ToGnb {
     gnb: String,
     gnb_teid: Teid,
+}
+
+#[derive(Serialize)]
+struct ToUpf {
+    upf: String,
+    upf_teid: Teid,
 }
 
 /// The tunnel of a data session at a gNB, with the TEID of each end.
@@ -378,18 +391,31 @@ fn at_upfs(simulation: &Simulation) -> AtUpfs {
         };
         for (Seid(seid), session) in upf.sessions() {
             let rules = session.rules();
-            let to_gnb = |(address, gnb_teid)| {
-                let gnb = name(simulation, *by_address.get(&address)?);
-                Some(ToGnb { gnb, gnb_teid })
-            };
+            let (mut to_gnbs, mut to_upfs) = (Vec::new(), Vec::new());
+            for (address, teid) in rules.onward_tunnels() {
+                let Some(&next) = by_address.get(&address) else {
+                    continue;
+                };
+                let name = name(simulation, next);
+                if matches!(simulation.sim.node(next), Some(AnyNode::Upf(_))) {
+                    to_upfs.push(ToUpf {
+                        upf: name,
+                        upf_teid: teid,
+                    });
+                } else {
+                    to_gnbs.push(ToGnb {
+                        gnb: name,
+                        gnb_teid: teid,
+                    });
+                }
+            }
             let on_n4 = OnN4 {
                 upf: name(simulation, id),
                 smf_seid: session.remote().0,
                 upf_seid: Some(seid),
                 upf_teids: rules.tunnels(),
-                to_gnbs: (rules.tunnels_to_gnbs().into_iter())
-                    .filter_map(to_gnb)
-                    .collect(),
+                to_gnbs,
+                to_upfs,
             };
             let address = rules.phones().first().copied();
             sessions.insert((id, session.smf(), session.remote()), (address, on_n4));
@@ -414,19 +440,20 @@ fn network_sessions(
         };
         for it in smf.known_sessions() {
             contexts.extend(it.context.map(|context| (id, context)));
-            let n4 = it.in_upf.map(|it| {
+            let mut on_n4 = it.in_upfs.into_iter().map(|it| {
                 let at_upf = at_upfs.remove(&(it.upf, id, it.local));
                 at_upf.map_or_else(|| only_at_smf(name(it.upf), it), |(_, on_n4)| on_n4)
             });
             sessions.push(NetworkSession {
                 phone: phone(it.supi),
                 number: Some(it.session),
-                address: it.in_upf.map(|it| it.address),
+                address: it.address,
                 data_network: Some(it.data_network.to_string()),
                 slice: Some(it.slice.to_string()),
                 smf: name(id),
                 context: it.context.map(|context| context.0),
-                n4,
+                n4: on_n4.next(),
+                n4_behind: on_n4.collect(),
             });
         }
     }
@@ -441,6 +468,7 @@ fn network_sessions(
             smf: name(smf),
             context: None,
             n4: Some(n4),
+            n4_behind: Vec::new(),
         });
     sessions.extend(forgotten_by_smf);
     for (_, node) in simulation.sim.nodes() {
@@ -458,6 +486,7 @@ fn network_sessions(
                     smf: name(smf),
                     context: Some(context.0),
                     n4: None,
+                    n4_behind: Vec::new(),
                 }),
             );
         }
@@ -473,6 +502,7 @@ fn only_at_smf(upf: String, session: InUpf) -> OnN4 {
         upf_seid: session.remote.map(|Seid(seid)| seid),
         upf_teids: BTreeSet::new(),
         to_gnbs: Vec::new(),
+        to_upfs: Vec::new(),
     }
 }
 

@@ -74,6 +74,7 @@ pub(crate) fn smf_config() -> smf::Config {
         name: pfcp::NodeId::Name("smf.example".into()),
         address: Ipv4Addr::new(192, 0, 2, 3),
         upfs: [UPF].into(),
+        waypoints: Vec::new(),
         udm: UDM,
         pcf: None,
         nsacf: None,
@@ -94,6 +95,7 @@ pub(crate) fn upf_config() -> upf::Config {
             (GNB_ADDRESS, GNB),
             (Ipv4Addr::new(192, 0, 2, 2), NodeId::new(3, 1)),
         ])),
+        upfs: BTreeMap::new(),
         checks_senders: false,
         enforces_rates: false,
         data_networks: [(
@@ -413,6 +415,7 @@ pub(crate) fn new_session() -> NewSession {
             averaging_window: None,
         }],
         urrs: Vec::new(),
+        is_watched: true,
     }
 }
 

@@ -27,7 +27,9 @@ pub(super) struct Load {
 impl Load {
     pub(super) fn of(message: &Message) -> Self {
         match message {
-            Message::N3(datagram) | Message::XnU(datagram) => Self::in_tunnel(datagram),
+            Message::N3(datagram) | Message::N9(datagram) | Message::XnU(datagram) => {
+                Self::in_tunnel(datagram)
+            }
             _ => {
                 let packet = packet(message);
                 Self {
@@ -153,7 +155,9 @@ pub(super) fn sent_over(message: &mut Message, over: Duration) {
 /// What a message stands for, if it is an example.
 pub(super) fn stands_for(message: &Message) -> Option<Example> {
     match message {
-        Message::N3(datagram) | Message::XnU(datagram) => datagram.stands_for,
+        Message::N3(datagram) | Message::N9(datagram) | Message::XnU(datagram) => {
+            datagram.stands_for
+        }
         _ => packet(message)?.stands_for,
     }
 }
@@ -164,7 +168,9 @@ pub(super) const fn stands_for_mut(message: &mut Message) -> Option<&mut Option<
         Message::Uplink(Uplink::Data { packet, .. })
         | Message::Downlink(Downlink::Data { packet, .. })
         | Message::N6(packet) => Some(&mut packet.stands_for),
-        Message::N3(datagram) | Message::XnU(datagram) => Some(&mut datagram.stands_for),
+        Message::N3(datagram) | Message::N9(datagram) | Message::XnU(datagram) => {
+            Some(&mut datagram.stands_for)
+        }
         _ => None,
     }
 }
@@ -183,7 +189,9 @@ pub(super) const fn packet(message: &Message) -> Option<&IpPacket> {
 /// nothing.
 pub(crate) fn encoded_octets(message: &Message) -> usize {
     match message {
-        Message::N3(datagram) | Message::XnU(datagram) => datagram.octets.len(),
+        Message::N3(datagram) | Message::N9(datagram) | Message::XnU(datagram) => {
+            datagram.octets.len()
+        }
         Message::UplinkNotSent(Uplink::Data { packet, .. })
         | Message::DownlinkNotSent(Downlink::Data { packet, .. }) => packet.octets.len(),
         _ => match packet(message) {

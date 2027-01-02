@@ -116,6 +116,7 @@ jobs:
       - run: cargo run --locked -- sim scenarios/day.yaml
       - run: cargo run --locked -- sim scenarios/infected-cameras.yaml
       - run: cargo run --locked -- sim scenarios/several-upfs.yaml
+      - run: cargo run --locked -- sim scenarios/chained-upfs.yaml
       - run: cargo run --locked -- sim scenarios/moving-phones.yaml
       - run: cargo run --locked -- sim scenarios/single-phones.yaml
       - run: cargo run --locked -- sim scenarios/crash-at-handover.yaml

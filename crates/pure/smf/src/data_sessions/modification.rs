@@ -405,7 +405,7 @@ impl Smf {
             return;
         }
         let has_other_flows = target.flows != policy.terms.flows;
-        let plane = session.user_plane;
+        let plane = session.anchor();
         let mut modification = Modification {
             waits_for_upf: false,
             first: self.data_sessions.next_request(),
@@ -436,6 +436,11 @@ impl Smf {
 
     /// The UPF has done all that it was asked, so the phone and the gNB can hear of a change that waited for that.
     pub(super) fn upf_is_ready(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) {
+        // Only the one at the data network has to do something about flows.
+        let anchor = self.active(id).and_then(|(session, _)| session.anchor());
+        if anchor.is_some_and(|seid| self.is_changing_plane(seid)) {
+            return;
+        }
         let waiting = self.modification(id).filter(|it| it.waits_for_upf);
         if let Some(modification) = waiting.cloned() {
             let first = self.data_sessions.next_request();
@@ -458,21 +463,22 @@ impl Smf {
         let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
             return Err(NotSent::UnknownSession);
         };
+        let policy = session.policy.as_deref();
+        if policy.is_none_or(|policy| policy.at_upf == flows) {
+            return Ok(());
+        }
+        let seid = session.anchor().ok_or(NotSent::UnknownSession)?;
+        let tunnel = session.tunnel_to_anchor();
         let Some(policy) = session.policy.as_deref_mut() else {
             return Ok(());
         };
-        if policy.at_upf == flows {
-            return Ok(());
-        }
-        let seid = session.user_plane.ok_or(NotSent::UnknownSession)?;
         let plane = self.data_sessions.user_planes.get(&seid);
         let plane = plane.ok_or(NotSent::UnknownSession)?;
-        let tunnel = session.for_gnb.as_ref().and_then(rules::tunnel_of);
         let monitoring = self.data_sessions.counting.monitoring(seid);
         let change = OtherFlows {
             before: mem::replace(&mut policy.at_upf, flows.clone()),
             after: flows,
-            address: plane.address,
+            address: plane.address.ok_or(NotSent::UnknownSession)?,
             dnn: plane.dnn.clone(),
             tunnel: tunnel.ok_or(NotSent::UnknownSession)?,
             ambr: policy.terms.ambr,
@@ -811,14 +817,14 @@ impl Smf {
         policy.is_unsure = false;
         let for_gnb = session.for_gnb.as_ref();
         session.for_gnb = for_gnb.and_then(|for_gnb| with_terms(for_gnb, &terms));
-        let (supi, number, plane) = (session.supi, session.session, session.user_plane);
+        let (supi, number, plane) = (session.supi, session.session, session.anchor());
         self.stop_change(id, ctx);
         let flows = AtUpf::both(&terms.flows);
         let mut told = self.use_flows(id, flows, ctx);
         if before != terms {
             let planes = &self.data_sessions.user_planes;
             let plane = plane.filter(|_| !terms.flows.is_empty());
-            let address = plane.and_then(|seid| Some(planes.get(&seid)?.address));
+            let address = plane.and_then(|seid| planes.get(&seid)?.address);
             ctx.emit(|| Event::DataSessionChanged {
                 supi,
                 session: number,

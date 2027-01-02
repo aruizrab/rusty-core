@@ -606,6 +606,7 @@ impl File {
                 && self.has(rows.node)
                 && rows.peer.is_none_or(|peer| self.has(peer))
                 && (rows.limit != EventLimit::Xn || self.has_xn())
+                && ([Some(rows.node), rows.peer] != [Some(Kind::Upf); 2] || self.connects_upfs())
         });
         let mut rows: Vec<_> = rows.collect();
         let is_possible = !rows.is_empty();
@@ -703,6 +704,7 @@ impl File {
                     && self.has(one)
                     && self.has(other)
                     && (exchange.interface != EventInterface::Xn || self.has_xn())
+                    && (exchange.interface != EventInterface::N9 || self.connects_upfs())
             };
             EXCHANGES
                 .iter()

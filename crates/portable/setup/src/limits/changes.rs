@@ -264,6 +264,7 @@ impl LinkKind {
             FaultInterface::Xn => Self::Xn,
             FaultInterface::N4 => Self::N4,
             FaultInterface::N6 => Self::N6,
+            FaultInterface::N9 => Self::N9,
             FaultInterface::Sbi => Self::Sbi,
         })
     }

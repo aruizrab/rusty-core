@@ -204,6 +204,7 @@ const fn on(limit: Limit) -> Option<FaultInterface> {
         Limit::N3 => FaultInterface::N3,
         Limit::N4 => FaultInterface::N4,
         Limit::N6 => FaultInterface::N6,
+        Limit::N9 => FaultInterface::N9,
         Limit::Xn => FaultInterface::Xn,
         Limit::Sbi => FaultInterface::Sbi,
     })

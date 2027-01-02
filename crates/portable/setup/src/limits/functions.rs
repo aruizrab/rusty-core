@@ -493,7 +493,7 @@ impl Default for FunctionLimits {
 
 /// Whether a UPF handles this apart from its signaling.
 const fn is_user_plane(message: &Message) -> bool {
-    matches!(message, Message::N3(_) | Message::N6(_))
+    matches!(message, Message::N3(_) | Message::N6(_) | Message::N9(_))
 }
 
 const fn of_messages(node: NodeId) -> Where {

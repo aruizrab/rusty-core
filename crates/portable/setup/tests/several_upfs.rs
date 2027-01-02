@@ -364,7 +364,7 @@ fn counts<const N: usize>(counts: [(&str, usize); N]) -> BTreeMap<String, usize>
 fn the_dataset_says_why_a_upf_was_chosen() {
     let expected = counts([
         (r#"Ok(("edge", Nearest))"#, 10),
-        (r#"Ok(("central", OnlyOneInReach))"#, 5),
+        (r#"Ok(("central", Nearest))"#, 5),
     ]);
     assert_eq!(counted(&run(&edited(&[]))), expected);
 }
@@ -399,9 +399,9 @@ fn a_scenario_can_turn_off_the_preference_for_the_nearest_upf() {
         "  upf_choice: weighted\n  upfs:\n",
     )]));
     let expected = counts([
+        // Phones in the east also get it, by way of `central`.
         (r#"Ok(("edge", FewestSessions))"#, 7),
-        (r#"Ok(("central", FewestSessions))"#, 3),
-        (r#"Ok(("central", OnlyOneInReach))"#, 5),
+        (r#"Ok(("central", FewestSessions))"#, 8),
     ]);
     assert_eq!(counted(&run), expected);
 }
@@ -457,6 +457,31 @@ fn a_session_gets_a_upf_of_its_slice() {
             .flatten()
             .all(|it| addresses.insert(*it))
     );
+}
+
+/// More UPFs than there are ranges of the usual size below the addresses of gNBs.
+#[test]
+fn many_upfs_share_the_addresses() {
+    let names = (0..17).map(|number| format!("    u{number}: {{servers: [internet]}}\n"));
+    let upfs = "  upf_choice: weighted\n  upfs:\n    edge: {servers: [cache]}\n".to_owned()
+        + &names.collect::<String>();
+    let start = EXAMPLE.find("  upfs:\n").expect("UPFs");
+    let end = EXAMPLE.find("  servers:\n").expect("servers");
+    let yaml = edited(&[
+        (&EXAMPLE[start..end], &upfs),
+        ("count: 10", "count: 30"),
+        (", server: cache}", "}"),
+        ("    server: cache\n", ""),
+    ]);
+    let run = run(&yaml);
+    assert_eq!(run.open.len(), 35);
+    let mut addresses = BTreeSet::new();
+    for address in run.addresses.values().flatten() {
+        assert!(addresses.insert(*address));
+        assert!(*address < Ipv4Addr::new(10, 128, 0, 0), "{address}");
+    }
+    let last = addresses.last().expect("a phone has an address");
+    assert!(*last > Ipv4Addr::new(10, 64, 0, 0), "{last}");
 }
 
 /// The west has a UPF, but not for the slice of the sensors.
@@ -618,6 +643,26 @@ fn a_phone_that_is_back_gets_its_packets_at_once() {
     // It is there after 57.6 seconds. The next try after a wait would be at 92 seconds.
     assert_eq!(number(&line, "received"), 61, "{line}");
     assert_eq!(number(&line, "packets because of that"), 36);
+}
+
+/// The UPF at the gNB drops them. It does not know the address of the phone, because only the one behind it does.
+#[test]
+fn a_phone_that_leaves_a_chain_of_upfs_does_not_make_a_run_fail() {
+    let chain = LEAVING.replace(
+        "upfs: {central: {}, edge: {gnbs: [west]}}",
+        "upfs: {central: {gnbs: []}, edge: {gnbs: [west], servers: [], upfs: [central]},
+         other: {gnbs: [east], servers: [], upfs: [central]}}",
+    );
+    let (few, failed, _) = verdict(&chain);
+    assert_eq!(failed, [""; 0]);
+    assert_eq!(number(&few, AWAY), 10);
+    let bursts = number(&few, "received") + number(&few, "packets because of that");
+    let (many, failed, _) = verdict(&chain.replace("packets: 1,", "packets: 150,"));
+    assert_eq!(failed, [""; 0]);
+    let without_room = number(&many, "packets dropped because");
+    assert!(without_room > 0);
+    let all = number(&many, "received") + without_room + number(&many, "packets because of that");
+    assert_eq!(all, bursts * 150, "{many}");
 }
 
 /// Packets for which there was no room count once, and all others are there too.

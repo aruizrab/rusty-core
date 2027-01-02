@@ -389,6 +389,7 @@ const fn kind(message: &Message) -> Option<&'static str> {
         Message::Nudm(_) => "Nudm",
         Message::N4(_) => "N4",
         Message::N3(_) => "N3",
+        Message::N9(_) => "N9",
         Message::N6(_) => "N6",
         Message::Xn(_) | Message::XnU(_) => "Xn",
         Message::Uplink(_) => "radio, uplink",

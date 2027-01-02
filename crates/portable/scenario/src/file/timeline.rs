@@ -1,8 +1,7 @@
 //! The section `timeline` as written.
 
-use std::fmt;
-use std::ptr;
 use std::time::Duration;
+use std::{fmt, iter, ptr};
 
 use rusty_core_codec::session::BitRate;
 use rusty_core_types::{
@@ -27,8 +26,8 @@ use super::user_plane::{Gnbs, chosen_server};
 use super::values::{FiveQiNumber, Rate, ServingPriority, Size, TacText};
 use super::who::{Filter, Known, Link, Members, Names, WhoFile};
 use super::{
-    DEFAULT_SESSION, DnnText, File, NO_XN, Percent, Problems, SliceText, TIMELINE, Time, Word,
-    place, present, without_default,
+    DEFAULT_SESSION, DnnText, File, NO_N9, NO_XN, Percent, Problems, SliceText, TIMELINE, Time,
+    Word, place, present, without_default,
 };
 use crate::{
     Action, Decibels, FaultInterface, FlowChange, GroupTraffic, LimitChange, Limited, LinkLimits,
@@ -607,6 +606,7 @@ fn ends(interface: FaultInterface) -> &'static [Kind] {
         FaultInterface::Xn => &[Gnb],
         FaultInterface::N4 => &[Other("smf"), Upf],
         FaultInterface::N6 => &[Upf, Server],
+        FaultInterface::N9 => &[Upf],
         FaultInterface::Sbi => &[
             Other("amf"),
             Other("ausf"),
@@ -1382,17 +1382,28 @@ impl File {
         let server = step.server.as_ref();
         let at = server.map_or(step.action.referenced, |server| server.referenced);
         let server = server.map_or(DATA_NETWORK, |server| server.value.as_str());
+        let members = &step.members;
+        let of = std::ptr::from_ref(&*members.of);
         // Whoever is there when the step begins uses one of these.
         let there = Gnbs::Any(self.with_gnbs_of_groups(&step.chosen_gnbs()));
-        if let Some(message) = self.why_no_server(server, &there, None) {
+        let slices = if members.is_named {
+            let slices = || self.slices_of(members.of.present(), &members.of.filter);
+            members.of.slices.get_or_init(slices).as_slice()
+        } else {
+            &[None]
+        };
+        let mut why_not = slices
+            .iter()
+            .map(|slice| self.why_no_server(server, &there, *slice));
+        if let Some(message) = why_not.next().flatten()
+            && why_not.all(|why_not| why_not.is_some())
+        {
             problems.add(at, message);
             return;
         }
-        let members = &step.members;
         if !members.is_named {
             return;
         }
-        let of = std::ptr::from_ref(&*members.of);
         let why_not = known.of_all.entry((of, server, members.is_sure));
         let why_not =
             why_not.or_insert_with(|| self.why_no_way(members, server, &mut known.of_one));
@@ -1411,7 +1422,7 @@ impl File {
         let is_sure = members.is_sure;
         let mut why_not = members.of.present().map(|name| {
             let who = self.moving_group_of(name).unwrap_or(name);
-            let slices = self.slices_of(name, &members.of.filter);
+            let slices = self.slices_of(iter::once(name), &members.of.filter);
             let mut why_not = slices.into_iter().map(|slice| {
                 let known = known.entry((who, slice, server, is_sure));
                 let why_not = known.or_insert_with(|| {
@@ -1448,13 +1459,26 @@ impl File {
         Some(self.groups.get(&group)?.used_gnbs(Some(number)))
     }
 
-    /// The slices in which the phones of this name that the filter chooses have their data sessions. `None` stands for a slice that is not known.
-    fn slices_of(&self, who: &Name, filter: &Filter) -> BTreeSet<Option<Snssai>> {
-        let portions = self.portions_for(who, filter).into_iter();
-        let portions = portions.filter(|portion| portion.count > 0);
-        let slices: BTreeSet<_> = portions.map(|portion| portion.only_slice()).gather();
-        if slices.is_empty() {
-            return [None].into_iter().gather();
+    /// The slices in which phones of these names that the filter chooses
+    /// have their data sessions, each once. `None` stands for a slice that is not known.
+    fn slices_of<'a>(
+        &self,
+        names: impl Iterator<Item = &'a Name>,
+        filter: &Filter,
+    ) -> Vec<Option<Snssai>> {
+        let mut slices = Vec::new();
+        for who in names {
+            let portions = self.portions_for(who, filter).into_iter();
+            let portions = portions.filter(|portion| portion.count > 0);
+            let mut found: Vec<_> = portions.map(|portion| portion.only_slice()).collect();
+            if found.is_empty() {
+                found.push(None);
+            }
+            for slice in found {
+                if !slices.contains(&slice) {
+                    slices.push(slice);
+                }
+            }
         }
         slices
     }
@@ -1582,6 +1606,9 @@ impl File {
             problems.add(link.interface.referenced, message);
             return;
         }
+        if interface == FaultInterface::N9 && !self.connects_upfs() {
+            problems.add(link.interface.referenced, NO_N9.to_owned());
+        }
         let mut found = Vec::new();
         for name in link.from.iter().chain(&link.to) {
             let Some(kind) = self.kind_of(&name.value) else {
@@ -1600,21 +1627,25 @@ impl File {
                 problems.add(name.referenced, message);
             }
         }
-        // On Xn, both are gNBs.
-        let is_one_gnb =
+        // On Xn, both are gNBs, and on N9 both are UPFs.
+        let are_alike = matches!(interface, FaultInterface::Xn | FaultInterface::N9);
+        let is_one_node =
             matches!((&link.from, &link.to), (Some(from), Some(to)) if from.value == to.value);
         if let [(_, from), (at, to)] = found[..]
             && from == to
-            && (interface != FaultInterface::Xn || is_one_gnb)
+            && (!are_alike || is_one_node)
         {
             let message = "no message goes from such a node to another one here".to_owned();
             problems.add(at, message);
         }
-        // Which gNBs and servers a UPF reaches is up to the file.
+        // What a UPF reaches is up to the file.
         if let (Some(from), Some(to)) = (&link.from, &link.to)
             && let [(_, one), (at, other)] = found[..]
-            && matches!(interface, FaultInterface::N3 | FaultInterface::N6)
-            && one != other
+            && matches!(
+                interface,
+                FaultInterface::N3 | FaultInterface::N6 | FaultInterface::N9
+            )
+            && (one != other || interface == FaultInterface::N9 && !is_one_node)
         {
             let (upf, end) = if one == Kind::Upf {
                 (from, to)

@@ -802,6 +802,24 @@ fn sessions_wait_for_a_busy_upf_that_restarted() {
     assert!(told.waits > 10, "{}", told.waits);
 }
 
+/// That holds too if only the UPF that restarted has room.
+#[test]
+fn sessions_wait_for_a_upf_that_restarted_while_the_other_is_busy() {
+    let upfs = "slices: [\"1\"], upfs: {busy: {servers: [internet]}, other: {servers: [internet]}}";
+    let again = "timeline: {again: {at: 3s, who: other, do: restart}, ";
+    let yaml = CROWD
+        .replacen("slices: [\"1\"]", upfs, 1)
+        .replacen("amf: {time: 5ms}", "busy: {time: 30ms}", 1)
+        .replacen("gnbs: [town]", "gnbs: [town], open_session_after: 500ms", 1)
+        .replacen("timeline: {", again, 1);
+    let mut simulation = simulation(&yaml);
+    let mut told = Told::default();
+    let end = Time::from_nanos(7_000_000_000);
+    simulation.sim.run_until(end, &mut told);
+    assert_eq!(told.refused, 0);
+    assert!(told.waits > 10, "{}", told.waits);
+}
+
 /// How often the SMF took a UPF for dead, and how many sessions it gave to each.
 #[derive(Default)]
 struct Lost {
@@ -845,5 +863,28 @@ fn few_phones_do_not_fill_a_function_by_chance() {
             let percent = registered(scale, count, over);
             assert!(expected.contains(&percent), "{scale}, {over}: {percent}");
         }
+    }
+}
+
+/// A UPF on the way to the data network is passed by too, if there is another way.
+#[test]
+fn sessions_go_around_a_busy_upf_on_the_way() {
+    let upfs = "slices: [\"1\"], upfs: {busy: {servers: [], upfs: [far]}, \
+                idle: {servers: [], upfs: [far]}, far: {gnbs: [], servers: [internet]}}";
+    for (idle, refused) in [("idle: {time: 1ms}", false), ("idle: {time: 30ms}", true)] {
+        let yaml = CROWD
+            .replacen("slices: [\"1\"]", upfs, 1)
+            .replacen(
+                "amf: {time: 5ms}",
+                &format!("busy: {{time: 30ms}}, {idle}"),
+                1,
+            )
+            .replacen("gnbs: [town]", "gnbs: [town], open_session_after: 1s", 1);
+        let mut simulation = simulation(&yaml);
+        let mut told = Told::default();
+        let end = Time::from_nanos(60_000_000_000);
+        simulation.sim.run_until(end, &mut told);
+        assert!(told.by.contains_key(&node(&simulation, "busy")), "{idle}");
+        assert_eq!(told.refused > 0, refused, "{idle}: {}", told.refused);
     }
 }

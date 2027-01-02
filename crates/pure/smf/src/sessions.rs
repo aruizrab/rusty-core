@@ -85,6 +85,7 @@ impl Smf {
             fars,
             qers,
             urrs,
+            is_watched,
         } = session;
         let request = SessionEstablishmentRequest {
             node: self.config.name.clone(),
@@ -98,7 +99,7 @@ impl Smf {
             qers,
             bar: None,
             pdn_type: Some(pdn_type),
-            inactivity_timer: self.inactivity_timer(),
+            inactivity_timer: self.inactivity_timer().filter(|_| is_watched),
         };
         // The UPF has not chosen a name yet (TS 29.244 §7.2.2.4.2).
         let session = Some(Seid(0));
@@ -328,6 +329,10 @@ impl Smf {
             Ok(Body::SessionModificationResponse(response)) => *response,
             other => return self.unusable(upf, &other, ctx),
         };
+        if response.cause == Cause::NoEstablishedPfcpAssociation {
+            // All its sessions end with the association.
+            return self.check_association(upf, response.cause, ctx);
+        }
         let Some(session) = self.sessions.get_mut(&id) else {
             return;
         };

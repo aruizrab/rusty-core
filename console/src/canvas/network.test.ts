@@ -138,6 +138,28 @@ describe("the network", () => {
     ]);
   });
 
+  test("puts a UPF that others pass packets to beside them", () => {
+    const table = new TableBuilder();
+    const at = { time: 0, kind: "sent", name: "Data", place: 0 };
+    for (const [id, [node, peer, on]] of [
+      ["phone", "west", "n1"],
+      ["west", "amf", "n2"],
+      ["smf", "central", "n4"],
+      ["smf", "near", "n4"],
+      ["west", "near", "n3"],
+      ["near", "central", "n9"],
+      ["central", "internet", "n6"],
+    ].entries()) {
+      table.add({ ...at, id, node: node as string, peer: peer as string, interface: on as string });
+    }
+    table.add({ ...at, id: 7, node: "west", peer: "amf", interface: "n2", name: "NgSetupRequest" });
+    const chain = derive(table.finish());
+    const { marks } = network(chain, plan(chain), new Set());
+    const across = (name: string) => marks.find((mark) => mark.name === name)?.x ?? Number.NaN;
+    assert.equal(across("near"), 480);
+    assert.ok(across("near") < across("central") && across("central") < across("internet"));
+  });
+
   test("draws functions of any name", () => {
     for (const name of ["constructor", "toString", "__proto__", "hasOwnProperty", ""]) {
       const table = new TableBuilder();
@@ -231,6 +253,22 @@ describe("what nodes are doing", () => {
     past.seek(rowAt(30));
     assert.equal(run.nodes[past.cell[node("bus-1")] as number], "east");
     assert.equal(run.nodes[past.cell[node("phone-1")] as number], "west");
+  });
+
+  test("knows that a gNB restarted, also if it was planned", () => {
+    for (const kind of ["fault", "step"]) {
+      const table = new TableBuilder();
+      const at = { time: 0, node: "gnb-1", place: 0 };
+      table.add({ ...at, id: 0, peer: "amf", kind: "sent", interface: "n2", name: "NgSetupRequest" });
+      table.add({ ...at, id: 1, kind: "reported", name: "SetupComplete" });
+      table.add({ ...at, id: 2, kind, name: "Restarted" });
+      const planned = derive(table.finish());
+      const past = new Past(planned, changesOf(planned), network(planned, plan(planned), new Set()), undefined);
+      past.seek(1);
+      assert.equal(stateOf(past, planned.nodes.indexOf("gnb-1")), "connected");
+      past.seek(2);
+      assert.equal(stateOf(past, planned.nodes.indexOf("gnb-1")), "disconnected", kind);
+    }
   });
 
   test("includes where faults struck, for one phone or for all", () => {

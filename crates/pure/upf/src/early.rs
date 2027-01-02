@@ -5,11 +5,13 @@
 //! ([`Config::checks_senders`](crate::Config::checks_senders)) cannot tell such a gNB from a
 //! stranger yet. This way to solve it is our own.
 
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use core::time::Duration;
 
 use rusty_core_codec::{
+    gtpu::{PduSessionContainer, Uplink},
     pfcp::Seid,
+    rate::Way,
     traffic::{Example, IpPacket},
 };
 use rusty_core_node::{Ctx, NodeId, TimerId};
@@ -74,7 +76,7 @@ impl Upf {
             packet: IpPacket {
                 octets: packet.octets.to_vec(),
                 stands_for: packet.stands_for.map(Example::at_once),
-                departure: None,
+                departure: packet.departure.copied().map(Box::new),
             },
         });
         let amount = packet.amount();
@@ -100,8 +102,13 @@ impl Upf {
             ctx.cancel_timer(early.timer);
         }
         for early in known {
-            let origin = Origin::Tunnel(early.tunnel, early.flow);
-            self.forward(&[id], &origin, &UserPacket::from(&early.packet), ctx);
+            let origin = Origin::Tunnel(Way::Uplink, early.tunnel, early.flow);
+            let container = early.flow.map(Uplink::new);
+            let packet = UserPacket {
+                container: container.map(PduSessionContainer::Uplink),
+                ..UserPacket::from(&early.packet)
+            };
+            self.forward(&[id], &origin, &packet, ctx);
         }
     }
 

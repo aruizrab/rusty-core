@@ -115,6 +115,7 @@ fn limit_event(event: &LimitEvent, names: &BTreeMap<NodeId, String>) -> Option<S
         | Limit::N3
         | Limit::N4
         | Limit::N6
+        | Limit::N9
         | Limit::Xn
         | Limit::Sbi => "to",
     };
@@ -274,7 +275,9 @@ fn message_name(message: &Message) -> String {
             };
             format!("{name} ({} octets)", octets.len())
         }
-        Message::N3(datagram) | Message::XnU(datagram) => tunnel_packet_name(&datagram.octets),
+        Message::N3(datagram) | Message::N9(datagram) | Message::XnU(datagram) => {
+            tunnel_packet_name(&datagram.octets)
+        }
         Message::N6(packet) => packet_name(packet),
         Message::Uplink(uplink) => uplink_name(uplink),
         Message::Downlink(downlink) => downlink_name(downlink),
@@ -1208,6 +1211,21 @@ fn udm_event(event: &udm::Event, names: &BTreeMap<NodeId, String>) -> String {
     }
 }
 
+/// Goes on after "because".
+const fn why_this_upf(reason: smf::UpfReason) -> &'static str {
+    match reason {
+        smf::UpfReason::OnlyOneInReach => "no other one for the slice has a way to the gNB",
+        smf::UpfReason::OnlyOneWorking => "it cannot use the others",
+        smf::UpfReason::OnlyOneWithAddresses => "the others have no address left",
+        smf::UpfReason::OnlyOneNotFull => {
+            "the others, or UPFs on the way there, have too much to do"
+        }
+        smf::UpfReason::OnlyOneNotSpare => "the others are spares",
+        smf::UpfReason::Nearest => "it is the nearest",
+        smf::UpfReason::FewestSessions => "it then has the fewest sessions for its weight",
+    }
+}
+
 /// What to add to the text about a data session with flows of their own.
 fn own_flows(flows: &[smf::OwnFlow]) -> String {
     // Others say only the number.
@@ -1251,29 +1269,29 @@ fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
         smf::Event::UpfChosen {
             session,
             upf,
+            through,
             reason,
             ..
         } => {
-            let reason = match reason {
-                smf::UpfReason::OnlyOneInReach => "no other one for the slice reaches the gNB",
-                smf::UpfReason::OnlyOneWorking => "it cannot use the others",
-                smf::UpfReason::OnlyOneWithAddresses => "the others have no address left",
-                smf::UpfReason::OnlyOneNotFull => "the others have too much to do",
-                smf::UpfReason::OnlyOneNotSpare => "the others are spares",
-                smf::UpfReason::Nearest => "it is the nearest",
-                smf::UpfReason::FewestSessions => "it then has the fewest sessions for its weight",
-            };
+            let reason = why_this_upf(*reason);
             let upf = name(names, *upf);
-            format!("chose {upf} for session {session} of a phone, because {reason}")
+            let through: Vec<_> = through.iter().map(|upf| name(names, *upf)).collect();
+            let through = match &through[..] {
+                [] => String::new(),
+                through => format!(", through {}", through.join(" and ")),
+            };
+            format!("chose {upf} for session {session} of a phone{through}, because {reason}")
         }
         smf::Event::NoUpf {
             session, reason, ..
         } => {
             let reason = match reason {
-                smf::NoUpf::OutOfReach => "none for the slice reaches the gNB",
-                smf::NoUpf::NotWorking => "it cannot use any that reaches the gNB",
-                smf::NoUpf::NoAddresses => "those that reach the gNB have no address left",
-                smf::NoUpf::Full => "those that reach the gNB have too much to do",
+                smf::NoUpf::OutOfReach => "none for the slice has a way to the gNB",
+                smf::NoUpf::NotWorking => "it cannot use any that has a way to the gNB",
+                smf::NoUpf::NoAddresses => "those with a way to the gNB have no address left",
+                smf::NoUpf::Full => {
+                    "those with a way to the gNB, or others on it, have too much to do"
+                }
             };
             format!("has no UPF for session {session} of a phone, because {reason}")
         }
@@ -1486,6 +1504,9 @@ fn upf_event(event: &upf::Event, names: &BTreeMap<NodeId, String>) -> String {
         upf::Event::TunnelLost { teid, address } => {
             format!("learned that {address} does not know {}", tunnel(*teid))
         }
+        upf::Event::PathMeasured {
+            upf, round_trip, ..
+        } => format!("measured {round_trip:?} to {} and back", name(names, *upf)),
         upf::Event::AssociationEnded {
             smf,
             reason,
@@ -1554,7 +1575,7 @@ const fn from_or_for(way: rate::Way) -> &'static str {
 const fn dropped_by_upf(reason: upf::DropReason) -> &'static str {
     match reason {
         upf::DropReason::UnknownTunnel => "its tunnel does not exist",
-        upf::DropReason::WrongSender => "it does not come from the gNB of the session",
+        upf::DropReason::WrongSender => "its sender may not use that tunnel",
         upf::DropReason::NoMatch => "no rule is about it",
         upf::DropReason::Rule => "a rule says so",
         upf::DropReason::GateClosed => "nothing may pass in this direction",
@@ -2612,7 +2633,12 @@ timeline:
         use rusty_core_codec::pfcp::delivery::Failure;
 
         let upf = NodeId::new(5, 1);
-        let names = BTreeMap::from([(upf, "edge".to_owned())]);
+        let between = |number| NodeId::new(5, number);
+        let names = BTreeMap::from([
+            (upf, "edge".to_owned()),
+            (between(2), "west".to_owned()),
+            (between(3), "center".to_owned()),
+        ]);
         let lost = |reason| smf::Event::AssociationLost { upf, reason };
         let (supi, session) = (
             "imsi-999700000000001".parse().unwrap(),
@@ -2625,9 +2651,21 @@ timeline:
                     supi,
                     session,
                     upf,
+                    through: vec![],
                     reason: smf::UpfReason::Nearest,
                 },
                 "chose edge for session 1 of a phone, because it is the nearest",
+            ),
+            (
+                smf::Event::UpfChosen {
+                    supi,
+                    session,
+                    upf,
+                    through: vec![between(2), between(3)],
+                    reason: smf::UpfReason::OnlyOneInReach,
+                },
+                "chose edge for session 1 of a phone, through west and center, because no other one \
+                 for the slice has a way to the gNB",
             ),
             (
                 smf::Event::NoUpf {
@@ -2635,7 +2673,7 @@ timeline:
                     session,
                     reason: smf::NoUpf::OutOfReach,
                 },
-                "has no UPF for session 1 of a phone, because none for the slice reaches the gNB",
+                "has no UPF for session 1 of a phone, because none for the slice has a way to the gNB",
             ),
             (
                 smf::Event::NotAssociated {
@@ -2660,6 +2698,18 @@ timeline:
                 smf::Event::AssociationReleased(upf),
                 "does not use edge any more",
             ),
+        ] {
+            assert_eq!(smf_event(&event, &names), text);
+        }
+    }
+
+    #[test]
+    fn says_how_gnbs_protect_a_session() {
+        let (supi, session) = (
+            "imsi-999700000000001".parse().unwrap(),
+            PduSessionId::new(1).unwrap(),
+        );
+        for (event, text) in [
             (
                 smf::Event::CannotProtect { supi, session },
                 "has to end session 1 of a phone, because its gNB cannot protect the packets as \
@@ -2698,7 +2748,7 @@ timeline:
                  integrity protection not needed and encryption preferred",
             ),
         ] {
-            assert_eq!(smf_event(&event, &names), text);
+            assert_eq!(smf_event(&event, &BTreeMap::new()), text);
         }
     }
 

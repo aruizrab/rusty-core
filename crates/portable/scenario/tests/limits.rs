@@ -349,6 +349,9 @@ fn rejects_limits_that_make_no_sense() {
     let xn = "`xn` needs the section `radio`, because only moving phones need it";
     let yaml = with(N3, &format!("{N3}\n    xn: {{delay: 1ms}}"));
     rejects(&yaml, "1ms", xn);
+    let n9 = "`n9` needs a UPF whose key `upfs` names another one, because only they use it";
+    let yaml = with(N3, &format!("{N3}\n    n9: {{delay: 1ms}}"));
+    rejects(&yaml, "1ms", n9);
     let alone = "nothing ever waits here without `rate`, so this queue does nothing";
     rejects(&with("n2: {delay: 5ms}", "n2: {queue: 5kB}"), "5kB", alone);
 }

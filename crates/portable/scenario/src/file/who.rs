@@ -2,10 +2,10 @@
 
 use std::fmt;
 use std::marker::PhantomData;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use rusty_core_types::{
-    Gather as _,
+    Gather as _, Snssai,
     collections::{BTreeMap, BTreeSet},
 };
 use schemars::JsonSchema;
@@ -232,6 +232,8 @@ pub(super) struct Known {
     /// Whether only the seed knows if one of them has such a profile or contract. Then there can be
     /// fewer than `total`.
     varies: bool,
+    /// The slices of their data sessions, once a step needed them.
+    pub(super) slices: OnceLock<Vec<Option<Snssai>>>,
 }
 
 /// Which phones a step chooses, sorted. Any if both are empty.
@@ -560,6 +562,7 @@ impl File {
             counts,
             filter,
             varies,
+            slices: OnceLock::new(),
         }
     }
 

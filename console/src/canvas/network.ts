@@ -3,6 +3,7 @@
 import { MOST_SITES } from "../run/radio.ts";
 import { kindNumber as kinds, NONE, type Role, type Run } from "../run/run.ts";
 import { GROUPS, type Group, groupOf } from "../run/view.ts";
+import { spread } from "./chain.ts";
 import { type Plot, plotOf, Where } from "./where.ts";
 
 /** At most this many elements are drawn one by one, because more are neither quick nor readable (#58). */
@@ -60,6 +61,8 @@ interface Bundle {
 /** What stays the same for the whole run. */
 export interface Plan {
   bundles: Bundle[];
+  /** Where each of `bundles` is. */
+  places: Place[];
   pairs: Map<number, number>;
   plot: Plot | undefined;
   where: Where;
@@ -76,16 +79,16 @@ export function plan(run: Run): Plan {
     return [{ key: `all ${name}`, role: run.roles[nodes[0] as number] as Role, name, nodes }];
   };
   const plot = plotOf(run);
-  return {
-    plot,
-    where: new Where(run),
-    bundles: [
-      ...phoneBundles(run, single),
-      ...all(run.gnbs, plot ? MOST_SITES : MOST_GNBS, "gNBs"),
-      ...all(of("function"), MOST_FUNCTIONS, "core"),
-    ],
-    pairs: pairsOf(run),
-  };
+  const bundles = [
+    ...phoneBundles(run, single),
+    ...all(run.gnbs, plot ? MOST_SITES : MOST_GNBS, "gNBs"),
+    ...all(of("function"), MOST_FUNCTIONS, "core"),
+  ];
+  const pairs = pairsOf(run);
+  const places = placesOf(bundles, plot, ({ name, nodes }) =>
+    nodes.length === 1 ? (run.parts[nodes[0] as number] as string) : name,
+  );
+  return { plot, where: new Where(run), bundles, places: untangled(run, bundles, places, pairs), pairs };
 }
 
 /** The table does not name the groups of a scenario, but their phones have the name of the group and a number. */
@@ -138,7 +141,7 @@ function pairsOf({ count, kind, node, peer, roles, nodes, interface: on, interfa
 const bitOf = (name: string | undefined) => 1 << GROUPS.indexOf(groupOf(name));
 
 /** The nodes in `apart`, such as the phone that is followed, get a mark of their own next to their group. */
-export function network(run: Run, { bundles, pairs, plot, where }: Plan, apart: ReadonlySet<number>): Network {
+export function network(run: Run, { bundles, places, pairs, plot, where }: Plan, apart: ReadonlySet<number>): Network {
   const marks: Mark[] = [];
   const markOf = new Int32Array(run.nodes.length).fill(NONE);
   const add = (bundle: Bundle, isGroup: boolean, [x, y]: Place) => {
@@ -151,9 +154,6 @@ export function network(run: Run, { bundles, pairs, plot, where }: Plan, apart: 
     marks.push({ ...bundle, isGroup, isPlaced, x, y, ...(isAway ? { site } : {}) });
   };
   const sites = new Map(plot?.sites.map((site) => [site.node, plot.at(site)]));
-  const places = placesOf(bundles, plot, ({ name, nodes }) =>
-    nodes.length === 1 ? (run.parts[nodes[0] as number] as string) : name,
-  );
   const ownColumn =
     Math.min(...bundles.flatMap(({ role }, at) => (role === "gnb" ? [(places[at] as Place)[0]] : [])), GNBS) - 125;
   for (const [at, bundle] of bundles.entries()) {
@@ -266,6 +266,31 @@ export function placesOf<One extends Pick<Bundle, "role" | "name" | "nodes">>(
     extra += 1;
     return [1050 + 170 * Math.floor((extra - 1) / 4), 65 + 118 * ((extra - 1) % 4)];
   });
+}
+
+/** With lines between UPFs, one column of them would hide which ones are connected. */
+function untangled({ parts, nodes }: Run, bundles: Bundle[], places: Place[], pairs: Plan["pairs"]): Place[] {
+  const isChain = bitOf("n9");
+  if (![...pairs.values()].some((on) => on & isChain)) return places;
+  const bundleOf = new Int32Array(nodes.length).fill(NONE);
+  for (const [at, bundle] of bundles.entries()) for (const node of bundle.nodes) bundleOf[node] = at;
+  const found = new Map<number, number>();
+  for (const [pair, on] of pairs) {
+    const [a, b] = [bundleOf[Math.floor(pair / nodes.length)] as number, bundleOf[pair % nodes.length] as number];
+    const ends = Math.min(a, b) * bundles.length + Math.max(a, b);
+    if (a !== b) found.set(ends, (found.get(ends) ?? 0) | on);
+  }
+  const lines = Array.from(found, ([ends, on]) => ({
+    a: Math.floor(ends / bundles.length),
+    b: ends % bundles.length,
+    isChain: (on & isChain) !== 0,
+  }));
+  const of = (part: string) =>
+    bundles.flatMap((bundle, at) =>
+      bundle.role === "function" && bundle.nodes.length === 1 && parts[bundle.nodes[0] as number] === part ? [at] : [],
+    );
+  const gnbs = new Set(bundles.flatMap(({ role }, at) => (role === "gnb" ? [at] : [])));
+  return spread(places, { gnbs, upfs: of("upf"), servers: of("internet") }, lines);
 }
 
 /** Marks of gNBs do not touch at this distance. */
