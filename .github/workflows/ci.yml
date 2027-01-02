@@ -47,7 +47,7 @@ jobs:
       - run: cargo fmt --manifest-path fuzz/Cargo.toml --check
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: scripts/version-tests.sh
-      - run: cargo test --workspace --all-features --locked
+      - run: scripts/run-tests.sh
       - run: scripts/check-presets.sh
 
   # Apart from the tests, because both together came close to the limit on GitHub's slower machines.
