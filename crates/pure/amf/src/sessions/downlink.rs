@@ -225,6 +225,12 @@ impl Amf {
         if error == Some(nsmf::Error::ContextNotFound) {
             self.session_lost(supi, session, ctx);
         }
+        // What came too late may have been the wish to end the session, which still stands.
+        if error == Some(nsmf::Error::TimedOutRequest)
+            && let Some(id) = self.phones.id_of(supi)
+        {
+            self.end_if_slice_is_lost(id, supi, session, ctx);
+        }
         if nas.is_some() || gnb.is_some() {
             let gnb = gnb.map(|command| GnbPart {
                 owner,

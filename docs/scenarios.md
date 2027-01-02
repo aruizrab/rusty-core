@@ -2454,7 +2454,8 @@ A few things to know:
   `LateOverlappingRequest` (TS 29.502 §5.2.3.3.1), and others that came too late get `TimedOutRequest` (TS 29.500 §6.11.2).
 - The AMF repeats a request about a data session after 2, 6 and 14 seconds until the SMF answers, and the SMF answers a
   copy as it did the first. After 75 seconds the session ends on both sides, with the event `SmfSilent` of the AMF, unless
-  the SMF has answered something later about it. The phone gets its own message back, or learns it when it wants to use the
+  the SMF has answered something later about it. If the lost request was to end a session in a slice that the phone may not
+  use any more, the AMF then asks again. The phone gets its own message back, or learns it when it wants to use the
   session. A phone that opens a session asks again every 16 seconds, and each time the 75 seconds begin anew. That a session ended is repeated for
   minutes, by the AMF and also by the SMF to the AMF, the UDM and the PCF. The SMF also repeats the requests with
   which the PCF and the UDM get to know a session.
