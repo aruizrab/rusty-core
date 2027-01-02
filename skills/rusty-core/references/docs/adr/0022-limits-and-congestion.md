@@ -92,6 +92,10 @@ phone in a cell stay. A message still takes a function its usual time, but keeps
 other phones had asked the same. One phone alone is then slower than in the real place, because the whole cell is
 smaller.
 
+Added with [#1213](https://github.com/aruizrab/rusty-core/issues/1213): messages about a gNB or a UPF itself, such as
+when it starts, take only their own time, because a scenario has all gNBs and UPFs of the place. Otherwise 40 gNBs
+would keep an AMF that needs 5 ms for each message busy for 20 s at 1%, before any phone could register.
+
 ## Cells
 
 A cell is a gNB, and its two directions do not disturb each other.
@@ -292,7 +296,7 @@ links are full, a single burst can end earlier or later than its real packets, b
 would have lost.
 
 All of these compare totals, with packets of one size. The prototype below knew no parts.
-[A test](https://github.com/aruizrab/rusty-core/blob/v0.9.0/crates/pure/limits/tests/like_packets.rs) repeats the 720 combinations with the cells and links of the
+[A test](https://github.com/aruizrab/rusty-core/blob/v0.10.0/crates/pure/limits/tests/like_packets.rs) repeats the 720 combinations with the cells and links of the
 core. Where real packets lose nothing, parts lose nothing. In 697, the losses differ by at most 1 percentage point, and
 in 14 by up to 3.7. In the other 9, cells send in lockstep, and real packets lose up to 39 points more. The longest wait
 of a small packet is at most 17 ms longer, through a cell and a link that are both busy. Which phones lose is as wrong as

@@ -16,6 +16,11 @@ pub enum Message {
     CheckEquipmentIdentityResponse(ResponseTo<CheckEquipmentIdentity>),
 }
 
+tells_overload! {
+    answers: CheckEquipmentIdentityResponse;
+    others: CheckEquipmentIdentity;
+}
+
 impl HideKeys for Message {
     /// These messages carry no keys.
     fn without_keys(&self) -> Self {
@@ -27,6 +32,7 @@ impl HideKeys for Message {
             })
             | Self::CheckEquipmentIdentityResponse(Response {
                 id: _,
+                overload: _,
                 result: Ok(EquipmentStatus::Permitted | EquipmentStatus::Prohibited) | Err(_),
             }) => self.clone(),
         }

@@ -347,6 +347,8 @@ impl Phone {
         // Otherwise anyone could take slices from the phone.
         if registered.session.is_protected() {
             self.slices.refused(&reject.refused_slices, ctx);
+            // The phone asks for nothing else until the network accepts an update (5U2 NOT UPDATED).
+            registered.is_outdated |= cause == GmmCause::NoNetworkSlicesAvailable;
         }
         // If the phone doubts the refusal, it tries again once T3247 expires (§5.3.20.2).
         if let Some(update) = registered.update.replace(Box::new(Update::Needed)) {

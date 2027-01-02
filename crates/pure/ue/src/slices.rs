@@ -206,7 +206,16 @@ impl Slices {
         }
     }
 
-    /// The phone is not registered any more.
+    /// Whether a slice that the phone wants was refused only in its area.
+    pub(crate) fn are_away(&self) -> bool {
+        (self.0.as_ref()).is_some_and(|known| {
+            let mut refused = known.refused.iter();
+            refused.any(|it| it.reason == SliceRefusal::NotInArea)
+        })
+    }
+
+    /// The phone is not registered any more, so there is no area in which a refusal could count
+    /// (§4.6.2.2 c).
     pub(crate) fn left(&mut self) {
         if let Some(known) = &mut self.0 {
             known.forget(SliceRefusal::NotInArea);
@@ -244,6 +253,8 @@ impl Phone {
                 ..
             }) => {
                 phone.slices.asks_again();
+                // Another one that was away may be back.
+                phone.slices.left();
                 phone.register(known, ctx)
             }
             State::Registered(mut registered) => {

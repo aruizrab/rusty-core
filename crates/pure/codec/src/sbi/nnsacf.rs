@@ -22,6 +22,11 @@ pub enum Message {
     UpdateSessionsResponse(ResponseTo<UpdateSessions>),
 }
 
+tells_overload! {
+    answers: UpdatePhonesResponse UpdateSessionsResponse;
+    others: UpdatePhones UpdateSessions;
+}
+
 impl HideKeys for Message {
     /// These messages carry no keys.
     fn without_keys(&self) -> Self {
@@ -49,10 +54,12 @@ impl HideKeys for Message {
             })
             | Self::UpdatePhonesResponse(Response {
                 id: _,
+                overload: _,
                 result: Ok(_) | Err(_),
             })
             | Self::UpdateSessionsResponse(Response {
                 id: _,
+                overload: _,
                 result: Ok(_) | Err(_),
             }) => self.clone(),
         }

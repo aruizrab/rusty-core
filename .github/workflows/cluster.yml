@@ -13,7 +13,7 @@ on:
       - deploy/batch/**
       - scripts/check-cluster.sh
   push:
-    branches: [main]
+    branches: [main, release/*]
     paths: *paths
   schedule:
     - cron: "47 4 * * 3"
@@ -21,7 +21,7 @@ on:
 
 permissions: {}
 
-# Each commit on main has a group of its own, see ci.yml.
+# Each commit on main and on a release branch has a group of its own, see ci.yml.
 concurrency:
   group: cluster-${{ github.ref }}${{ github.event_name == 'push' && github.sha || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

@@ -14,7 +14,7 @@ use rusty_core_node::HideKeys;
 use rusty_core_types::{Dnn, GnbId, Guami, PduSessionId, Snssai, Supi};
 use serde::{Deserialize, Serialize};
 
-use super::{Operation, RecoveryTime, Request, RequestId, Response, ResponseTo};
+use super::{Operation, RecoveryTime, Request, RequestId, Response, ResponseTo, is_false};
 use crate::{nas::NasContainer, ngap::Transfer};
 
 /// A message of this service, in either direction.
@@ -38,6 +38,11 @@ pub enum Message {
     NotifySmContextStatusResponse(ResponseTo<NotifySmContextStatus>),
 }
 
+tells_overload! {
+    answers: CreateSmContextResponse UpdateSmContextResponse ReleaseSmContextResponse NotifySmContextStatusResponse;
+    others: CreateSmContext UpdateSmContext ReleaseSmContext NotifySmContextStatus;
+}
+
 impl HideKeys for Message {
     /// These messages carry no keys.
     fn without_keys(&self) -> Self {
@@ -54,11 +59,13 @@ impl HideKeys for Message {
                         dnn: _,
                         nas: _,
                         gnb: _,
+                        has_priority: _,
                         recovery_time: _,
                     },
             })
             | Self::CreateSmContextResponse(Response {
                 id: _,
+                overload: _,
                 result:
                     Ok(SmContextCreated {
                         context: _,
@@ -86,6 +93,7 @@ impl HideKeys for Message {
             })
             | Self::UpdateSmContextResponse(Response {
                 id: _,
+                overload: _,
                 result:
                     Ok(Updated { nas: _, gnb: _ })
                     | Err(UpdateError {
@@ -101,6 +109,7 @@ impl HideKeys for Message {
             })
             | Self::ReleaseSmContextResponse(Response {
                 id: _,
+                overload: _,
                 result: Ok(()) | Err(_),
             })
             | Self::NotifySmContextStatus(Request {
@@ -114,6 +123,7 @@ impl HideKeys for Message {
             })
             | Self::NotifySmContextStatusResponse(Response {
                 id: _,
+                overload: _,
                 result: Ok(()) | Err(_),
             }) => self.clone(),
         }
@@ -149,6 +159,10 @@ pub struct CreateSmContext {
     /// §5.4.4.9). Absent if the SMF does not need it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gnb: Option<GnbId>,
+    /// Whether the phone connected for an emergency or with priority. The header `3gpp-Sbi-Message-Priority` says that
+    /// (TS 29.500 §6.8.4).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_priority: bool,
     /// When the AMF started. Without it, the SMF would keep the sessions that the AMF forgot
     /// (TS 23.527 §6.4.2).
     pub recovery_time: RecoveryTime,
@@ -424,6 +438,8 @@ pub enum Error {
     InsufficientSliceResources,
     /// `INSUFFICIENT_RESOURCES_SLICE_DNN`: for example, no address is free.
     InsufficientResources,
+    /// `DNN_CONGESTION`: the SMF has too much to do for this data network.
+    DnnCongestion,
     /// `HANDOVER_RESOURCE_ALLOCATION_FAILURE`: the new gNB does not take the session.
     HandoverRefused,
     /// `LATE_OVERLAPPING_REQUEST`: the phone has a session with this number for which the AMF asked

@@ -28,7 +28,8 @@
 //! After most failures, the phone tries again by itself: up to five times with ten
 //! seconds in between, and then again after twelve minutes (TS 24.501 §5.5.1.2.7). It
 //! keeps its keys and its temporary identity until the fifth failure. It stops if the
-//! network told it to, or did not prove that it is genuine.
+//! network told it to, or did not prove that it is genuine. If a slice that it asks for is not
+//! available in its area and it gets no other, it tries again every twelve minutes.
 //!
 //! Anyone can refuse a phone in a message without protection. Then the phone stops too, but
 //! tries again after 30 to 60 minutes. Only after ten such refusals that are about its SIM or
@@ -459,9 +460,9 @@ struct Registered {
     update: Option<Box<Update>>,
     /// Whether T3512 is the only reason for the update.
     only_periodic: bool,
-    /// Whether the phone came to another area, or the core had no time for its update (TS 24.501 §5.5.1.3.5), and
-    /// the network has accepted no update since, also if the phone is back. Then its registration does not count
-    /// (5U2 NOT UPDATED, TS 24.501 §5.1.3.2.2).
+    /// Whether the phone came to another area, or the core had no time for its update or no slice for it
+    /// (TS 24.501 §5.5.1.3.5), and the network has accepted no update since, also if the phone is back. Then its
+    /// registration does not count (5U2 NOT UPDATED, TS 24.501 §5.1.3.2.2).
     is_outdated: bool,
     /// T3512. It runs while the phone has no connection.
     periodic: Option<TimerId>,
@@ -657,7 +658,7 @@ impl Phone {
                 self.want_again(session);
                 self.advance(ctx, |phone, state, ctx| {
                     // The phone does at once what it would have done later.
-                    let had_plan = phone.retries.withdraw(session, ctx).is_some();
+                    phone.retries.withdraw(session, ctx);
                     let wanted = Wanted {
                         session,
                         session_type,
@@ -669,13 +670,7 @@ impl Phone {
                         phone.open_later(wanted, phone.will_register(&state), ctx);
                         return state;
                     };
-                    // If the network told it to wait, the plan stays.
-                    let must_wait = phone.waits.forbid(wanted.dnn.as_ref(), ctx.now());
-                    let plan = (had_plan && must_wait).then(|| wanted.clone());
                     phone.open_session(&mut registered, wanted, ctx);
-                    if let Some(wanted) = plan {
-                        phone.retries.lost(wanted);
-                    }
                     phone.stay(registered, ctx)
                 });
             }
@@ -916,10 +911,7 @@ impl Phone {
         }
         self.advance(ctx, |phone, state, ctx| match (state, timer) {
             (State::Deregistered(deregistered), Timer::ShortPause | Timer::LongPause) => {
-                if timer == Timer::LongPause {
-                    phone.reset_attempts(ctx);
-                }
-                phone.register(deregistered.known, ctx)
+                phone.register_after_pause(deregistered.known, timer, ctx)
             }
             (state, Timer::Refusal) => {
                 phone.refusals.expired();

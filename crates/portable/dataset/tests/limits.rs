@@ -333,6 +333,48 @@ fn the_tables_name_the_steps_that_change_a_limit() {
     assert_eq!(row.data["steps"], json!(["busy", "digger"]));
 }
 
+/// A function hears that it has too much to do, and does something about it. All that goes back to the step.
+#[test]
+fn what_a_full_function_does_has_the_label_of_the_step_that_filled_it() {
+    let yaml = "format: 2
+seed: 1
+network: {plmn: 999-70, slices: [\"1\"]}
+gnbs: {g: {id: 000001/24, tracking_area: \"000001\"}}
+phones: {}
+groups: {crowd: {count: 30, first_supi: imsi-999700000000001, gnbs: [g]}}
+timeline:
+  join: {at: 1s, who: crowd, do: register}
+  slow: {at: 4s, for: 2s, who: smf, do: change_limits, time: 100ms, fault: true}
+  open: {at: 5s, who: crowd, do: open_session, over: 1s}
+capture: {interfaces: []}
+stop: {at: 20s}";
+    let scenario = Scenario::parse(yaml).unwrap();
+    let mut simulation = Simulation::new(&scenario).unwrap();
+    let mut watch = Watch {
+        rows: Rows::new(scenario.named_steps(), Places::default()),
+        names: simulation.names.clone(),
+        said: Vec::new(),
+    };
+    simulation
+        .sim
+        .run_until(Time::from_nanos(20_000_000_000), &mut watch);
+
+    let named = |name| {
+        let rows = watch.said.iter();
+        rows.filter(move |row| row.name.as_deref() == Some(name))
+    };
+    let began = named("Began").find(|row| row.data["step"] == "slow");
+    let began = began.unwrap().id;
+    let mut heard = named("Overloaded");
+    for (name, label) in [("Full", Some(began)), ("Free", None)] {
+        let said = named(name).next().unwrap();
+        assert_eq!((said.node.as_str(), said.label), ("smf", label), "{name}");
+        let row = heard.next().unwrap();
+        assert_eq!((row.cause, row.label), (Some(said.id), label), "{name}");
+    }
+    assert!(heard.next().is_none());
+}
+
 /// What a fault delays before it comes to a cell can leave it in many parts, and all go back to the fault.
 #[test]
 fn every_part_has_the_label_of_the_fault_behind_it() {

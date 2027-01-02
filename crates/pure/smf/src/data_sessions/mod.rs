@@ -79,6 +79,10 @@ pub(crate) struct DataSessions {
 }
 
 /// What the SMF knows about one data session, `SM context` in the specifications.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "they are independent of each other"
+)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct DataSession {
     /// The AMF that asked for it. No other one may use it.
@@ -94,6 +98,9 @@ struct DataSession {
     plmn: Plmn,
     /// The gNB that the phone used when it asked, as far as the AMF said that.
     gnb: Option<GnbId>,
+    /// Whether it goes before others if there is too much to do.
+    #[serde(default)]
+    has_priority: bool,
     /// The request of the phone that all this answers.
     transaction: Transaction,
     stage: Stage,
@@ -352,6 +359,12 @@ enum End {
 }
 
 impl DataSessions {
+    pub(crate) fn has_priority(&self, id: SmContextRef) -> bool {
+        self.contexts
+            .get(&id)
+            .is_some_and(|session| session.has_priority)
+    }
+
     /// Names and addresses from before a restart must not come again, or late messages and packets
     /// would find the wrong session.
     pub(crate) fn start(&mut self, first_id: u64, since: Duration) {
@@ -373,8 +386,17 @@ impl DataSessions {
     fn give_back(&mut self, slice: Snssai, dnn: &Dnn, address: Ipv4Addr) {
         let pools = self.pools.get_mut(&slice).and_then(|of| of.get_mut(dnn));
         // The UPFs have different addresses, so it is in use in one of the pools at most.
-        for pool in pools.into_iter().flat_map(BTreeMap::values_mut) {
-            pool.give_back(address);
+        let Some(pools) = pools else {
+            return;
+        };
+        let full = pools
+            .values_mut()
+            .filter_map(|pool| pool.give_back(address));
+        // It counts no more for the one that was full.
+        for upf in full.collect::<Vec<_>>() {
+            if let Some(pool) = pools.get_mut(&upf) {
+                pool.elsewhere = pool.elsewhere.saturating_sub(1);
+            }
         }
     }
 }
@@ -532,7 +554,7 @@ impl Smf {
                 Arrival::New => {}
                 // The answer follows, and does for both.
                 Arrival::Open => return ctx.emit(|| Event::Ignored),
-                Arrival::Answered(answer) => return ctx.send(from, (*answer).into()),
+                Arrival::Answered(answer) => return self.send_answer(from, *answer, ctx),
             }
         }
         match message {
@@ -578,7 +600,7 @@ impl Smf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         match message {
-            namf::Message::N1N2MessageTransferResponse(Response { id, result }) => {
+            namf::Message::N1N2MessageTransferResponse(Response { id, result, .. }) => {
                 if let Some(context) = self.call_answered(from, *id) {
                     self.wake_answered(context, *result, ctx);
                 } else if let Some(context) = self.answer_to(from, *id) {
@@ -614,13 +636,14 @@ impl Smf {
         message: nudm::Message,
         ctx: &mut Ctx<'_, Self>,
     ) {
+        self.peers.learn(from, message.overload(), ctx.now());
         match message {
-            nudm::Message::GetSessionDataResponse(Response { id, result }) => {
+            nudm::Message::GetSessionDataResponse(Response { id, result, .. }) => {
                 if let Some(context) = self.answer_to(from, id) {
                     self.subscription_answered(context, result, ctx);
                 }
             }
-            nudm::Message::RegisterSmfResponse(Response { id, result }) => {
+            nudm::Message::RegisterSmfResponse(Response { id, result, .. }) => {
                 self.was_answered(from, id, ctx);
                 if let Some(context) = self.answer_to(from, id) {
                     self.registration_answered(context, result, ctx);
@@ -993,7 +1016,7 @@ impl Smf {
             }),
         };
         let id = to.request;
-        let response = nsmf::Message::CreateSmContextResponse(Response { id, result });
+        let response = nsmf::Message::CreateSmContextResponse(Response::to(id, result));
         self.answer_amf(to, response, ctx);
     }
 
@@ -1010,7 +1033,7 @@ impl Smf {
             recovery_time: self.recovery_time,
         });
         let id = to.request;
-        let response = nsmf::Message::UpdateSmContextResponse(Response { id, result });
+        let response = nsmf::Message::UpdateSmContextResponse(Response::to(id, result));
         self.answer_amf(to, response, ctx);
     }
 
@@ -1019,6 +1042,52 @@ impl Smf {
         let Asker { node, request, .. } = to;
         let copy = Box::new(answer.clone());
         self.data_sessions.requested.answer(node, request, copy);
-        ctx.send(node, answer.into());
+        self.send_answer(node, answer, ctx);
+    }
+
+    /// The same answer can go out again later. How much there is to do is what holds then.
+    fn send_answer(&self, amf: NodeId, answer: nsmf::Message, ctx: &mut Ctx<'_, Self>) {
+        let overload = self.overload.tell(ctx.now());
+        ctx.send(amf, answer.telling(overload).into());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{AddressRange, policy::Share};
+
+    /// Once a session ends that another UPF has for a full one, it counts for neither of them.
+    #[test]
+    fn a_session_that_ends_counts_for_no_upf() {
+        let (slice, dnn) = ("1".parse().unwrap(), "internet".parse::<Dnn>().unwrap());
+        let (full, other) = (NodeId::new(5, 1), NodeId::new(5, 2));
+        let first = Ipv4Addr::new(10, 0, 0, 1);
+        let range = AddressRange::new(first, Ipv4Addr::new(10, 0, 0, 9)).unwrap();
+        let mut sessions = DataSessions::default();
+        let of_slice = sessions.pools.entry(slice).or_default();
+        let pools = of_slice.entry(dnn.clone()).or_default();
+        let pool = pools.entry(other).or_default();
+        let addresses = [(); 3].map(|()| pool.take(range, 0).unwrap());
+        for address in &addresses[1..] {
+            pool.takes_for(*address, full);
+        }
+        pools.entry(full).or_default().elsewhere = 2;
+        let mut shares = |address| {
+            sessions.give_back(slice, &dnn, address);
+            let pools = &sessions.pools[&slice][&dnn];
+            [other, full].map(|upf| {
+                let Share {
+                    open,
+                    for_others,
+                    elsewhere,
+                } = pools[&upf].share();
+                (open, for_others, elsewhere)
+            })
+        };
+        assert_eq!(shares(addresses[0]), [(2, 2, 0), (0, 0, 2)]);
+        assert_eq!(shares(addresses[1]), [(1, 1, 0), (0, 0, 1)]);
+        assert_eq!(shares(addresses[1]), [(1, 1, 0), (0, 0, 1)]);
+        assert_eq!(shares(addresses[2]), [(0, 0, 0), (0, 0, 0)]);
     }
 }

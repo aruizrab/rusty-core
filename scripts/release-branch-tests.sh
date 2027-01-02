@@ -74,6 +74,15 @@ change() { # file, title. Lands on main.
   git add "$1"
   land "$2"
 }
+pick_policy() { # version, commit of main, title, and a command that changes it. Prints what pr-policy says before the merge.
+  git checkout -q --detach "origin/release/$1"
+  git cherry-pick "$2" >/dev/null
+  "${@:4}"
+  local head
+  head=$(git rev-parse HEAD)
+  policy "$head" somebody pick "release/$1" "$(of_branch "$1")" "$3" 'Closes #12' | sed "s/$head/it/"
+  git checkout -q main
+}
 on_branch() { # version, title, number of its pull request, and a command that changes something
   git checkout -q --detach "origin/release/$1"
   "${@:4}"
@@ -182,8 +191,10 @@ git reset -q --hard HEAD^
 git push -q --force origin main
 
 # Going on after a try that stopped halfway.
-echo 'Release v0.3.0-rc.1' >"$CALLS.building"
+echo 'in_progress Release v0.3.0-rc.1' >"$CALLS.building"
 expect "a candidate that is being built is not started again" "" "$(did start-release.sh --version 0.3.0)"
+echo 'completed Release v0.3.0-rc.1' >"$CALLS.building"
+expect "one whose build failed is" "build v0.3.0-rc.1" "$(did start-release.sh --version 0.3.0)"
 rm "$CALLS.building"
 expect "one whose build never started is" "build v0.3.0-rc.1" "$(did start-release.sh --version 0.3.0)"
 echo v0.3.0-rc.1 >>"$CALLS.published"
@@ -228,6 +239,15 @@ proposed=$(git rev-parse origin/automation/release-0.3.0)
 expect "it is on top of the branch" "$(of_branch 0.3.0)" "$(git rev-parse "$proposed^")"
 expect "it has the introduction, the feature and the fix" "This release has b. - add b - mend c - mend g" \
   "$(git show "$proposed:CHANGELOG.md" | grep -oE '^This.*|^- (add b|mend .)' | paste -sd ' ')"
+# What pr-policy says about a pick before it lands.
+only_picks='Only an exact pick from main may land on a release branch, with the whole title that it has there, also the number: it'
+more() { echo x >>c; git commit -q --all --message 'fix: hide it'; }
+on_main=$(git show --no-patch --format=%s "$failed")
+expect "a pick may land" pass "$(pick_policy 0.3.0 "$failed" "$on_main" true)"
+expect "but not without the number in its title" \
+  "$only_picks needs the title of exactly one commit that landed on main after release/0.3.0 was cut: ${on_main% (*}" \
+  "$(pick_policy 0.3.0 "$failed" "${on_main% (*}" true)"
+expect "and not with more in it" "$only_picks is not an exact pick of $(git rev-parse "$failed")" "$(pick_policy 0.3.0 "$failed" "$on_main" more)"
 pick 0.3.0 "$failed" 43
 survives "an update of the release pull request that fails anywhere is finished" update-release-branch.sh 0.3.0 "$(of_branch 0.3.0)"
 expect "another pick updates it" "pr edit 9" "$(update_branch 0.3.0)"
@@ -290,7 +310,7 @@ mv "$CALLS.pull.45" "$CALLS.pull.44"
 survives "a release that fails anywhere is finished" update-release-branch.sh 0.3.0 "$release"
 expect "the merged release is tagged and built" "build v0.3.0" "$(update_branch 0.3.0)"
 expect "the tag is the merged commit" "$release" "$(git ls-remote origin refs/tags/v0.3.0 | cut -f 1)"
-echo 'Release v0.3.0' >"$CALLS.building"
+echo 'queued Release v0.3.0' >"$CALLS.building"
 expect "its build is started once" "" "$(update_branch 0.3.0)"
 rm "$CALLS.building"
 expect "but again if it never started" "build v0.3.0" "$(update_branch 0.3.0)"

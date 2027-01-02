@@ -31,8 +31,14 @@ elif [[ $ours == true && ${PR_BRANCH:-} == automation/back-* && ${PR_BASE:-main}
     fail "Only scripts/update-release.sh may write this pull request."
 elif [[ $PR_IS_FORK == false && ${PR_BRANCH:-} =~ ^automation/(release|back)(-|$) ]]; then
   fail "Only our workflows may open a pull request from ${PR_BRANCH}, and only into its own base."
-elif [[ $PR_AUTHOR != 'dependabot[bot]' && -z $("$(dirname "$0")/linked-issues.sh" <<<"${PR_BODY:-}") ]]; then
-  fail "Link the issue this closes in the description, for example 'Closes #12'."
+else
+  if [[ ${PR_BASE:-main} == release/* ]]; then
+    # Once it is merged, a mistake costs the whole branch.
+    wrong=$("$scripts/check-pick.sh" "$PR_BASE" "$(git merge-base "$HEAD_SHA" "$BASE_SHA")" "$HEAD_SHA" "$PR_TITLE" 2>&1) ||
+      fail "Only an exact pick from main may land on a release branch, with the whole title that it has there, also the number: ${wrong#error: }"
+  fi
+  [[ $PR_AUTHOR == 'dependabot[bot]' || -n $("$scripts/linked-issues.sh" <<<"${PR_BODY:-}") ]] ||
+    fail "Link the issue this closes in the description, for example 'Closes #12'."
 fi
 
 # Contributors certify the DCO on every commit. The maintainer answers for

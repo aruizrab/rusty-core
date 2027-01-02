@@ -1,0 +1,53 @@
+name: Start a release
+
+# docs/releasing.md says when and how. Cuts a branch for the next release from main, and publishes a candidate of it.
+# Or, with the version of the release that is under way, makes its next candidate or finishes what an earlier run
+# left out.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "To go on with a release: its version, such as 0.10.0"
+        type: string
+      commit:
+        description: "To start one: the commit of main. Empty means the newest that passed everything"
+        type: string
+      without_introduction:
+        description: Only right after the fix of a vulnerability. The release needs no introduction
+        type: boolean
+
+permissions: {}
+
+concurrency:
+  group: start-release
+  cancel-in-progress: false
+
+jobs:
+  start:
+    name: Cut the branch and tag a candidate
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write # Starts the release workflow, and asks whether Security and Cluster passed.
+      checks: read # Asks whether CI passed.
+      contents: write # Creates the branch and the tag, and the branch of the release pull request.
+      pull-requests: write
+    steps:
+      # The scripts of main. They check what the branch has before anything of it runs.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: |
+          gh auth setup-git
+          options=()
+          [[ -z $VERSION ]] || options+=(--version "$VERSION")
+          [[ -z $COMMIT ]] || options+=(--commit "$COMMIT")
+          [[ $WITHOUT_INTRODUCTION != true ]] || options+=(--without-introduction)
+          scripts/start-release.sh "${options[@]}"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ inputs.commit }}
+          VERSION: ${{ inputs.version }}
+          WITHOUT_INTRODUCTION: ${{ inputs.without_introduction }}

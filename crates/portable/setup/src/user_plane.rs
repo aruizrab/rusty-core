@@ -272,14 +272,15 @@ pub(crate) fn protects(gnb: &scenario::Gnb) -> Protected {
     }
 }
 
-/// `address` is the one on N4.
+/// `address` is the one on N4. The times are how long a session may be quiet, and how long phones stay away that the SMF
+/// refuses.
 pub(crate) fn smf(
     slices: &[Snssai],
     address: Ipv4Addr,
     upfs: &[UpfPlace],
     choice: UpfChoice,
     (pcf, nsacf): (Option<NodeId>, Option<NsacfChoice>),
-    (protection, inactivity_timer): (TrafficProtection, Option<Duration>),
+    (protection, [inactivity_timer, back_off]): (TrafficProtection, [Option<Duration>; 2]),
     epoch: Timestamp,
 ) -> Smf {
     let networks = anchors(slices, upfs).into_iter().map(|(slice, anchors)| {
@@ -307,6 +308,7 @@ pub(crate) fn smf(
         nsacf,
         networks: networks.gather(),
         inactivity_timer,
+        back_off,
         epoch,
     })
     .expect("each slice and UPF has addresses of its own")

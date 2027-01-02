@@ -1,6 +1,7 @@
 //! What core functions can do: `functions` in the section `limits`, and the step `change_limits` for one of them.
 
 use rusty_core_types::Gather as _;
+use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use rusty_core_types::collections::{BTreeMap, BTreeSet};
@@ -16,13 +17,24 @@ use super::values::{Rate, Size};
 use super::{File, Problems, SchemaMap, Time, place, present, without_default};
 use crate::{
     EXCHANGES, EventInterface, FunctionChange, FunctionLimits, Kind, Name, NewLimit,
-    UserPlaneChange, UserPlaneLimits, faults::UPF, limits::MIN_QUEUE, spanned::Spanned,
+    UserPlaneChange, UserPlaneLimits,
+    events::{AMF, SMF},
+    faults::UPF,
+    limits::{ASK_GNBS, BACK_OFF, MIN_QUEUE, TELL_OTHERS},
+    spanned::Spanned,
 };
 
 /// How many messages a function handles at the same time if the file does not say it.
 const AT_ONCE: u32 = 1;
 /// What a queue of messages does nothing without.
 const NEEDS_TIME: &str = "`time` or `times`, or with `at_once: none`";
+/// What the AMF can tell phones (TS 24.008 table 10.5.163).
+const BACK_OFFS: RangeInclusive<Duration> = Duration::from_secs(2)..=Duration::from_mins(186);
+/// What the SMF can tell phones, as far as it makes sense for a run (TS 24.008 table 10.5.163a).
+const SESSION_BACK_OFFS: RangeInclusive<Duration> =
+    Duration::from_secs(2)..=Duration::from_hours(31);
+/// Our choice, so that the AMF does not only talk to gNBs.
+const SHORTEST_ASK: Duration = Duration::from_millis(10);
 const NEEDS_SPEED: &str = "`packets` or `rate`";
 
 /// What a core function can do.
@@ -46,6 +58,22 @@ pub(super) struct FunctionFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "LimitSchema<Count>", transform = without_default)]
     queue: Option<Spanned<OrNone<Count>>>,
+    /// Only for the AMF and the SMF: the most that phones stay away that the AMF turns away while it is full, or wait for a
+    /// data session that the SMF refuses then. It chooses a time from half of this on for each. `none` if it turns nobody
+    /// away.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "LimitSchema<Time>", extend("default" = "30min"))]
+    back_off: Option<Spanned<OrNone<Time>>>,
+    /// Only for the AMF: how long it waits, while it is full and until it has recovered, before it asks the gNBs to turn
+    /// away more or fewer phones. `none` if it does not ask them.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "LimitSchema<Time>", extend("default" = "1s"))]
+    ask_gnbs: Option<Spanned<OrNone<Time>>>,
+    /// Not for the AMF: how long the function waits, while it is full and until it has recovered, before its answers ask
+    /// other functions to hold back more or fewer new phones and data sessions. `none` if they do not ask that.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "LimitSchema<Time>", extend("default" = "1s"))]
+    tell_others: Option<Spanned<OrNone<Time>>>,
     /// What a UPF can do with user packets, in both directions together. They do not count above.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "UserPlaneFile", transform = without_default)]
@@ -192,6 +220,9 @@ impl FunctionFile {
             time,
             times,
             queue: or_usual(self.queue.as_ref(), None),
+            back_off: unless_usual(self.back_off.as_ref(), BACK_OFF),
+            ask_gnbs: unless_usual(self.ask_gnbs.as_ref(), ASK_GNBS),
+            tell_others: unless_usual(self.tell_others.as_ref(), TELL_OTHERS),
             user_plane: user_plane.unwrap_or_default(),
         }
     }
@@ -217,6 +248,45 @@ impl FunctionFile {
         {
             problems.add(*at, useless_queue(NEEDS_TIME));
         }
+        if let Some(back_off) = &self.back_off {
+            let at = back_off.referenced;
+            let is_wrong = |possible: RangeInclusive<Duration>| matches!(back_off.value, OrNone::Is(Time(time)) if !possible.contains(&time));
+            let problem = match kind {
+                AMF if is_wrong(BACK_OFFS) => Some(
+                    "phones can be told to stay away for `2s` to `186min`, or `none`".to_owned(),
+                ),
+                SMF if is_wrong(SESSION_BACK_OFFS) => {
+                    Some("phones can be told to wait for `2s` to `31h`, or `none`".to_owned())
+                }
+                AMF | SMF => None,
+                _ => Some(format!(
+                    "{name} turns no phones away, only the AMF and the SMF do"
+                )),
+            };
+            if let Some(problem) = problem {
+                problems.add(at, problem);
+            }
+        }
+        if let Some(ask_gnbs) = &self.ask_gnbs {
+            let at = ask_gnbs.referenced;
+            if kind != AMF {
+                problems.add(at, format!("{name} asks no gNBs, only the AMF does"));
+            } else if matches!(ask_gnbs.value, OrNone::Is(Time(time)) if time < SHORTEST_ASK) {
+                let message = "the AMF asks the gNBs again after `10ms` at least, or `none`";
+                problems.add(at, message.to_owned());
+            }
+        }
+        if let Some(tell_others) = &self.tell_others {
+            let at = tell_others.referenced;
+            if kind == AMF {
+                let message =
+                    "the AMF tells no functions to hold back, but asks the gNBs with `ask_gnbs`";
+                problems.add(at, message.to_owned());
+            } else if matches!(tell_others.value, OrNone::Is(Time(time)) if time < SHORTEST_ASK) {
+                let message = format!("{name} asks others again after `10ms` at least, or `none`");
+                problems.add(at, message);
+            }
+        }
         let Some(user_plane) = &self.user_plane else {
             return;
         };
@@ -238,6 +308,12 @@ impl FunctionFile {
 pub(super) struct CanWait {
     pub(super) messages: bool,
     pub(super) packets: bool,
+}
+
+/// A time of the AMF. Zero stands for `none`. It makes no difference whether a file spells out what holds anyway.
+fn unless_usual(written: Option<&Spanned<OrNone<Time>>>, usual: Duration) -> Option<Duration> {
+    let time = or_usual(Some(written?), None).unwrap_or_default();
+    (time != usual).then_some(time)
 }
 
 /// What makes messages or user packets wait at a function.

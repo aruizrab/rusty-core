@@ -416,12 +416,19 @@ fn wait_after(cause: SmCause, back_off: Option<BackOff>, other: Option<&Dnn>) ->
 
 /// How long the phone may not ask for a data network, or `None` if that does not end.
 fn measure(bench: &mut Bench, other: Option<&Dnn>) -> Option<Duration> {
-    let must_wait = [not_opened(9, SessionFailure::MustWait)];
+    let must_wait = not_opened(9, SessionFailure::MustWait);
     let waits = |bench: &mut Bench| {
         let did = bench.ask_for(9, other.cloned());
-        let waits = did == must_wait;
-        assert!(waits || matches!(did[..], [Did::Said(_)]), "{did:?}");
-        waits
+        if did[0] != must_wait {
+            assert!(matches!(did[..], [Did::Said(_)]), "{did:?}");
+            return false;
+        }
+        // Once the time is over, it would ask by itself.
+        if did.len() > 1 {
+            assert_eq!(before_planning(&did, 9).len(), 1);
+            bench.close(9);
+        }
+        true
     };
     if !waits(bench) {
         return Some(Duration::ZERO);
@@ -618,8 +625,18 @@ fn does_not_ask_again_before_the_network_allows_it() {
     assert!(own.contains(&after.saturating_sub(minute / 2)), "{after:?}");
     assert_eq!(bench.wait(after), [asked(1, 3, None)]);
 
+    // A phone that comes back before its time is over remembers that it may not ask, and what it wants.
+    bench.smf(1, 3, refusal(BackOff::Seconds(60)));
+    bench.register();
+    bench.protected(registration_accept());
+    let did = bench.ask(1);
+    assert_eq!(did[0], not_opened(1, SessionFailure::MustWait));
+    let after = asks_again_after(&did[1], 1);
+    assert!(own.contains(&after.saturating_sub(minute)), "{after:?}");
+    assert_eq!(bench.wait(after), [asked(1, 4, None)]);
+
     // It may not ask until the network says so.
-    let did = bench.smf(1, 3, refusal(BackOff::Deactivated));
+    let did = bench.smf(1, 4, refusal(BackOff::Deactivated));
     assert_eq!(did.len(), 1, "{did:?}");
     assert_eq!(bench.wait(FOREVER), NOTHING);
 
@@ -1105,7 +1122,7 @@ fn a_wait_can_end_with_the_registration() {
         bench.protected(registration_accept());
         assert!(bench.phone().is_registered());
         let did = bench.ask(1);
-        did == [not_opened(1, SessionFailure::MustWait)]
+        did[0] == not_opened(1, SessionFailure::MustWait)
     };
     for (back_off, switch_off, expected) in [
         (BackOff::Seconds(60), true, true),
@@ -2516,10 +2533,8 @@ fn a_saved_phone_keeps_its_sessions() {
     for bench in [&mut bench, &mut restored] {
         let ims = Some(dnn("ims"));
         let must_wait = [not_opened(3, SessionFailure::MustWait)];
-        assert_eq!(
-            before_planning(&bench.ask_for(3, ims.clone()), 3),
-            must_wait
-        );
+        let did = bench.ask_for(3, ims.clone());
+        assert_eq!(before_planning(&did, 3), must_wait);
         // Without a plan, it asks only when a step says so.
         assert_eq!(bench.close(3), withdrawn(3));
         assert_eq!(bench.smf(2, 2, accept()), [opened(2, &accept())]);

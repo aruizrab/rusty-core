@@ -11,7 +11,8 @@ use rusty_core_types::{Dnn, Guami, PduSessionId, Plmn, Snssai, Supi};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Operation, RecoveryTime, Request, Response, ResponseTo, nsmf::SmContextRef, nudm::DefaultQos,
+    Operation, RecoveryTime, Request, Response, ResponseTo, is_false, nsmf::SmContextRef,
+    nudm::DefaultQos,
 };
 use crate::session::{Ambr, FlowRates, PacketsOf, SessionType};
 
@@ -48,6 +49,11 @@ pub enum Message {
     DeleteAmPolicyResponse(ResponseTo<DeleteAmPolicy>),
 }
 
+tells_overload! {
+    answers: CreateSmPolicyResponse UpdateSmPolicyResponse UpdateNotifyResponse DeleteSmPolicyResponse CreateAmPolicyResponse UpdateAmPolicyResponse DeleteAmPolicyResponse;
+    others: CreateSmPolicy UpdateSmPolicy UpdateNotify DeleteSmPolicy CreateAmPolicy UpdateAmPolicy DeleteAmPolicy;
+}
+
 impl HideKeys for Message {
     /// These messages carry no keys.
     #[expect(clippy::too_many_lines, reason = "it only names each field")]
@@ -72,6 +78,7 @@ impl HideKeys for Message {
             })
             | Self::CreateSmPolicyResponse(Response {
                 id: _,
+                overload: _,
                 result:
                     Ok(SmPolicy {
                         reference: _,
@@ -100,7 +107,11 @@ impl HideKeys for Message {
                         flows: _,
                     },
             })
-            | Self::UpdateNotifyResponse(Response { id: _, result: _ })
+            | Self::UpdateNotifyResponse(Response {
+                id: _,
+                overload: _,
+                result: _,
+            })
             | Self::UpdateSmPolicy(Request {
                 id: _,
                 operation: UpdateSmPolicy { policy: _, used: _ },
@@ -108,12 +119,17 @@ impl HideKeys for Message {
             | Self::UpdateSmPolicyResponse(Response {
                 id: _,
                 result: Ok(Counting { monitoring: _ }) | Err(_),
+                overload: _,
             })
             | Self::DeleteSmPolicy(Request {
                 id: _,
                 operation: DeleteSmPolicy { policy: _, used: _ },
             })
-            | Self::DeleteSmPolicyResponse(Response { id: _, result: _ })
+            | Self::DeleteSmPolicyResponse(Response {
+                id: _,
+                overload: _,
+                result: _,
+            })
             | Self::CreateAmPolicy(Request {
                 id: _,
                 operation:
@@ -129,6 +145,7 @@ impl HideKeys for Message {
             })
             | Self::CreateAmPolicyResponse(Response {
                 id: _,
+                overload: _,
                 result:
                     Ok(AmPolicy {
                         reference: _,
@@ -146,6 +163,7 @@ impl HideKeys for Message {
             })
             | Self::UpdateAmPolicyResponse(Response {
                 id: _,
+                overload: _,
                 result: Ok(()) | Err(_),
             })
             | Self::DeleteAmPolicy(Request {
@@ -154,6 +172,7 @@ impl HideKeys for Message {
             })
             | Self::DeleteAmPolicyResponse(Response {
                 id: _,
+                overload: _,
                 result: Ok(()) | Err(_),
             }) => self.clone(),
         }
@@ -249,14 +268,6 @@ pub struct SmPolicy {
     /// `pccRules`: what gets a flow of its own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub flows: Vec<FlowRule>,
-}
-
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "serde passes a reference"
-)]
-const fn is_false(it: &bool) -> bool {
-    !*it
 }
 
 /// A `UsageMonitoringData` for a whole session (TS 29.512 §5.6.2.12).

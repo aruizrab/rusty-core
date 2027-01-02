@@ -386,6 +386,7 @@ fn session_bodies() -> [Body; 5] {
             up_seid: Some(session()),
             created_pdrs: created_pdrs(),
             failed_rule: None,
+            overload: None,
         }
         .into(),
         SessionEstablishmentResponse {
@@ -395,6 +396,7 @@ fn session_bodies() -> [Body; 5] {
             up_seid: None,
             created_pdrs: Vec::new(),
             failed_rule: Some(FailedRuleId::Far(FarId(1))),
+            overload: Some(overload()),
         }
         .into(),
         modification().into(),
@@ -405,6 +407,7 @@ fn session_bodies() -> [Body; 5] {
             usage: usage(),
             failed_rule: None,
             more_reports: Some(AdditionalReports::Unknown),
+            overload: Some(overload()),
         }
         .into(),
         SessionModificationResponse {
@@ -414,6 +417,7 @@ fn session_bodies() -> [Body; 5] {
             usage: Vec::new(),
             failed_rule: Some(FailedRuleId::Pdr(PdrId(1))),
             more_reports: None,
+            overload: None,
         }
         .into(),
     ]
@@ -428,6 +432,7 @@ fn report_bodies() -> [Body; 6] {
             offending_element: None,
             usage: final_usage(),
             more_reports: Some(AdditionalReports::Number(2)),
+            overload: Some(overload()),
             flags: DeletionResponseFlags::PURU,
         }
         .into(),
@@ -436,6 +441,7 @@ fn report_bodies() -> [Body; 6] {
             offending_element: Some(1),
             usage: Vec::new(),
             more_reports: None,
+            overload: None,
             flags: DeletionResponseFlags::default(),
         }
         .into(),
@@ -453,6 +459,7 @@ fn report_bodies() -> [Body; 6] {
                 tunnels: vec![tunnel()],
             }),
             more_reports: Some(AdditionalReports::Number(1)),
+            overload: Some(overload()),
         }
         .into(),
         SessionReportResponse {
@@ -474,6 +481,15 @@ fn report_bodies() -> [Body; 6] {
         }
         .into(),
     ]
+}
+
+fn overload() -> OverloadInformation {
+    OverloadInformation {
+        sequence: 7,
+        reduction: 50,
+        validity: Timer::TwoSeconds(5),
+        flags: OverloadFlags::AOCI,
+    }
 }
 
 /// Messages of the control plane protocol.

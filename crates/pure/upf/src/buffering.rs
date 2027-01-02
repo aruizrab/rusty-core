@@ -125,6 +125,7 @@ impl Upf {
             usage: Vec::new(),
             error_indication: None,
             more_reports: None,
+            overload: None,
         };
         self.send_report(id, request, Purpose::Report(id, data, number), ctx);
     }
@@ -140,6 +141,7 @@ impl Upf {
             return;
         };
         let (smf, remote) = (session.smf(), session.remote());
+        let request = self.telling(smf, request, ctx.now());
         if let Err(error) = (self.delivery).request(smf, Some(remote), request, purpose, ctx) {
             ctx.emit(|| Event::NotSent(error));
         }

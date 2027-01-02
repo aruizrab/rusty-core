@@ -28,6 +28,11 @@ pub enum Message {
     NotifyTransferFailureResponse(ResponseTo<NotifyTransferFailure>),
 }
 
+tells_overload! {
+    answers: N1N2MessageTransferResponse NotifyTransferFailureResponse;
+    others: N1N2MessageTransfer NotifyTransferFailure;
+}
+
 impl HideKeys for Message {
     /// These messages carry no keys.
     fn without_keys(&self) -> Self {
@@ -50,6 +55,7 @@ impl HideKeys for Message {
             })
             | Self::N1N2MessageTransferResponse(Response {
                 id: _,
+                overload: _,
                 result: Ok(_) | Err(_),
             })
             | Self::NotifyTransferFailure(Request {
@@ -58,6 +64,7 @@ impl HideKeys for Message {
             })
             | Self::NotifyTransferFailureResponse(Response {
                 id: _,
+                overload: _,
                 result: Ok(()) | Err(_),
             }) => self.clone(),
         }

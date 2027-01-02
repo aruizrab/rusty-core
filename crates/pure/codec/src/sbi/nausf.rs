@@ -26,6 +26,11 @@ pub enum Message {
     ContinueEapResponse(ResponseTo<ContinueEap>),
 }
 
+tells_overload! {
+    answers: AuthenticateResponse ConfirmResponse ContinueEapResponse;
+    others: Authenticate Confirm ContinueEap;
+}
+
 impl HideKeys for Message {
     /// Also hides RES* and HXRES*, with which a phone proves who it is. EAP packets stay,
     /// because they cross the radio in the clear anyway.
@@ -35,6 +40,7 @@ impl HideKeys for Message {
         match &mut copy {
             Self::AuthenticateResponse(Response {
                 id: _,
+                overload: _,
                 result:
                     Ok(Authentication {
                         context: _,
@@ -55,10 +61,12 @@ impl HideKeys for Message {
             }) => *res_star = ResStar::left_out(),
             Self::ConfirmResponse(Response {
                 id: _,
+                overload: _,
                 result: Ok(Confirmation::Success { k_seaf, supi: _ }),
             })
             | Self::ContinueEapResponse(Response {
                 id: _,
+                overload: _,
                 result:
                     Ok(EapStep::Success {
                         packet: _,
@@ -77,6 +85,7 @@ impl HideKeys for Message {
             })
             | Self::AuthenticateResponse(Response {
                 id: _,
+                overload: _,
                 result:
                     Ok(Authentication {
                         context: _,
@@ -94,6 +103,7 @@ impl HideKeys for Message {
             })
             | Self::ConfirmResponse(Response {
                 id: _,
+                overload: _,
                 result: Ok(Confirmation::Failure) | Err(_),
             })
             | Self::ContinueEap(Request {
@@ -106,6 +116,7 @@ impl HideKeys for Message {
             })
             | Self::ContinueEapResponse(Response {
                 id: _,
+                overload: _,
                 result: Ok(EapStep::Request(_) | EapStep::Failure(_)) | Err(_),
             }) => {}
         }

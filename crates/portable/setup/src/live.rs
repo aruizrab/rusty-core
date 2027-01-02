@@ -17,7 +17,7 @@ use rusty_core_pcf::FlowsOfPhones;
 use crate::{
     AnyNode, Between, SetupError, UPF,
     ciphering::nas_algorithm,
-    core::{Core, INTERNET, SMF},
+    core::{Core, Defenses, INTERNET, SMF},
     measurements::Measurements,
     subscribers::{PHONE_LIMIT, method},
     user_plane::{Server, UpfPlace, data_networks, n4_address_of_smf},
@@ -98,6 +98,8 @@ impl<R: Randomness> LiveCore<R> {
                 new_phones: limits.new_phones,
                 new_phones_at_gnb: limits.new_phones_at_gnb,
             }),
+            // Nobody tells functions that they have too much to do.
+            defenses: Defenses::default(),
             checks_senders: true,
             enforces_rates: false,
             upfs: vec![UpfPlace::only(gnbs, configuration.n3_address)],

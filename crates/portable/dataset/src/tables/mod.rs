@@ -669,6 +669,12 @@ impl Needed {
     /// Whether the recorder reads the message of this event. If not, any other can take its place.
     pub fn message(&mut self, event: &RunEvent<'_, Message, Timer, Event>) -> bool {
         match event.kind {
+            // Nobody sends it, so there is no row that has its name.
+            EventKind::Input(Input::Message { message, .. })
+                if matches!(message.with_keys(), Message::Overloaded(_)) =>
+            {
+                true
+            }
             EventKind::Input(Input::Message { .. }) | EventKind::Lost(Input::Message { .. }) => {
                 let was_limited = event.cause.is_some_and(|cause| self.has_come(cause));
                 self.has_faults || event.cause <= self.missing || was_limited
@@ -1090,6 +1096,8 @@ impl Sent {
             Message::Nsmf(message) => in_words("nsmf", tagged(message)?),
             Message::Nudm(message) => in_words("nudm", tagged(message)?),
             Message::Command(command) => in_words("command", tagged(command)?),
+            // There is no such message either. It tells a function how much waits for it.
+            message @ Message::Overloaded(_) => in_words("command", tagged(&*message)?),
             Message::AmfCommand(command) => in_words("command", tagged(command)?),
             Message::SmfCommand(command) => in_words("command", tagged(command)?),
             Message::NssfCommand(command) => in_words("command", tagged(command)?),
