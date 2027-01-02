@@ -5,7 +5,7 @@ The run comes from a core in the page itself, or from the files of a [recorded o
 leaves your computer.
 
 **[Open it on our website](https://aruizrab.github.io/rusty-core/console/).** There is nothing to install. To change it, or to serve it
-yourself, see [Work on the web console](https://github.com/aruizrab/rusty-core/blob/v0.10.0/console/README.md#work-on-it).
+yourself, see [Work on the web console](https://github.com/aruizrab/rusty-core/blob/v0.11.0/console/README.md#work-on-it).
 
 ## Open a run
 
