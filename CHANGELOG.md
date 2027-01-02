@@ -29,8 +29,8 @@ few phones shows what happens to a big place. And [every command explains itself
     WHERE kind = 'reported' AND name IN ('NoCell', 'RadioLinkFailed') GROUP BY ALL;
     ```
 
-  - **Files in which phones have no gNB for a while,** because of this or because a gNB fails. A phone drops now what it could not
-    send within 1.5 seconds, and no longer sends all of it later. So steps with `when` can begin at another time there, or not
+  - **Files in which phones have no gNB for a while,** because of this or because a gNB fails. A phone drops a ping or a burst now
+    that it could not send within 1.5 seconds. Before, it sent up to 32 of them late. So steps with `when` can begin at another time there, or not
     at all.
 
   The entries with **Changed** below say what else to look for, and what you can do.
