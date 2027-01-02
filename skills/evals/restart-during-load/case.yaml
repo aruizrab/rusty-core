@@ -1,4 +1,0 @@
-schema_version: "1.1"
-name: restart-during-load
-expected_outcome: |
-  A valid scenario with the two groups and an AMF restart at 60 s, a recording of it, and the three numbers from its event table.

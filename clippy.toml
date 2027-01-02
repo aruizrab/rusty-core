@@ -1,7 +1,0 @@
-allow-unwrap-in-tests = true
-
-disallowed-types = [
-  # Each pair of types brings its own code, and the browser downloads all of it.
-  { path = "std::collections::BTreeMap", reason = "use `rusty_core_types::collections::BTreeMap`, which has less code" },
-  { path = "std::collections::BTreeSet", reason = "use `rusty_core_types::collections::BTreeSet`, which has less code" },
-]

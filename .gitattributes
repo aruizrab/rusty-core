@@ -1,2 +1,0 @@
-# Keep LF on Windows, where scripts would otherwise break.
-* text=auto eol=lf
