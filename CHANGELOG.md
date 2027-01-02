@@ -33,6 +33,7 @@ few phones shows what happens to a big place. And [every command explains itself
 - **Programs that read the event tables:** the columns stay the same. But some events have other content in `data`, for example
   `ChangeTraffic` and `FlowRefused`, and files with `radio` can have new rows, for example of a timer `Silence`.
 - **Snapshots** that 0.9.0 saved cannot be restored.
+- **Web pages with the core** need more files than before. Serve the [whole directory](docs/browser.md) that the build makes.
 
 Everything that is new or different:
 
