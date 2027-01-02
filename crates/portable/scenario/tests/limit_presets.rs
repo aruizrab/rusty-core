@@ -167,6 +167,7 @@ fn says_where_nothing_waits_in_a_queue() {
         // Only a step that makes something wait there changes that, and a file with written out numbers has no hints.
         for (step, for_needs) in [
             ("who: a, do: change_limits, uplink: 1Mbps", Some(&cell)),
+            ("who: a, do: change_limits, downlink: 1Mbps", Some(&cell)),
             ("who: a, do: change_limits, uplink: none", None),
             ("who: a, do: change_limits, phones: 7", None),
             (
@@ -205,6 +206,10 @@ fn says_where_nothing_waits_in_a_queue() {
         with("", "{cell: {queue: 7kB}}").replacen("tracking_area: 000001", &own, 1)
     };
     assert_eq!(hints(&of_gnb("{cell: {uplink: 1Mbps}}")), []);
+    // The gNB has the rate for the queue that is for everybody.
+    let for_link = of_gnb("{links: {n2: {rate: 1Mbps}}}")
+        .replace("{cell: {queue: 7kB}}", "{links: {n2: {queue: 7kB}}}");
+    assert_eq!(hints(&for_link), []);
     for other in [
         "{cell: {uplink: none}}",
         "{cell: {phones: 7}}",

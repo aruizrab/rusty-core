@@ -84,3 +84,24 @@ fn lay_over(own: &[Entry], mut base: Map) -> Map {
     }
     base
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::file::read_tree;
+
+    #[test]
+    fn a_delay_that_varies_counts_as_a_whole() {
+        let map = |yaml| match read_tree(yaml).expect("YAML").value {
+            Yaml::Map(map) => map,
+            _ => panic!("no map"),
+        };
+        let base = map("{n2: {delay: {each_time: {average: 9ms}}, rate: 1Gbps}}");
+        let own = map("{n2: {delay: {steady: 2ms}}}");
+        let mut written = String::new();
+        crate::yaml::write_map(&lay_over(&own, base), 0, &mut written);
+        assert!(written.contains("steady"), "{written}");
+        assert!(written.contains("1Gbps"), "{written}");
+        assert!(!written.contains("each_time"), "{written}");
+    }
+}
