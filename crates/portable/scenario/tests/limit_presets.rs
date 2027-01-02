@@ -266,6 +266,40 @@ stop: {at: 2s}
     }
 }
 
+/// The gNBs of a group share what the file says, so a queue is of use if only one of them needs it.
+#[test]
+fn a_queue_of_a_group_is_useless_only_if_nobody_needs_it() {
+    let yaml = "format: 2
+seed: 1
+network: {plmn: 999-70, slices: [1], UPFS}
+gnbs: {}
+gnb_groups: {t: {count: 3, first_id: 000010/24, tracking_area: 000001, limits: {cell: {queue: 1MB}, links: {n3: {queue: 3MB}}}}}
+phones: {}
+timeline: {slow: {at: 1s, STEP}}
+capture: {interfaces: []}
+stop: {at: 2s}
+";
+    let one = "upfs: {x: {}}";
+    let of_one = "upfs: {x: {gnbs: [t-2], limits: {links: {n3: {rate: 1Mbps}}}}, y: {}}";
+    let nothing = "who: t-1, do: change_limits, phones: 7";
+    for (upfs, step, expected) in [
+        (one, nothing, &["1", "3"][..]),
+        (of_one, nothing, &["1"]),
+        (one, "who: t-1, do: change_limits, downlink: 1Mbps", &["3"]),
+        (one, "who: t-3, do: change_limits, downlink: 1Mbps", &["3"]),
+        (
+            one,
+            "who: {interface: n3, from: x, to: t-2}, do: change_limits, rate: 1Mbps",
+            &["1"],
+        ),
+    ] {
+        let yaml = yaml.replace("UPFS", upfs).replace("STEP", step);
+        let found = hints(&yaml);
+        let places: Vec<_> = found.iter().map(|(_, at)| &at[..1]).collect();
+        assert_eq!(places, expected, "{upfs} {step}");
+    }
+}
+
 /// Only the queues under `limits` are those of the preset.
 #[test]
 fn written_out_limits_say_nothing_about_others() {

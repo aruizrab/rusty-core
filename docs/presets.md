@@ -51,10 +51,10 @@ limits: {preset: crowded_place/1}
 
 | Measured | There | Here |
 |---|---|---|
-| One phone downloads as fast as it can, in [two](https://arxiv.org/abs/2310.11000) studies of speed tests | 819 and 880 Mbit/s | about 800 Mbit/s with `normal_day/1`. Its number comes from these studies, so this only shows that it arrives |
+| One phone downloads as fast as it can, in speed tests of [one](https://arxiv.org/abs/2310.11000) study and of [another](https://www.cs.princeton.edu/courses/archive/spring21/cos563/papers/5G_measurement.pdf) | 819 and 880 Mbit/s | about 800 Mbit/s with `normal_day/1`. Its number comes from these studies, so this only shows that it arrives |
 | Sending a picture of 1 MB [during a football game](https://arxiv.org/abs/2607.16008), in the median | 14.9 and 16.9 s with two operators | 14.4 s with `crowded_place/1`, if 36 phones send at once. How many it were at the game is not known, and 36 is our choice |
 | The same without a game | 1.4 s | 0.1 s with `normal_day/1`, if one phone sends. **Ours is much too fast**: every phone has the best signal unless it [moves](scenarios.md#movement), and nothing waits for answers of a server |
-| Phones that register, [with a core for research](https://arxiv.org/abs/2603.27618) on four processors | all of them, at 50 per second | all of them, at 50 per second with `small_core/1`. That takes a phone 65 ms. If 500 come at 300 per second, 358 get in, in 0.8 s in the median, and the AMF [turns the others away](scenarios.md#phones-that-the-core-turns-away) for 15 to 30 minutes |
+| Phones that register, [with a core for research](https://arxiv.org/abs/2603.27618) on four processors | all of them, at 50 per second | all of them, at 50 per second with `small_core/1`. That takes a phone 67 ms. If 500 come at 300 per second, 343 get in, in 0.8 s in the median, and the AMF [turns the others away](scenarios.md#phones-that-the-core-turns-away) for 15 to 30 minutes |
 
 **What they cannot show:**
 
@@ -265,7 +265,7 @@ early_or_late: 1h
 #   cell.delay: our own assumption. Note: between the 2.1 and 6.9 ms of arxiv.org/abs/2310.11000, which does not say whether they are for one direction
 #   cell.queue: our own assumption
 #   cell.phones: measured, counters of the 293 cells at 3.5 GHz with 100 MHz of an operator in Slovakia, doi.org/10.5281/zenodo.17815388. Note: rounded up from 1,753, the most that were connected at once. The real limit is unknown
-#   links: our own assumption. Note: with the cell, a packet takes 14 ms to the data network, and TS 23.501 table 5.7.4-1 sets 20 ms aside for most traffic
+#   links: our own assumption. Note: for n3 alone, TS 23.501 table 5.7.4-1 sets 20 ms aside for most traffic, and 1 to 5 ms for the most urgent
 based_on: crowded_place/1
 cell:
   downlink: 270Mbps
@@ -520,7 +520,7 @@ early_or_late: 1h
 #   cell.delay: our own assumption. Note: between the 2.1 and 6.9 ms of arxiv.org/abs/2310.11000, which does not say whether they are for one direction
 #   cell.queue: our own assumption
 #   cell.phones: measured, counters of the 293 cells at 3.5 GHz with 100 MHz of an operator in Slovakia, doi.org/10.5281/zenodo.17815388. Note: rounded up from 1,753, the most that were connected at once. The real limit is unknown
-#   links: our own assumption. Note: with the cell, a packet takes 14 ms to the data network, and TS 23.501 table 5.7.4-1 sets 20 ms aside for most traffic
+#   links: our own assumption. Note: for n3 alone, TS 23.501 table 5.7.4-1 sets 20 ms aside for most traffic, and 1 to 5 ms for the most urgent
 based_on: normal_day/1
 cell:
   downlink: 800Mbps
@@ -607,9 +607,9 @@ traffic:
 #   cell.delay: our own assumption. Note: between the 2.1 and 6.9 ms of arxiv.org/abs/2310.11000, which does not say whether they are for one direction
 #   cell.queue: our own assumption
 #   cell.phones: measured, counters of the 293 cells at 3.5 GHz with 100 MHz of an operator in Slovakia, doi.org/10.5281/zenodo.17815388. Note: rounded up from 1,753, the most that were connected at once. The real limit is unknown
-#   links: our own assumption. Note: with the cell, a packet takes 14 ms to the data network, and TS 23.501 table 5.7.4-1 sets 20 ms aside for most traffic
+#   links: our own assumption. Note: for n3 alone, TS 23.501 table 5.7.4-1 sets 20 ms aside for most traffic, and 1 to 5 ms for the most urgent
 #   functions: our own assumption
-#   functions.amf.time: measured, Serverless5GC, arxiv.org/abs/2603.27618, table VI. Note: a research core. Its two steps of a registration take 10.0 ms, which we split evenly over the 14 messages that the AMF gets for one here
+#   functions.amf.time: measured, Serverless5GC, arxiv.org/abs/2603.27618, table VI. Note: a research core. A registration with a data session takes its AMF 7.68 ms once and 2.33 ms twice, and here 14 messages, over which we split these 12.3 ms evenly, rounded up. The paper does not say whether the 7.68 ms contain waiting for others
 #   functions.ausf.time: measured, Serverless5GC, arxiv.org/abs/2603.27618, table VI. Note: 0.80 ms for the step, split evenly over two messages
 #   functions.udm.time: measured, Serverless5GC, arxiv.org/abs/2603.27618, table VI. Note: 0.74 to 0.84 ms for a step
 #   functions.smf.time: measured, Serverless5GC, arxiv.org/abs/2603.27618, table VI. Note: 0.93 ms for the step, split evenly over the messages of a new data session
@@ -627,7 +627,7 @@ links:
   n3: {rate: 10Gbps, delay: 5ms, queue: 5MB}
   n6: {delay: 5ms}
 functions:
-  amf: {at_once: 1, time: 700us, queue: 1000}
+  amf: {at_once: 1, time: 900us, queue: 1000}
   ausf: {at_once: 1, time: 400us, queue: 1000}
   udm: {at_once: 1, time: 800us, queue: 1000}
   smf: {at_once: 1, time: 130us, queue: 1000}

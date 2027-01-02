@@ -723,6 +723,38 @@ impl File {
         upfs.collect()
     }
 
+    /// The queues of gNBs where nothing waits. The gNBs of a group share one place in the file, so it has to be so for
+    /// all of them.
+    fn queue_hints_of_gnbs(
+        &self,
+        gnbs: &[(&Name, &GnbLimitsFile, Limited)],
+        steps: &[LimitChange],
+    ) -> Vec<Option<(Location, String)>> {
+        let is_gnb = |name: &Name| self.gnbs.contains_key(name);
+        let (mut useless, mut useful) = (Vec::new(), Vec::new());
+        let mut note = |queue: Option<&Spanned<OrNone<Size>>>, hint: Option<_>| {
+            let Some(at) = written_at(queue) else { return };
+            match hint {
+                Some(hint) if !useless.iter().any(|(other, _)| *other == at) => useless.push(hint),
+                None if !useful.contains(&at) => useful.push(at),
+                _ => {}
+            }
+        };
+        for (name, own, limits) in gnbs {
+            let has_step = (steps.iter())
+                .any(|step| matches!(step, LimitChange::Cell { gnb, .. } if gnb == *name));
+            let hint = own.cell.useless_queue(&limits.cell);
+            note(own.cell.queue.as_ref(), hint.filter(|_| !has_step));
+            for (on, link) in own.links.each() {
+                let hint = link.useless_queue(limits.links.get(&on));
+                let has_step = may_change(steps, on, name, is_gnb);
+                note(link.queue.as_ref(), hint.filter(|_| !has_step));
+            }
+        }
+        useless.retain(|(at, _)| !useful.contains(at));
+        useless.into_iter().map(Some).collect()
+    }
+
     /// Says where nothing waits in a queue, unless something else in the file may change that.
     fn queue_hints(&self, hints: &mut Problems) {
         // A file with the numbers of a preset written out has its queues too, which nobody chose.
@@ -757,17 +789,7 @@ impl File {
             !has_step && limits.all(|limits| link.useless_queue(limits.get(on)).is_some())
         });
         found.extend(links.map(|(on, link)| link.useless_queue(usual.links.get(&on))));
-        let is_gnb = |name: &Name| self.gnbs.contains_key(name);
-        for (name, own, of_gnb) in &gnbs {
-            let has_step = (steps.iter())
-                .any(|step| matches!(step, LimitChange::Cell { gnb, .. } if gnb == *name));
-            if !has_step {
-                found.push(own.cell.useless_queue(&of_gnb.cell));
-            }
-            let links = own.links.each().into_iter();
-            let links = links.filter(|(on, _)| !may_change(&steps, *on, name, is_gnb));
-            found.extend(links.map(|(on, link)| link.useless_queue(of_gnb.links.get(&on))));
-        }
+        found.extend(self.queue_hints_of_gnbs(&gnbs, &steps));
         let is_upf = |name: &Name| self.is_upf(name.as_str());
         for (name, own, of_upf) in &upfs {
             let links = own.links.each().into_iter();
@@ -784,12 +806,9 @@ impl File {
             .limits
             .as_ref()
             .and_then(|limits| place(limits.preset.as_ref()));
-        // Whoever takes a preset did not write its queues.
-        let mut known: Vec<_> = of_preset.into_iter().collect();
         for (at, message) in found.into_iter().flatten() {
-            // The gNBs of a group all have the same.
-            if !known.contains(&at) {
-                known.push(at);
+            // Whoever takes a preset did not write its queues.
+            if of_preset != Some(at) {
                 hints.add(at, message);
             }
         }

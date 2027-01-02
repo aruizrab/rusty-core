@@ -23,4 +23,4 @@ sources:
     note: "rounded up from 1,753, the most that were connected at once. The real limit is unknown"
   links:
     kind: assumption
-    note: "with the cell, a packet takes 14 ms to the data network, and TS 23.501 table 5.7.4-1 sets 20 ms aside for most traffic"
+    note: "for n3 alone, TS 23.501 table 5.7.4-1 sets 20 ms aside for most traffic, and 1 to 5 ms for the most urgent"
