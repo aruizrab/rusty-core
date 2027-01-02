@@ -647,7 +647,7 @@ impl Phone {
                 self.want_again(session);
                 self.advance(ctx, |phone, state, ctx| {
                     // The phone does at once what it would have done later.
-                    let had_plan = phone.retries.withdraw(session, ctx).is_some();
+                    phone.retries.withdraw(session, ctx);
                     let wanted = Wanted {
                         session,
                         session_type,
@@ -659,13 +659,7 @@ impl Phone {
                         phone.open_later(wanted, phone.will_register(&state), ctx);
                         return state;
                     };
-                    // If the network told it to wait, the plan stays.
-                    let must_wait = phone.waits.forbid(wanted.dnn.as_ref(), ctx.now());
-                    let plan = (had_plan && must_wait).then(|| wanted.clone());
                     phone.open_session(&mut registered, wanted, ctx);
-                    if let Some(wanted) = plan {
-                        phone.retries.lost(wanted);
-                    }
                     phone.stay(registered, ctx)
                 });
             }

@@ -273,7 +273,7 @@ fn asked(log: &Log) -> Option<u8> {
     assert!(others.iter().all(|other| other == first));
     match first {
         ngap::Message::OverloadStart(start) => {
-            // Those that the AMF would refuse too.
+            // A gNB cannot tell phones that want to leave from the others, so it may turn them away too.
             let action = OverloadResponse(OverloadAction::RejectSignalling);
             assert_eq!(start.response, Some(action));
             Some(start.reduction.unwrap().percent())

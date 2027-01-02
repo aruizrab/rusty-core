@@ -888,7 +888,9 @@ example in a [restart](#faults), after it got a slice that had been [full](#slic
 - **It does not ask again** if the network says that it may not have the session, for example because its subscription does
   not include the data network. And it waits as long as it may not ask at all, for example after the network refused to
   update its registration.
-- **A later `open_session`** for the same number does not wait. As long as the phone waits, the number is not in use.
+- **A phone that leaves or vanishes and comes back** still may not ask until the time that the network gave is over (TS 24.501
+  §6.4.1.4.2). It says so with `SessionNotOpened`, and asks some seconds after that.
+- **A later `open_session`** for the same number does not wait, unless the network gave the phone such a time. As long as the phone waits, the number is not in use.
   While it still closes the session, it is: the phone refuses the step (`SessionNotOpened`), and does not come back to it.
 
 ### Phones that vanish
