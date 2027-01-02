@@ -45,7 +45,7 @@ qualifies() { # commit of main
 if [[ -n $version ]]; then
   [[ -z $commit ]] || fail "release/$version goes on from its newest commit, so leave the commit out"
   [[ $under_way == "$version" ]] || fail "no release $version is under way, but ${under_way:-none}"
-  tip=$(git rev-parse --verify --quiet "refs/remotes/origin/release/$version") || fail "$version is released. Only its way back to main is missing"
+  tip=$(git rev-parse --verify --quiet "refs/remotes/origin/release/$version") || fail "$version has its tag, but no branch any more. docs/releasing.md says how to go on"
   ! git show "$tip:CHANGELOG.md" | grep -F "## [$version] - " >/dev/null || fail "$version is merged, so it needs no more candidates"
 else
   [[ -z $under_way ]] || fail "the release $under_way is under way. Give its version to go on with it"

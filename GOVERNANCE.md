@@ -33,8 +33,8 @@ An agent may merge a pull request, its own included, when all of this is true:
 - every review comment is resolved.
 
 The agent that merges checks each point on GitHub first and squash-merges with
-the head commit pinned, so nothing slips in after the review. It waits while the
-maintainer or another agent makes an official release, as [Releasing](docs/releasing.md#official-release) says.
+the head commit pinned, so nothing slips in after the review. It waits while a release is
+[brought back to `main`](docs/releasing.md#5-bring-it-back-to-main), or made [on `main`](docs/releasing.md#a-release-on-main).
 [Issue #938](https://github.com/aruizrab/rusty-core/issues/938) says when an agent makes one.
 
 These wait for the maintainer, who decides on the issue or pull request, except for what the
@@ -70,10 +70,24 @@ pull request from the branch `automation/release` when all of this is true:
   which use it on new machines with x86-64 and ARM64, and what the agent that releases tried itself. "The same" means
   that nothing has landed since that changes what the release contains, except documentation;
 - the pull request is what the scripts of the newest `main` make, which the agent
-  [checks itself](docs/releasing.md#official-release).
+  [checks itself](docs/releasing.md#a-release-on-main).
 
 It may merge the pull request once all its checks have passed and `main` is still the same. The agent then
 tells the maintainer in a few lines what is new. No agent pushes to `automation/release` or pushes a version tag.
+
+On 2027-01-01 the maintainer allowed the same **for one release of `0.x`** on
+[a branch of its own](docs/releasing.md#a-release-on-a-branch-of-its-own), to see how it goes
+([#1255](https://github.com/aruizrab/rusty-core/issues/1255)). Under the same conditions, where the release branch takes the
+place of `main`, an agent may approve the runs of these two pull requests of our workflows and merge them:
+
+- `automation/release-<version>` into `release/<version>`, which publishes the release;
+- `automation/back-<version>` into `main`, after it is published. It needs no review, because a script makes it and a check
+  makes it again.
+
+Afterwards the agent tells the maintainer how it went, and asks whether this holds from then on. Until the answer, no agent
+publishes a second one this way. What is picked into a release branch gets a review and all checks, as on `main`. No agent
+pushes to a release branch, or to the branches of these pull requests, except to delete those of a release that is
+[given up](docs/releasing.md#give-a-branch-up), or to create a release branch again at the tag of its release.
 
 Two more decisions wait, which follows from delegating at all. Agents cannot extend their own
 authority, so a change that removes or weakens this section, the review rules or

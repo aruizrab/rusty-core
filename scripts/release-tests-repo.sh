@@ -34,6 +34,10 @@ if ((left)); then echo "$left" >"$CALLS.fail"; else : >"$CALLS.fail"; exit 1; fi
 EOF
 chmod +x "$work/bin/fail-once"
 
+# A release has the date in its changelog, and midnight may come between two that have to be the same.
+printf '#!/bin/sh\nexec "%s" --date=2026-01-01 "$@"\n' "$(command -v date)" >"$work/bin/date"
+chmod +x "$work/bin/date"
+
 # A gh that only notes what it is asked.
 cat >"$work/bin/gh" <<'EOF'
 #!/usr/bin/env bash
@@ -46,7 +50,9 @@ case "$1 $2" in
   'pr list') # Each branch has a number of its own.
     head=$(sed -nE 's,.* --head ([^ ]+) .*,\1,p' <<<"$*")
     if [[ $head == automation/release ]]; then cat "$CALLS.number"; else cat "$CALLS.open.${head//\//-}" 2>/dev/null || true; fi ;;
-  'api '*/release.yml/runs*) cat "$CALLS.building" 2>/dev/null || true ;;
+  'api '*/release.yml/runs*) # The file has lines with a status and a title.
+    { cat "$CALLS.building" 2>/dev/null || true; } |
+      jq -Rn '{workflow_runs: [inputs | {status: split(" ")[0], display_title: sub("^[^ ]+ "; "")}]}' | jq -r "$4" ;;
   'api '*/actions/runs*) # The file has lines with a commit, a workflow, an event and a result.
     sha=$(sed -E 's/.*head_sha=([0-9a-f]+).*/\1/' <<<"$2") event=$(sed -nE 's/.*[?&]event=([a-z_]+).*/\1/p' <<<"$2")
     { cat "$CALLS.runs" 2>/dev/null || true; } | jq -Rrn --arg sha "$sha" --arg event "$event" '{workflow_runs: [inputs | split(" ")
@@ -105,8 +111,8 @@ released() { # tag, commit
   : >"$CALLS"
   if PATH=$work/bin:$PATH scripts/check-release.sh "$1" "$2" 2>"$work/log"; then echo pass; else sed 's/^error: //' "$work/log"; fi
 }
-policy() { # head, author, branch, base, commit of the base. Prints why pr-policy refuses it, because any reason would do otherwise.
-  if PR_TITLE='chore: release 0.2.0' PR_BODY='' PR_AUTHOR=$2 PR_BRANCH=$3 PR_IS_FORK=false PR_BASE=${4:-main} \
+policy() { # head, author, branch, base, commit of the base, title, description. Prints why pr-policy refuses it, because any reason would do otherwise.
+  if PR_TITLE=${6:-chore: release 0.2.0} PR_BODY=${7:-} PR_AUTHOR=$2 PR_BRANCH=$3 PR_IS_FORK=false PR_BASE=${4:-main} \
     BASE_SHA=${5:-main} HEAD_SHA=$1 PATH=$work/bin:$PATH scripts/check-pull-request.sh >"$work/log" 2>&1; then echo pass
   else sed -n 's/^::error:://p' "$work/log"; fi
 }
