@@ -242,6 +242,7 @@ const fn interface(message: &Message) -> Option<FaultInterface> {
         | Message::Nsmf(_)
         | Message::Nudm(_) => FaultInterface::Sbi,
         Message::N2Lost
+        | Message::Overloaded(_)
         | Message::Command(_)
         | Message::AmfCommand(_)
         | Message::SmfCommand(_)
@@ -301,6 +302,7 @@ const fn octets(message: &mut Message) -> Option<&mut Vec<u8>> {
             | Downlink::NoConnection,
         )
         | Message::N2Lost
+        | Message::Overloaded(_)
         | Message::UplinkNotSent(_)
         | Message::DownlinkNotSent(_)
         | Message::Namf(_)

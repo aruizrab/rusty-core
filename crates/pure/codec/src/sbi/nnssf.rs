@@ -36,6 +36,11 @@ pub enum Message {
     NotifyResponse(ResponseTo<Notify>),
 }
 
+tells_overload! {
+    answers: SelectSlicesResponse UpdateAvailabilityResponse DeleteAvailabilityResponse SubscribeResponse NotifyResponse;
+    others: SelectSlices UpdateAvailability DeleteAvailability Subscribe Notify;
+}
+
 impl HideKeys for Message {
     /// These messages carry no keys.
     fn without_keys(&self) -> Self {
@@ -52,6 +57,7 @@ impl HideKeys for Message {
             })
             | Self::SelectSlicesResponse(Response {
                 id: _,
+                overload: _,
                 result:
                     Ok(SelectedSlices {
                         allowed: _,
@@ -72,6 +78,7 @@ impl HideKeys for Message {
             })
             | Self::UpdateAvailabilityResponse(Response {
                 id: _,
+                overload: _,
                 result: Ok(_) | Err(_),
             })
             | Self::DeleteAvailability(Request {
@@ -80,6 +87,7 @@ impl HideKeys for Message {
             })
             | Self::DeleteAvailabilityResponse(Response {
                 id: _,
+                overload: _,
                 result: Ok(()) | Err(_),
             })
             | Self::Subscribe(Request {
@@ -92,6 +100,7 @@ impl HideKeys for Message {
             })
             | Self::SubscribeResponse(Response {
                 id: _,
+                overload: _,
                 result: Ok(_) | Err(_),
             })
             | Self::Notify(Request {
@@ -104,6 +113,7 @@ impl HideKeys for Message {
             })
             | Self::NotifyResponse(Response {
                 id: _,
+                overload: _,
                 result: Ok(()) | Err(_),
             }) => self.clone(),
         }

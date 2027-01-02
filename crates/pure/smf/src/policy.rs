@@ -87,12 +87,14 @@ pub enum UpfReason {
     OnlyOneWorking,
     /// The others have no address left.
     OnlyOneWithAddresses,
+    /// The others have too much to do and asked for fewer sessions.
+    OnlyOneNotFull,
     /// The others are spares.
     OnlyOneNotSpare,
     /// It is the nearest.
     Nearest,
     /// With this one, it has the fewest sessions of the slice and data network for its weight, or as
-    /// few as the others and comes first.
+    /// few as the others and comes first. Those that another one took for it count too.
     FewestSessions,
 }
 
@@ -105,17 +107,79 @@ pub enum NoUpf {
     NotWorking,
     /// Those that it can use have no address left.
     NoAddresses,
+    /// Those that it can use have too much to do and asked for fewer sessions.
+    Full,
+}
+
+/// The sessions of a data network that count for one of its UPFs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Share {
+    /// Those that it has.
+    pub(crate) open: usize,
+    /// How many of them another one would have, if it had not been full.
+    pub(crate) for_others: usize,
+    /// Those that others have because this one was full.
+    pub(crate) elsewhere: usize,
+}
+
+/// The UPF for a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Choice<'a> {
+    pub(crate) anchor: &'a Anchor,
+    pub(crate) reason: UpfReason,
+    /// The one that would have it, if it was not full.
+    pub(crate) instead_of: Option<NodeId>,
 }
 
 impl DataNetwork {
     /// The UPF for a session of a phone at this gNB, by what is usual: whether it reaches the phone
     /// and works, how near it is and how much it has to do (TS 23.501 §6.3.3.3). `sessions` says how
-    /// many it has already, and each needs an address.
+    /// many it has already, and each needs an address. Those that are `full` do not get this one.
+    ///
+    /// What a full one does not get still counts as if it had it. Otherwise it would soon have the fewest sessions, and
+    /// get all that come as soon as it can take one again.
     pub(crate) fn anchor_for(
         &self,
         gnb: Option<GnbId>,
         is_usable: impl Fn(NodeId) -> bool,
-        sessions: impl Fn(NodeId) -> usize,
+        full: &BTreeSet<NodeId>,
+        sessions: impl Fn(NodeId) -> Share,
+    ) -> Result<Choice<'_>, NoUpf> {
+        let open = |upf| sessions(upf).open;
+        let usual = |upf| {
+            let share = sessions(upf);
+            (share.open + share.elsewhere).saturating_sub(share.for_others)
+        };
+        let (anchor, reason) = self.pick(gnb, &is_usable, &BTreeSet::new(), open, usual)?;
+        if !full.contains(&anchor.upf) {
+            return Ok(Choice {
+                anchor,
+                reason,
+                instead_of: None,
+            });
+        }
+        let instead_of = Some(anchor.upf);
+        // All that are left share these equally, also one that was full before.
+        let all = |upf| {
+            let share = sessions(upf);
+            share.open + share.elsewhere
+        };
+        let (anchor, reason) = self.pick(gnb, &is_usable, full, open, all)?;
+        Ok(Choice {
+            anchor,
+            reason,
+            instead_of,
+        })
+    }
+
+    /// The same for the one with the smallest `load`, if each has this many `open` sessions.
+    fn pick(
+        &self,
+        gnb: Option<GnbId>,
+        is_usable: impl Fn(NodeId) -> bool,
+        full: &BTreeSet<NodeId>,
+        open: impl Fn(NodeId) -> usize,
+        load: impl Fn(NodeId) -> usize,
     ) -> Result<(&Anchor, UpfReason), NoUpf> {
         let in_reach = self.anchors.iter().filter(|anchor| match &anchor.gnbs {
             None => true,
@@ -141,7 +205,13 @@ impl DataNetwork {
             return Err(NoUpf::NotWorking);
         }
         keep(&mut left, UpfReason::OnlyOneWithAddresses, &|it| {
-            (sessions(it.upf) as u64) < it.addresses.len()
+            (open(it.upf) as u64) < it.addresses.len()
+        });
+        if !left.is_empty() && left.iter().all(|it| full.contains(&it.upf)) {
+            return Err(NoUpf::Full);
+        }
+        keep(&mut left, UpfReason::OnlyOneNotFull, &|it| {
+            !full.contains(&it.upf)
         });
         let are_spares = left.iter().all(|anchor| anchor.weight == 0);
         if !are_spares {
@@ -160,7 +230,7 @@ impl DataNetwork {
         // Spares share the sessions equally.
         let weight = |anchor: &Anchor| u64::from(anchor.weight.max(1));
         // With the new session. The largest number of sessions is below 2^32, one for each address.
-        let load = |anchor: &Anchor| sessions(anchor.upf) as u64 + 1;
+        let load = |anchor: &Anchor| load(anchor.upf) as u64 + 1;
         let chosen = left.into_iter().min_by(|one, other| {
             // The loads for each unit of weight, without a fraction.
             (load(one) * weight(other)).cmp(&(load(other) * weight(one)))
@@ -174,10 +244,11 @@ impl DataNetwork {
         gnb: Option<GnbId>,
         works: impl Fn(NodeId) -> bool,
         returns: impl Fn(NodeId) -> bool,
-        sessions: impl Fn(NodeId) -> usize,
+        full: &BTreeSet<NodeId>,
+        sessions: impl Fn(NodeId) -> Share,
     ) -> bool {
-        self.anchor_for(gnb, works, &sessions).is_err()
-            && self.anchor_for(gnb, returns, &sessions).is_ok()
+        self.anchor_for(gnb, works, full, &sessions).is_err()
+            && self.anchor_for(gnb, returns, full, &sessions).is_ok()
     }
 }
 
@@ -644,9 +715,114 @@ mod tests {
         sessions: &[usize],
     ) -> Result<(u32, UpfReason), NoUpf> {
         let gnb = gnb.map(|gnb| GnbId::new(gnb, 24).unwrap());
-        let sessions = |upf: NodeId| sessions.get(upf.index() as usize - 1).map_or(0, |&it| it);
-        let anchor = network.anchor_for(gnb, |upf| !down.contains(&upf.index()), sessions);
-        anchor.map(|(anchor, reason)| (anchor.upf.index(), reason))
+        let sessions = |upf: NodeId| {
+            let open = sessions.get(upf.index() as usize - 1);
+            Share {
+                open: open.copied().unwrap_or_default(),
+                ..Share::default()
+            }
+        };
+        let is_usable = |upf: NodeId| !down.contains(&upf.index());
+        let anchor = network.anchor_for(gnb, is_usable, &BTreeSet::new(), sessions);
+        anchor.map(|choice| (choice.anchor.upf.index(), choice.reason))
+    }
+
+    /// A UPF that has too much to do gets nothing while another one can take it, be it farther away or a spare.
+    #[test]
+    fn a_full_upf_gets_no_session() {
+        let anchors = [
+            anchor(1, Some(&[1]), 1),
+            anchor(2, None, 1),
+            anchor(3, None, 0),
+        ];
+        let network = network(UpfChoice::Nearest, &anchors);
+        for (gnb, full, expected) in [
+            (1, &[][..], Ok((1, UpfReason::Nearest))),
+            (1, &[2], Ok((1, UpfReason::Nearest))),
+            (1, &[1], Ok((2, UpfReason::OnlyOneNotSpare))),
+            (1, &[1, 2], Ok((3, UpfReason::OnlyOneNotFull))),
+            (1, &[1, 2, 3], Err(NoUpf::Full)),
+            (2, &[2, 3], Err(NoUpf::Full)),
+        ] {
+            let full = full.iter().map(|&number| NodeId::new(5, number)).collect();
+            let gnb = Some(GnbId::new(gnb, 24).unwrap());
+            let found = network.anchor_for(gnb, |_| true, &full, |_| Share::default());
+            let found = found.map(|choice| (choice.anchor.upf.index(), choice.reason));
+            assert_eq!(found, expected, "at gNB {gnb:?} with {full:?}");
+        }
+    }
+
+    /// What a full UPF did not get counts as its own, so that it does not get everything afterwards.
+    #[test]
+    fn a_full_upf_has_nothing_to_catch_up() {
+        let network = network(
+            UpfChoice::Weighted,
+            &[
+                anchor(1, None, 2),
+                anchor(2, None, 1),
+                anchor(3, None, 1),
+                anchor(4, None, 0),
+            ],
+        );
+        let mut shares = [Share::default(); 4];
+        let open = |shares: &mut [Share; 4], full: &[u32]| {
+            let full = full.iter().map(|&number| NodeId::new(5, number)).collect();
+            let sessions = |upf: NodeId| shares[upf.index() as usize - 1];
+            let choice = network.anchor_for(None, |_| true, &full, sessions).unwrap();
+            let (upf, instead_of) = (choice.anchor.upf.index(), choice.instead_of);
+            shares[upf as usize - 1].open += 1;
+            if let Some(full) = instead_of {
+                shares[upf as usize - 1].for_others += 1;
+                shares[full.index() as usize - 1].elsewhere += 1;
+            }
+            (upf, instead_of.map(NodeId::index))
+        };
+        let taken: Vec<_> = (0..8).map(|_| open(&mut shares, &[1])).collect();
+        // The others share half of the sessions equally, besides their own. The spare is not needed.
+        assert_eq!(shares.map(|share| share.open), [0, 4, 4, 0]);
+        assert_eq!(shares.map(|share| share.for_others), [0, 2, 2, 0]);
+        assert_eq!(taken[..3], [(2, Some(1)), (3, Some(1)), (2, None)]);
+        // Once it has room again, it gets half of the new ones, not all.
+        for _ in 0..8 {
+            assert_eq!(open(&mut shares, &[]).1, None);
+        }
+        assert_eq!(shares.map(|share| share.open), [4, 6, 6, 0]);
+        // If all but the spare are full, it takes all.
+        assert_eq!(open(&mut shares, &[1, 2, 3]).0, 4);
+
+        // One that was full before does not catch up either with what comes from the next one.
+        shares[1..3].copy_from_slice(&[(10, 0, 4), (14, 0, 0)].map(share));
+        shares[0] = Share::default();
+        let taken = [(); 4].map(|()| open(&mut shares, &[1]));
+        assert_eq!(taken.map(|(upf, _)| upf), [2, 3, 2, 3]);
+        assert!(taken.iter().all(|(_, instead_of)| *instead_of == Some(1)));
+    }
+
+    /// What counts is the addresses that it has given away itself.
+    #[test]
+    fn sessions_elsewhere_need_no_addresses() {
+        let network = network(
+            UpfChoice::Weighted,
+            &[anchor(1, None, 1), anchor(2, None, 1)],
+        );
+        let most = usize::from(ADDRESSES);
+        let choose = |first: (usize, usize, usize), second: (usize, usize, usize)| {
+            let shares = [first, second].map(share);
+            let sessions = |upf: NodeId| shares[upf.index() as usize - 1];
+            let full = BTreeSet::new();
+            let choice = network.anchor_for(None, |_| true, &full, sessions);
+            choice.unwrap().anchor.upf.index()
+        };
+        assert_eq!(choose((1, 0, most), (most, 0, 0)), 1);
+        assert_eq!(choose((most, most, 0), (most - 1, 0, 0)), 2);
+    }
+
+    fn share((open, for_others, elsewhere): (usize, usize, usize)) -> Share {
+        Share {
+            open,
+            for_others,
+            elsewhere,
+        }
     }
 
     /// The nearest UPF is the one with the fewest gNBs.
@@ -737,20 +913,27 @@ mod tests {
         let anchors = [anchor(1, Some(&[1]), 1), anchor(2, None, 1)];
         let two = network(UpfChoice::Nearest, &anchors);
         let full = usize::from(ADDRESSES);
-        for (gnb, works, returns, sessions, expected) in [
-            (1, &[1][..], &[2][..], [0, 0], false),
+        for (gnb, works, returns, sessions, busy, expected) in [
+            (1, &[1][..], &[2][..], [0, 0], &[][..], false),
             // It has no address left.
-            (1, &[1], &[2], [full, 0], true),
-            (1, &[1], &[2], [full, full], false),
-            (1, &[], &[1], [0, 0], true),
-            (1, &[], &[], [0, 0], false),
+            (1, &[1], &[2], [full, 0], &[], true),
+            (1, &[1], &[2], [full, full], &[], false),
+            // It has too much to do.
+            (1, &[1], &[2], [0, 0], &[1], true),
+            (1, &[1], &[2], [0, 0], &[1, 2], false),
+            (1, &[], &[1], [0, 0], &[], true),
+            (1, &[], &[], [0, 0], &[], false),
             // The one that comes back does not reach the gNB.
-            (2, &[], &[1], [0, 0], false),
+            (2, &[], &[1], [0, 0], &[], false),
         ] {
+            let busy = busy.iter().map(|&number| NodeId::new(5, number)).collect();
             let gnb = GnbId::new(gnb, 24).ok();
             let is_in = |list: &'static [u32]| move |upf: NodeId| list.contains(&upf.index());
-            let sessions = |upf: NodeId| sessions[upf.index() as usize - 1];
-            let waits = two.has_to_wait(gnb, is_in(works), is_in(returns), sessions);
+            let sessions = |upf: NodeId| Share {
+                open: sessions[upf.index() as usize - 1],
+                ..Share::default()
+            };
+            let waits = two.has_to_wait(gnb, is_in(works), is_in(returns), &busy, sessions);
             assert_eq!(waits, expected, "{gnb:?} {works:?} {returns:?}");
         }
     }

@@ -154,7 +154,7 @@ use rusty_core_types::{
 };
 use serde::{Deserialize, Serialize};
 
-use admission::turn_away;
+use admission::{Overload, turn_away};
 use connections::Connections;
 use forwarding::Forwards;
 use guests::Guests;
@@ -383,6 +383,10 @@ pub struct Gnb {
     is_full: bool,
     /// The flows whose guaranteed rate the gNB cannot keep now, and whether that is said. They are sorted.
     not_kept: Vec<(guarantees::Place, bool)>,
+
+    /// What the AMF asked for because it has too much to do.
+    #[serde(default)]
+    overload: Option<Overload>,
     sessions: DataSessions,
     listeners: Listeners,
     handovers: Handovers,
@@ -432,6 +436,8 @@ impl Gnb {
             connections: Connections::default(),
             is_full: false,
             not_kept: Vec::new(),
+
+            overload: None,
             sessions: DataSessions::default(),
             listeners: Listeners::default(),
             handovers: Handovers::default(),
@@ -600,7 +606,7 @@ impl Gnb {
                 self.stop_fetching(phone, ctx);
                 self.lose(phone, ReleaseReason::Reconnected, ctx);
                 self.leave_phone(phone, CauseRadioNetwork::RadioConnectionWithUeLost, ctx);
-                if !self.admits(cause, ctx) {
+                if !self.admits(cause, ctx) || self.holds_back(cause, ctx) {
                     turn_away(phone, ctx);
                     return;
                 }

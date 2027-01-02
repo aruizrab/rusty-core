@@ -90,7 +90,7 @@ impl Amf {
                     gnb: None,
                     recovery_time,
                 });
-                self.update_answered(smf, Response { id, result }, ctx);
+                self.update_answered(smf, Response::to(id, result), ctx);
             }
         }
     }

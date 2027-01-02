@@ -26,6 +26,7 @@ use crate::{
     Message,
     admission::Admission,
     configuration::{Entitlement, SliceChange},
+    congestion::Urgency,
     handover::Handover,
     path_switch::PathSwitch,
     sessions::{Activation, Delivery, radio::RadioSessions},
@@ -70,6 +71,9 @@ pub struct OnN2 {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Phone {
     connection: Connection,
+    /// How urgent it was when it connected.
+    #[serde(default)]
+    urgency: Urgency,
     step: Step,
     /// Why the gNB was told to let it go, if it was. Nothing else happens with it then.
     released: Option<Cause>,
@@ -767,6 +771,7 @@ impl Phones {
     fn add(&mut self, id: AmfUeNgapId, connection: Connection, step: Step) {
         let phone = Phone {
             connection,
+            urgency: Urgency::None,
             step,
             released: None,
             has_context: false,
@@ -947,6 +952,23 @@ impl Phones {
         first
             .into_iter()
             .chain(second.filter(|id| first != Some(*id)))
+    }
+
+    /// Notes how urgent what the phone connected for is.
+    pub(crate) fn comes_for(&mut self, id: AmfUeNgapId, urgency: Urgency) {
+        if let Some(phone) = self.by_id.get_mut(&id) {
+            phone.urgency = urgency;
+        }
+    }
+
+    pub(crate) fn urgency(&self, id: AmfUeNgapId) -> Urgency {
+        self.by_id
+            .get(&id)
+            .map_or(Urgency::None, |phone| phone.urgency)
+    }
+
+    pub(crate) fn has_priority(&self, id: AmfUeNgapId) -> bool {
+        self.urgency(id) == Urgency::Priority
     }
 
     pub(crate) fn connection(&self, id: AmfUeNgapId) -> Option<Connection> {
@@ -1297,6 +1319,7 @@ impl Phones {
             left.retain(|session| !sessions.contains(session));
             new.radio = RadioSessions::with(sessions);
             new.connection.tracking_area = area.unwrap_or(new.connection.tracking_area);
+            new.urgency = old.urgency;
             new.step = core::mem::replace(&mut old.step, Step::Release);
             new.supi = old.supi.take();
             new.numbers = core::mem::take(&mut old.numbers);

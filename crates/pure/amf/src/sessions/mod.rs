@@ -36,6 +36,8 @@ pub(crate) struct Delivery {
     nas: Option<NasContainer>,
     /// Why the phone gets its own message back.
     cause: Option<GmmCause>,
+    /// How many seconds it has to wait before it sends it again.
+    back_off: Option<u64>,
     gnb: Option<GnbPart>,
     /// Whether a phone that is not connected does not need it.
     skip_if_idle: bool,

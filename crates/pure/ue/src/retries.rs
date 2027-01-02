@@ -35,9 +35,7 @@ struct Retry {
 impl Retries {
     /// The phone does not have this session, for this reason. It asks again if that may pass.
     pub(crate) fn failed(&mut self, wanted: Wanted, reason: SessionFailure) {
-        // Whoever told the phone to open the session learns that it has to wait.
-        let is_told_to_wait = reason == SessionFailure::MustWait && wanted.tries == 0;
-        if wanted.asks_again && may_pass(reason) && !is_told_to_wait {
+        if wanted.asks_again && may_pass(reason) {
             self.lost(wanted);
         }
     }

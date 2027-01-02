@@ -164,6 +164,7 @@ impl Network {
                 ]),
             )]),
             inactivity_timer: None,
+            back_off: None,
             epoch: EPOCH,
         })
         .unwrap();

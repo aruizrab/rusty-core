@@ -254,7 +254,11 @@ impl Network {
     }
 
     fn answer(&mut self, smf: NodeId, id: RequestId, result: Result<(), Error>) -> Vec<Event> {
-        let response = Response { id, result };
+        let response = Response {
+            overload: None,
+            id,
+            result,
+        };
         let log = self.send(smf, npcf::Message::UpdateNotifyResponse(response));
         assert_eq!(log.sent, []);
         log.reported
@@ -558,7 +562,11 @@ fn reports_of_used_data_stop() {
         };
         let request = npcf::Message::UpdateSmPolicy(Request { id: ID, operation });
         let log = network.send(SMF, request);
-        let answer = npcf::Message::UpdateSmPolicyResponse(Response { id: ID, result });
+        let answer = npcf::Message::UpdateSmPolicyResponse(Response {
+            id: ID,
+            result,
+            overload: None,
+        });
         assert_eq!((log.sent, log.reported), (vec![(SMF, answer)], reported));
     }
     assert_eq!(network.sessions(), 1);
@@ -622,6 +630,7 @@ fn drops_what_only_a_pcf_can_say() {
     let policy = network.create(1, 5, 1);
     let messages = [
         npcf::Message::CreateSmPolicyResponse(Response {
+            overload: None,
             id: ID,
             result: Ok(policy.clone()),
         }),
@@ -637,14 +646,17 @@ fn drops_what_only_a_pcf_can_say() {
             },
         }),
         npcf::Message::UpdateSmPolicyResponse(Response {
+            overload: None,
             id: ID,
             result: Ok(Counting::default()),
         }),
         npcf::Message::DeleteSmPolicyResponse(Response {
+            overload: None,
             id: ID,
             result: Ok(()),
         }),
         npcf::Message::CreateAmPolicyResponse(Response {
+            overload: None,
             id: ID,
             result: Err(AmError::UserUnknown),
         }),
@@ -659,6 +671,7 @@ fn drops_what_only_a_pcf_can_say() {
             },
         }),
         npcf::Message::DeleteAmPolicyResponse(Response {
+            overload: None,
             id: ID,
             result: Ok(()),
         }),
@@ -1107,7 +1120,11 @@ mod phones {
         let mut network = Network::new();
         create(&mut network, AMF, 1, Some(ambr(5000, 9000)));
         let answer = |network: &mut Network, amf, id, result| {
-            let response = Response { id, result };
+            let response = Response {
+                overload: None,
+                id,
+                result,
+            };
             let log = network.send(amf, npcf::Message::UpdateAmPolicyResponse(response));
             assert_eq!(log.sent, []);
             log.reported

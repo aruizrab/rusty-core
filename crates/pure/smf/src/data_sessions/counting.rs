@@ -60,6 +60,7 @@ impl Smf {
         message: nnsacf::Message,
         ctx: &mut Ctx<'_, Self>,
     ) {
+        self.peers.learn(from, message.overload(), ctx.now());
         let nnsacf::Message::UpdateSessionsResponse(response) = message else {
             return ctx.emit(|| Event::Ignored);
         };

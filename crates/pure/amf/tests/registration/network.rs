@@ -3,7 +3,8 @@
 use std::time::Duration;
 
 use rusty_core_amf::{
-    Amf, Config, Event, Failure, Limits, Message as Sent, PERIODIC_UPDATE, Rest, SmfChoice,
+    Amf, BACK_OFF, Config, Event, Failure, Limits, Message as Sent, PERIODIC_UPDATE, Rest,
+    SmfChoice,
 };
 use rusty_core_codec::{
     nas::{
@@ -192,7 +193,7 @@ impl Observer<Amf> for Log {
                 Sent::Neir(message) => self.eir.push(message.clone()),
                 Sent::Nnsacf(message) => self.nsacf.push(message.clone()),
                 Sent::Npcf(message) => self.pcf.push(message.clone()),
-                message @ (Sent::Command(_) | Sent::N2Lost) => {
+                message @ (Sent::Command(_) | Sent::N2Lost | Sent::Overloaded(_)) => {
                     panic!("the AMF sent {message:?}")
                 }
                 message @ (Sent::Namf(_) | Sent::Nsmf(_)) => {
@@ -272,6 +273,8 @@ pub(crate) struct Network {
     pub id: AmfUeNgapId,
     /// How often a phone connected.
     pub connections: u64,
+    /// Why phones connect.
+    pub cause: RrcEstablishmentCause,
     /// The number of the last subscription to the slices.
     pub subscription: Option<sbi::RequestId>,
     pub smfs: Smfs,
@@ -325,6 +328,9 @@ pub(crate) fn config() -> Config {
         slices: slices(&["1", "2", "3", "4"]),
         gnbs: None,
         limits: None,
+        back_off: Some(BACK_OFF),
+        // Most tests look at what one phone and its gNB hear.
+        ask_gnbs: None,
         ciphering: NasAlgorithm::Aes,
         periodic_update: PERIODIC_UPDATE,
         ausf: AUSF,
@@ -401,6 +407,7 @@ impl Network {
             sim,
             id: 1.try_into().unwrap(),
             connections: 0,
+            cause: RrcEstablishmentCause::MoSignalling,
             subscription: None,
             smfs: Smfs::default(),
         };
@@ -419,7 +426,7 @@ impl Network {
     }
 
     pub(crate) fn send(&mut self, from: NodeId, message: Sent) -> Log {
-        if let Sent::Nsmf(nsmf::Message::CreateSmContextResponse(Response { id, result })) =
+        if let Sent::Nsmf(nsmf::Message::CreateSmContextResponse(Response { id, result, .. })) =
             &message
             && let Some((session, created)) = self.smfs.asked.get(id).zip(result.as_ref().ok())
         {
@@ -513,6 +520,7 @@ impl Network {
         let expected = self.connections.try_into().unwrap();
         let log = self.n2(InitialUeMessage {
             ran_ue_id: ran_id(expected),
+            establishment_cause: Some(self.cause),
             ..first_message(area, nas)
         });
         let Some(Event::PhoneConnected { phone, gnb: GNB }) = log.reported.first() else {
