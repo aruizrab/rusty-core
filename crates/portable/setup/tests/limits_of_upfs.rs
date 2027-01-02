@@ -338,16 +338,25 @@ fn a_step_waits_until_a_link_of_a_upf_is_full() {
     assert!(log.pings.contains_key("viewers-1"));
 }
 
+/// How many queues `validate` calls useless.
+fn useless_queues(yaml: &str) -> usize {
+    let (_, hints) = Scenario::parse_with_hints(yaml).unwrap();
+    let mut hints: Vec<_> = hints.into_iter().collect();
+    hints.retain(|hint| hint.message.starts_with("nothing ever waits here"));
+    hints.len()
+}
+
 /// Nor does it matter if the gNB has the rate and the UPF the queue.
 #[test]
 fn a_queue_of_a_upf_can_go_with_the_rate_of_a_gnb() {
-    let parse = |gnb: &str| {
+    let yaml = |gnb: &str| {
         let edge = "    edge:\n      limits: {links: {n3: {queue: 1MB}}}\n";
         let rate = format!("  {gnb}:\n    limits: {{links: {{n3: {{rate: 1Gbps}}}}}}\n");
         let yaml = EXAMPLE.replacen("    edge:\n", edge, 1);
-        Scenario::parse(&yaml.replacen(&format!("  {gnb}:\n"), &rate, 1))
+        yaml.replacen(&format!("  {gnb}:\n"), &rate, 1)
     };
-    let scenario = parse("west").unwrap();
+    assert_eq!(useless_queues(&yaml("west")), 0);
+    let scenario = Scenario::parse(&yaml("west")).unwrap();
     let mut upfs = scenario.network.upfs.values();
     let edge = upfs.find_map(|upf| upf.limits.as_ref()).unwrap();
     let link = edge.n3_to.values().next().unwrap();
@@ -355,22 +364,22 @@ fn a_queue_of_a_upf_can_go_with_the_rate_of_a_gnb() {
     assert_eq!(link.queue, Some(1_000_000));
 
     // This UPF does not reach the other gNB.
-    let problems = parse("east").unwrap_err();
-    assert!(problems[0].message.starts_with("nothing ever waits here"));
+    assert_eq!(useless_queues(&yaml("east")), 1);
 }
 
 /// A gNB can leave the rate to its UPF, as it can leave it to the section.
 #[test]
 fn a_queue_of_a_gnb_can_go_with_the_rate_of_its_upf() {
-    let parse = |upf: &str| {
+    let yaml = |upf: &str| {
         let upf = format!("    {upf}:\n      limits: {{links: {{n3: {{rate: 1Gbps}}}}}}\n");
         let name = upf.lines().next().unwrap().to_owned() + "\n";
         let yaml = EXAMPLE.replacen(&name, &upf, 1);
         let yaml = yaml.replacen("    central:\n", "    central:\n      gnbs: [east]\n", 1);
         let west = "  west:\n    limits: {links: {n3: {queue: 1MB}}}\n";
-        Scenario::parse(&yaml.replacen("  west:\n", west, 1))
+        yaml.replacen("  west:\n", west, 1)
     };
-    let scenario = parse("edge").unwrap();
+    assert_eq!(useless_queues(&yaml("edge")), 0);
+    let scenario = Scenario::parse(&yaml("edge")).unwrap();
     let mut edge = scenario.network.upfs.iter();
     let edge = edge.find_map(|(_, upf)| upf.limits.as_ref()).unwrap();
     let link = edge.n3_to.values().next().unwrap();
@@ -390,14 +399,25 @@ fn a_queue_of_a_gnb_can_go_with_the_rate_of_its_upf() {
             "  west:\n    limits: {links: {n3: {queue: 1MB}}}\n",
             1,
         );
-    Scenario::parse(&none).unwrap();
+    assert_eq!(useless_queues(&none), 0);
     let edge = "    edge:\n      limits: {links: {n3: {rate: none}}}\n";
-    let problems = Scenario::parse(&none.replacen("    edge:\n", edge, 1)).unwrap_err();
-    assert!(problems[0].message.starts_with("nothing ever waits here"));
+    assert_eq!(useless_queues(&none.replacen("    edge:\n", edge, 1)), 1);
 
     // The other one does not reach it.
-    let problems = parse("central").unwrap_err();
-    assert!(problems[0].message.starts_with("nothing ever waits here"));
+    assert_eq!(useless_queues(&yaml("central")), 1);
+}
+
+/// A queue of all links does something if only one UPF has a rate, or a step gives it one.
+#[test]
+fn a_queue_in_the_section_can_go_with_the_rate_of_a_upf() {
+    let all = "\nlimits: {links: {n6: {queue: 1MB}}}\ngnbs:\n";
+    let yaml = EXAMPLE.replacen("\ngnbs:\n", all, 1);
+    assert_eq!(useless_queues(&yaml), 1);
+    for (link, useless) in [("n6", 0), ("n4", 1)] {
+        let edge = format!("    edge:\n      limits: {{links: {{{link}: {{rate: 1Gbps}}}}}}\n");
+        let yaml = yaml.replacen("    edge:\n", &edge, 1);
+        assert_eq!(useless_queues(&yaml), useless, "{link}");
+    }
 }
 
 /// The keys mean the same as for all links, so what is wrong there is wrong here.
@@ -413,8 +433,9 @@ fn a_queue_of_a_upf_needs_a_rate() {
         "\nlimits: {links: {n3: {queue: 1MB}}}\ngnbs:\n",
         1,
     );
+    assert_eq!([&own, &everywhere].map(|yaml| useless_queues(yaml)), [1, 1]);
     let messages = |yaml: &str| {
-        let problems = Scenario::parse(yaml).unwrap_err();
+        let problems = Scenario::parse(&yaml.replacen("1MB", "1kB", 1)).unwrap_err();
         problems
             .iter()
             .map(|it| it.message.clone())

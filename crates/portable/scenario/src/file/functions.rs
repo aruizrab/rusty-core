@@ -11,7 +11,7 @@ use serde_saphyr::Location;
 
 use super::limits::{
     Changed, ChangedSchema, LimitSchema, OrNone, Place, Value, new, or_usual, share, short_queue,
-    time_or_usual, useless_queue,
+    time_or_usual, useless_queue, written_at,
 };
 use super::values::{Rate, Size};
 use super::{File, Problems, SchemaMap, Time, place, present, without_default};
@@ -228,7 +228,6 @@ impl FunctionFile {
     }
 
     fn check(&self, name: &Name, kind: Kind, problems: &mut Problems) {
-        let limits = self.limits();
         let known = messages_to(kind);
         for (message, written) in &self.times {
             if !known.contains(message.as_str()) {
@@ -239,14 +238,6 @@ impl FunctionFile {
                 );
                 problems.add(written.referenced, message);
             }
-        }
-        if let Some(Spanned {
-            value: OrNone::Is(_),
-            referenced: at,
-        }) = &self.queue
-            && !MakesWait::of(&limits).makes_messages_wait()
-        {
-            problems.add(*at, useless_queue(NEEDS_TIME));
         }
         if let Some(back_off) = &self.back_off {
             let at = back_off.referenced;
@@ -297,9 +288,23 @@ impl FunctionFile {
             value: OrNone::Is(size),
             referenced: at,
         }) = &user_plane.value.queue
+            && size.0 < MIN_QUEUE
         {
-            check_packets(*at, size.0, has_speed(&limits.user_plane), problems);
+            problems.add(*at, short_queue());
         }
+    }
+
+    /// The queues where nothing waits, and what is missing for that.
+    pub(super) fn useless_queues(&self, can_wait: CanWait) -> [Option<(Location, String)>; 2] {
+        let messages = written_at(self.queue.as_ref());
+        let messages = messages.filter(|_| !can_wait.messages);
+        let user_plane = self.user_plane.as_ref();
+        let packets = user_plane.and_then(|written| written_at(written.value.queue.as_ref()));
+        let packets = packets.filter(|_| !can_wait.packets);
+        [
+            messages.map(|at| (at, useless_queue(NEEDS_TIME))),
+            packets.map(|at| (at, useless_queue(NEEDS_SPEED))),
+        ]
     }
 }
 
@@ -367,10 +372,6 @@ impl MakesWait {
     const fn makes_packets_wait(self) -> bool {
         self.speed[0] || self.speed[1]
     }
-}
-
-const fn has_speed(limits: &UserPlaneLimits) -> bool {
-    limits.packets.is_some() || limits.rate.is_some()
 }
 
 fn check_packets(at: Location, octets: u64, has_speed: bool, problems: &mut Problems) {
