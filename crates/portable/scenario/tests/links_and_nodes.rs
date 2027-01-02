@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use rusty_core_scenario::{
-    Anchor, FaultInterface, MessageEffect, Name, Problem, Scenario, Span, Step, What, Who,
+    Anchor, Decibels, FaultInterface, MessageEffect, Name, Problem, Scenario, Span, Step, What, Who,
 };
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/two-groups.yaml");
@@ -118,6 +118,89 @@ fn reads_steps_for_nodes() {
     assert_eq!(found, expected);
 }
 
+/// The example with a section `radio`.
+fn with_radio(step: &str) -> String {
+    let yaml = written(&[step]);
+    let radio = "\nradio: {environment: urban_macro}\n\ngnbs:";
+    let yaml = yaml.replacen("\ngnbs:", radio, 1);
+    let place = "tracking_area: \"000001\"\n    position: {x: 0, y: 0}";
+    yaml.replace("tracking_area: \"000001\"", place)
+}
+
+#[test]
+fn reads_how_much_weaker_a_gnb_gets() {
+    let found = |keys: &str| {
+        let yaml = with_radio(&format!("a: {{at: 1s, who: gnb-1, do: weaken, {keys}}}"));
+        let scenario = Scenario::parse(&yaml).unwrap_or_else(|error| panic!("{yaml}{error:?}"));
+        scenario.timeline[&name("a")].what.clone()
+    };
+    let weaken = |by, ramp| What::Weaken {
+        who: Who::all_of(vec![name("gnb-1")]),
+        by,
+        ramp,
+    };
+    let expected = weaken(Decibels::fixed(20), Duration::ZERO);
+    assert_eq!(found("by: 20"), expected);
+    let expected = weaken(Decibels::between(0, 100), Duration::from_secs(5));
+    assert_eq!(found("by: {from: 0, to: 100}, ramp: 5s"), expected);
+}
+
+#[test]
+fn rejects_wrong_details_of_a_weaker_gnb() {
+    let message = |keys: &str| {
+        let yaml = with_radio(&format!("a: {{at: 1s, {keys}}}"));
+        let problems = Scenario::parse(&yaml).expect_err(keys);
+        assert_eq!(problems.len(), 1, "{keys}: {problems:?}");
+        problems[0].message.clone()
+    };
+    for (keys, expected) in [
+        ("who: gnb-1, do: weaken", "this step needs the key `by`"),
+        (
+            "who: gnb-1, do: weaken, by: 20ms",
+            "`by` has to be a whole number of dB here, such as 20",
+        ),
+        (
+            "who: gnb-1, do: weaken, by: 20dB",
+            "write dB without the unit, such as 20",
+        ),
+        (
+            "who: gnb-1, do: weaken, by: 101",
+            "`by` can be at most 100 dB, which is more than enough to silence a gNB",
+        ),
+        (
+            "who: gnb-1, do: weaken, by: {from: 10, to: 900}",
+            "`by` can be at most 100 dB, which is more than enough to silence a gNB",
+        ),
+        (
+            "who: gnb-1, do: weaken, by: {from: 9, to: 9}",
+            "`from` has to be less than `to`",
+        ),
+        (
+            "who: gnb-1, do: weaken, by: 5, ramp: 0s",
+            "`ramp` has to be more than zero",
+        ),
+        (
+            "who: gnb-1, do: fail, ramp: 1s",
+            "`ramp` only belongs to `weaken`",
+        ),
+        (
+            "who: {interface: n2}, do: delay, by: 5",
+            "`by` has to be a time here, such as 250ms",
+        ),
+    ] {
+        let found = message(keys);
+        assert!(found.starts_with(expected), "{keys}: {found}");
+    }
+    let found = message("who: gnb-1, do: weaken, by: -5");
+    assert!(found.contains("this cannot be less than zero"), "{found}");
+}
+
+#[test]
+fn only_a_gnb_with_a_place_gets_weaker() {
+    let message = "`weaken` needs the section `radio`, because without it no gNB has a range";
+    rejects("at: 1s, who: gnb-1, do: weaken, by: 20", "weaken", message);
+}
+
 /// Whether it counts as a fault does not matter for this.
 #[test]
 fn knows_what_gets_in_the_way() {
@@ -170,7 +253,7 @@ fn says_which_steps_show_themselves() {
 #[test]
 fn rejects_keys_that_are_missing_or_mean_nothing() {
     let links = "only belongs to `drop`, `delay`, `change` and `duplicate`";
-    let ending = "only belongs to `vanish`, `fail`, `disconnect`, `drop`, `delay`, `change`, `duplicate`, `withdraw_slice`, `change_policy` and `change_limits`";
+    let ending = "only belongs to `vanish`, `change_traffic`, `fail`, `disconnect`, `weaken`, `drop`, `delay`, `change`, `duplicate`, `withdraw_slice`, `change_policy` and `change_limits`";
     for (step, word, message) in [
         (
             "at: 1s, do: drop",
@@ -190,7 +273,7 @@ fn rejects_keys_that_are_missing_or_mean_nothing() {
         (
             "at: 1s, do: drop, who: {interface: n2}, by: 1s",
             "1s}",
-            "`by` only belongs to `delay` and `duplicate`".into(),
+            "`by` only belongs to `delay`, `duplicate` and `weaken`".into(),
         ),
         (
             "at: 1s, do: restart, who: gnb-1, for: 7s",
@@ -215,7 +298,7 @@ fn rejects_keys_that_are_missing_or_mean_nothing() {
         (
             "at: 1s, do: drop, who: {interface: n2}, over: 9s",
             "9s",
-            "`over` only belongs to what phones do, and to `restart`, `disconnect` and `fail`"
+            "`over` only belongs to what phones do, and to `restart`, `disconnect`, `fail` and `weaken`"
                 .into(),
         ),
     ] {

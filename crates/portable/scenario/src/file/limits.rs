@@ -14,20 +14,19 @@ use serde_saphyr::Location;
 
 use super::drawn::{self, EachTimeSchema, drawn, problem_of};
 use super::functions::{FunctionChangeFile, FunctionFile, Room};
-use super::values::{Rate, Size};
+use super::user_plane::UpfFile;
+use super::values::{Rate, Scale, Size};
 use super::{
     File, GnbFile, NO_N9, NO_XN, Problems, SchemaMap, Time, place, present, without_default,
 };
 use crate::{
     CellChange, CellLimits, FaultInterface, Limited, LinkChange, LinkLimits, Name, NetworkLimits,
-    NewLimit,
-    limits::Quantity,
+    NewLimit, UpfLimits,
+    limits::{MIN_QUEUE, Quantity, Scaled as _},
     spanned::Spanned,
     yaml::{Node, Yaml},
 };
 
-/// Our choice: the longest packet, with the headers of a tunnel, fits into any queue.
-pub(super) const MIN_QUEUE: u64 = 2_000;
 /// The word for no limit.
 const NONE: &str = "none";
 /// The highest share in percent. This is our choice too.
@@ -44,7 +43,7 @@ pub(super) struct LimitsFile {
     /// What the links can carry that the messages between nodes use.
     #[serde(default)]
     links: LinksFile,
-    /// How much time the core functions need, by their names: `amf`, `ausf`, `udm`, `smf`, `nssf`, `pcf`, `eir`, and
+    /// How much time the core functions need, by their names: `amf`, `ausf`, `udm`, `smf`, `nssf`, `pcf`, `eir`, `nsacf`, and
     /// the UPFs.
     #[serde(default)]
     #[schemars(with = "SchemaMap<Name, FunctionFile>")]
@@ -53,6 +52,11 @@ pub(super) struct LimitsFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Time", extend("default" = "100ms"))]
     full_after: Option<Spanned<Time>>,
+    /// How many of the phones of the real place this scenario has. All limits here, of gNBs and in steps are then written
+    /// for the real place, and each is made so much smaller.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Scale", extend("default" = "100%"))]
+    scale: Option<Scale>,
 }
 
 /// What the cell and the links of this gNB can carry. What is absent is as in the section `limits`.
@@ -134,6 +138,31 @@ struct GnbLinksFile {
     /// What it sends to other gNBs.
     #[serde(default)]
     xn: LinkFile,
+}
+
+/// What the links of this UPF can carry. What is absent is as in the section `limits`.
+#[derive(Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(rename = "UpfLimits")]
+pub(super) struct UpfLimitsFile {
+    /// What its links can carry.
+    #[serde(default)]
+    links: UpfLinksFile,
+}
+
+#[derive(Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(rename = "UpfLinks")]
+struct UpfLinksFile {
+    /// Its links to gNBs. What a gNB says about its `n3` itself counts first.
+    #[serde(default)]
+    n3: LinkFile,
+    /// Its link to the SMF.
+    #[serde(default)]
+    n4: LinkFile,
+    /// Its links to the servers.
+    #[serde(default)]
+    n6: LinkFile,
 }
 
 /// What each direction of a link can carry.
@@ -547,6 +576,16 @@ impl GnbLinksFile {
     }
 }
 
+impl UpfLinksFile {
+    fn each(&self) -> [(FaultInterface, &LinkFile); 3] {
+        [
+            (FaultInterface::N3, &self.n3),
+            (FaultInterface::N4, &self.n4),
+            (FaultInterface::N6, &self.n6),
+        ]
+    }
+}
+
 impl LinksFile {
     /// All but the SBI.
     fn each(&self) -> [(FaultInterface, &LinkFile); 6] {
@@ -591,6 +630,16 @@ impl GnbLimitsFile {
     }
 }
 
+impl UpfLimitsFile {
+    /// What holds for this UPF, if this is what holds for the others.
+    fn links(&self, usual: &Limited) -> BTreeMap<FaultInterface, LinkLimits> {
+        with_limits(self.links.each().into_iter().map(|(interface, link)| {
+            let usual = usual.links.get(&interface).copied();
+            (interface, link.limits(usual.unwrap_or_default()))
+        }))
+    }
+}
+
 fn with_limits(
     links: impl Iterator<Item = (FaultInterface, LinkLimits)>,
 ) -> BTreeMap<FaultInterface, LinkLimits> {
@@ -600,7 +649,7 @@ fn with_limits(
 }
 
 impl File {
-    /// What holds without any step, for gNBs that say nothing themselves.
+    /// What holds without any step, for gNBs that say nothing themselves. It is not scaled yet.
     pub(super) fn usual_limits(&self) -> NetworkLimits {
         let Some(limits) = &self.limits else {
             return NetworkLimits::default();
@@ -610,6 +659,7 @@ impl File {
             all: limits.limits(),
             functions: self.function_limits(),
             full_after: (limits.full_after.as_ref()).map_or(usual, |time| time.value.0),
+            scale: limits.scale.map_or(crate::Scale::WHOLE, |scale| scale.0),
         }
     }
 
@@ -623,15 +673,37 @@ impl File {
                 (limits.links.each().into_iter()).map(|(on, link)| (on, link, &usual.links)),
             );
         }
-        let gnbs = self.gnbs.values();
-        let own: Vec<_> = gnbs
-            .filter_map(|gnb| Some((gnb.limits.as_ref()?, gnb.limits(&usual))))
-            .collect();
+        let gnbs = self.gnbs.iter().filter_map(|(name, gnb)| {
+            let (written, mut limits) = (gnb.limits.as_ref()?, gnb.limits(&usual));
+            // What the gNB does not say itself, a UPF can say.
+            if written.links.n3.queue.is_some()
+                && let Some(link) = self.n3_to_upfs(name, gnb, &usual)
+            {
+                limits.links.insert(FaultInterface::N3, link);
+            }
+            Some((written, limits))
+        });
+        let own: Vec<_> = gnbs.collect();
         for (written, limits) in &own {
             written.cell.check(&limits.cell, problems);
             links.extend(
                 (written.links.each().into_iter()).map(|(on, link)| (on, link, &limits.links)),
             );
+        }
+        let upfs = self.upfs().into_iter().flatten().filter_map(|(name, upf)| {
+            let written = upf.value.limits.as_ref()?;
+            let mut limits = written.links(&usual);
+            // A gNB can have the rate for a queue of its UPF.
+            if written.links.n3.queue.is_some()
+                && let Some(link) = self.n3_to_gnbs(name, &upf.value, &usual)
+            {
+                limits.insert(FaultInterface::N3, link);
+            }
+            Some((written, limits))
+        });
+        let upfs: Vec<_> = upfs.collect();
+        for (written, limits) in &upfs {
+            links.extend((written.links.each().into_iter()).map(|(on, link)| (on, link, limits)));
         }
         for (interface, written, limits) in links {
             written.check(limits.get(&interface), problems);
@@ -651,18 +723,87 @@ impl File {
     }
 }
 
+impl File {
+    /// What a gNB has on N3 to one of the UPFs that reach it, with a rate if it has one to any of them. `None` if the
+    /// file says of none that it does.
+    fn n3_to_upfs(&self, name: &Name, gnb: &GnbFile, usual: &Limited) -> Option<LinkLimits> {
+        let upfs = self.upfs().into_iter().flatten();
+        let links = upfs
+            .filter(|(upf, _)| self.is_connected(upf, name))
+            .map(|(_, upf)| Self::usual_link(usual, FaultInterface::N3, Some(&upf.value)))
+            .map(|of_upf| gnb.n3_limits(of_upf));
+        links.max_by_key(|link| link.rate.is_some())
+    }
+
+    /// The same for a UPF and the gNBs that it reaches.
+    fn n3_to_gnbs(&self, name: &Name, upf: &UpfFile, usual: &Limited) -> Option<LinkLimits> {
+        let of_upf = Self::usual_link(usual, FaultInterface::N3, Some(upf));
+        let gnbs = self.gnbs.iter();
+        let links = gnbs
+            .filter(|(gnb, _)| self.is_connected(name, gnb))
+            .map(|(_, gnb)| gnb.n3_limits(of_upf));
+        links.max_by_key(|link| link.rate.is_some())
+    }
+
+    /// What the links of a UPF can carry, if that is not what holds for every UPF, and already scaled.
+    pub(super) fn limits_of_upf(&self, upf: &UpfFile) -> Option<UpfLimits> {
+        let NetworkLimits {
+            all: usual, scale, ..
+        } = self.usual_limits();
+        let own = upf.limits.as_ref()?.links(&usual);
+        if own == UpfLimitsFile::default().links(&usual) {
+            return None;
+        }
+        let of_all = own.get(&FaultInterface::N3).copied().unwrap_or_default();
+        let gnbs = self.gnbs.iter().map(|(name, gnb)| {
+            let written = gnb.limits.as_ref().map(|limits| &limits.links.n3);
+            (name, written.map_or(of_all, |n3| n3.limits(of_all)))
+        });
+        let n3_to = gnbs.filter(|(_, limits)| *limits != of_all);
+        let mut limits = UpfLimits {
+            n3_to: n3_to.map(|(name, limits)| (name.clone(), limits)).collect(),
+            links: own,
+        };
+        limits.scale(scale);
+        Some(limits)
+    }
+
+    /// What a link on this interface has without any step, which goes to this UPF.
+    pub(super) fn usual_link(
+        usual: &Limited,
+        interface: FaultInterface,
+        upf: Option<&UpfFile>,
+    ) -> LinkLimits {
+        let usual = usual.links.get(&interface).copied().unwrap_or_default();
+        let own = upf.and_then(|upf| upf.limits.as_ref()).and_then(|own| {
+            let mut links = own.links.each().into_iter();
+            links.find_map(|(on, link)| (on == interface).then_some(link))
+        });
+        own.map_or(usual, |own| own.limits(usual))
+    }
+}
+
 impl GnbFile {
+    /// What its N3 has to a UPF whose links have this.
+    pub(super) fn n3_limits(&self, usual: LinkLimits) -> LinkLimits {
+        let own = self.limits.as_ref();
+        own.map_or(usual, |own| own.links.n3.limits(usual))
+    }
+
     /// What its cell and its links can carry.
     pub(super) fn limits(&self, usual: &Limited) -> Limited {
         let own = self.limits.as_ref();
         own.map_or_else(|| usual.clone(), |own| own.limits(usual))
     }
 
-    /// The same if it is not what holds for every gNB.
-    pub(super) fn own_limits(&self, usual: &Limited) -> Option<Limited> {
-        let own = self.limits.as_ref()?.limits(usual);
-        let of_all = GnbLimitsFile::default().limits(usual);
-        (own != of_all).then_some(own)
+    /// The same if it is not what holds for every gNB, and already scaled.
+    pub(super) fn own_limits(&self, usual: &NetworkLimits) -> Option<Limited> {
+        let mut own = self.limits.as_ref()?.limits(&usual.all);
+        let of_all = GnbLimitsFile::default().limits(&usual.all);
+        (own != of_all).then(|| {
+            own.scale(usual.scale);
+            own
+        })
     }
 }
 
@@ -777,8 +918,15 @@ impl ChangeFile<'_> {
                 "a link only has `rate`, `delay` and `queue`",
             ),
         };
-        for (_, at) in self.keys().filter(|(key, _)| !known.contains(key)) {
-            problems.add(at, message.to_owned());
+        for (key, at) in self.keys().filter(|(key, _)| !known.contains(key)) {
+            let message = match of {
+                Place::Function(name) if is_upf && ["rate", "delay"].contains(&key) => format!(
+                    "a UPF itself has no `{key}`, but its links have, such as \
+                     `who: {{interface: n3, from: {name}}}`"
+                ),
+                _ => message.to_owned(),
+            };
+            problems.add(at, message);
         }
         if self.keys().next().is_none() {
             let known: Vec<_> = known.iter().map(|key| format!("`{key}`")).collect();
@@ -798,7 +946,7 @@ impl ChangeFile<'_> {
     /// step may give it a rate.
     pub(super) fn check_values(
         &self,
-        of: &str,
+        of: &dyn fmt::Display,
         usual: Usual<'_>,
         may_get_rate: bool,
         problems: &mut Problems,

@@ -98,6 +98,10 @@ impl<N: Node, H: Hook<N>> Underway for Kept<'_, N, H> {
     fn is_off(&self, peer: NodeId) -> bool {
         self.off.contains_key(&peer) || self.hook.is_silent(peer)
     }
+
+    fn weaker_by(&self, peer: NodeId) -> u16 {
+        self.hook.weaker_by(self.now, peer)
+    }
 }
 
 /// A simulation of nodes of type `N`, with a hook of type `H` between them. `R` says where they
@@ -405,7 +409,9 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
             && self.next_input().is_none_or(|input| time <= input)
         {
             self.now = time;
-            match self.with_reports(observer, |hook, reports| hook.release(time, reports)) {
+            match self.with_reports(observer, |hook, nodes, reports| {
+                hook.release(time, nodes, reports)
+            }) {
                 Some(Released::Left(at, carried)) => self.enqueue(at, carried),
                 Some(Released::Arrived(carried)) => self.hand_over(carried, observer),
                 None => {}
@@ -424,7 +430,7 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
                     to,
                     message,
                 };
-                let arrived = self.with_reports(observer, |hook, reports| {
+                let arrived = self.with_reports(observer, |hook, _, reports| {
                     hook.arrive(time, carried, reports)
                 });
                 if let Some(carried) = arrived {
@@ -534,11 +540,12 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
     fn with_reports<A>(
         &mut self,
         observer: &mut (impl Observer<N> + ?Sized),
-        ask: impl FnOnce(&mut H, &mut Reports<'_, N::Event>) -> A,
+        ask: impl FnOnce(&mut H, &dyn Nodes<N>, &mut Reports<'_, N::Event>) -> A,
     ) -> A {
         let mut reports = Vec::new();
         let answer = ask(
             &mut self.hook,
+            &self.nodes,
             &mut Reports {
                 next_id: &mut self.next_id,
                 reports: &mut reports,
@@ -576,12 +583,16 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
                 publish(&mut self.hook, observer, event(id, message_sent));
                 self.transmit(id, [node, to], message, observer);
             }
-            Effect::SetTimer { id, timer } => {
+            Effect::SetTimer { id, timer, is_own } => {
                 let timer_set = EventKind::TimerSet {
                     at: id.at(),
                     timer: &timer,
                 };
-                publish(&mut self.hook, observer, event(id.event(), timer_set));
+                let timer_set = RunEvent {
+                    cause: cause.filter(|_| !is_own),
+                    ..event(id.event(), timer_set)
+                };
+                publish(&mut self.hook, observer, timer_set);
                 let input = Input::Timer(timer);
                 self.queue
                     .insert(time, (id.at(), id.event()), Pending { to: node, input });
@@ -688,8 +699,8 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
             message,
         };
         let now = self.now;
-        let left = self.with_reports(observer, |hook, reports| {
-            hook.leave(now, at, carried, reports)
+        let left = self.with_reports(observer, |hook, nodes, reports| {
+            hook.leave(now, at, carried, nodes, reports)
         });
         if let Some((at, carried)) = left {
             self.enqueue(at, carried);
@@ -745,7 +756,9 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
         });
         let mut lost: Vec<_> = under_way.collect();
         let now = self.now;
-        let kept = self.with_reports(observer, |hook, reports| hook.give_up(now, ends, reports));
+        let kept = self.with_reports(observer, |hook, _, reports| {
+            hook.give_up(now, ends, reports)
+        });
         lost.extend(kept);
         self.publish_lost(lost, (fault, cause), observer);
     }
@@ -813,7 +826,7 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
         let fits = match event {
             Incident::Restart(_) | Incident::Fail => !was_off,
             Incident::Start(_) => was_off,
-            Incident::Disconnect { .. } => true,
+            Incident::Disconnect { .. } | Incident::Weaken { .. } => true,
         };
         if !fits {
             return;
@@ -860,6 +873,7 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
                 self.off.insert(node, (fault, fault_id));
                 self.lose_what_it_keeps(node, (fault, fault_id), observer);
             }
+            Incident::Weaken { by, over } => happened(FaultEffect::Weakened { by, over }),
             Incident::Disconnect {
                 from,
                 tells_other,
@@ -910,7 +924,9 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
             pending.to == node && !matches!(pending.input, Input::Message { .. })
         });
         let now = self.now;
-        let lost = self.with_reports(observer, |hook, reports| hook.restarted(now, node, reports));
+        let lost = self.with_reports(observer, |hook, _, reports| {
+            hook.restarted(now, node, reports)
+        });
         self.publish_lost(lost, by, observer);
     }
 

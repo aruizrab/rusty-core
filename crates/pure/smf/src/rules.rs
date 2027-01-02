@@ -126,7 +126,7 @@ pub(crate) fn to_phone(id: PdrId, address: Ipv4Addr, dnn: &Dnn) -> CreatePdr {
     }
 }
 
-/// The rules for the UPF (TS 23.501 §5.8.2.11). It drops packets for the phone until
+/// The rules for the UPF (TS 23.501 §5.8.2.11). It keeps packets for the phone until
 /// [`PlaneChange::Towards`] says where the gNB is. If there is a `monitoring`, it counts the
 /// packets of the phone, and unless `is_open`, none pass.
 pub(crate) fn user_plane(
@@ -179,7 +179,9 @@ pub(crate) fn user_plane(
             },
             CreateFar {
                 id: DOWNLINK.1,
-                action: ApplyAction::DROP,
+                // The phone can send before the UPF knows the tunnel of the gNB, so answers wait until then (TS 23.502
+                // §4.3.2.2.1, step 16a). Nobody has to call the phone for them.
+                action: ApplyAction::BUFF,
                 forwarding: None,
                 bar: None,
             },
@@ -672,7 +674,9 @@ fn flows(terms: &Terms) -> Vec<QosFlow> {
     let ordinary = QosFlow {
         id: FLOW,
         five_qi: terms.qos.five_qi,
+        priority: terms.qos.priority,
         rates: None,
+        notifies: false,
         arp: terms.qos.arp,
     };
     iter::once(ordinary).chain(terms.flows.for_gnb()).collect()

@@ -1,9 +1,10 @@
 //! Which fault or misbehavior each event goes back to.
 
-use rusty_core_node::{EventId, EventKind, RunEvent};
+use rusty_core_gnb as gnb;
+use rusty_core_node::{EventId, EventKind, NodeId, RunEvent};
 use rusty_core_scenario::NamedStep;
-use rusty_core_setup::{Event, Message, StepEvent, Timer};
-use rusty_core_types::collections::BTreeSet;
+use rusty_core_setup::{Event, Limit, LimitEvent, Message, StepEvent, Timer};
+use rusty_core_types::collections::{BTreeMap, BTreeSet};
 use rusty_core_ue as ue;
 
 use super::open::Open;
@@ -23,6 +24,9 @@ pub(super) struct Labels {
     /// The labels of events that can still cause others. Those without a label are left out, so
     /// a run without faults and misbehavior needs no memory for this.
     pending: Open<u64>,
+    /// The last row of each function that says that it has too much to do, or no more. The function hears of it, unless
+    /// a newer one comes first.
+    told: BTreeMap<NodeId, u64>,
     /// What was said about steps that are faults, but do nothing that says so itself.
     steps: BTreeSet<u64>,
     /// What tells a phone to misbehave although that is no fault: the beginning of such a step, and
@@ -79,8 +83,19 @@ impl Labels {
             EventKind::Reported(Event::Phone(ue::Event::Misbehaves(_))) if !self.is_harmless => {
                 self.current = cause.map(|cause| (cause, Some(id)));
             }
+            EventKind::Reported(Event::Limit(
+                LimitEvent::Full { limit, .. } | LimitEvent::Free { limit, .. },
+            )) if *limit == Limit::Function => {
+                let last = self.told.insert(event.node, id);
+                self.pending.forget(last);
+                self.pending.sent(id, label);
+            }
             EventKind::Reported(Event::Limit(said)) => {
                 self.pending.limited((id, label), cause, said);
+            }
+            // What the gNB does then is because of the limit too.
+            EventKind::Reported(Event::Gnb(gnb::Event::Refused)) if from_limit.is_some() => {
+                self.current = cause.map(|cause| (cause, from_limit));
             }
             EventKind::Reported(Event::Step(said)) => self.said(id, said),
             EventKind::Reported(_) => {}
@@ -212,7 +227,7 @@ mod tests {
                     FaultEffect::Started => {
                         self.timers.insert(id, event.node);
                     }
-                    FaultEffect::Disconnected { .. } => {}
+                    FaultEffect::Disconnected { .. } | FaultEffect::Weakened { .. } => {}
                 },
                 EventKind::Reported(Event::Limit(LimitEvent::Dropped { rest, .. })) => {
                     self.arrived(cause.unwrap());

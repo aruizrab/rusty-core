@@ -68,6 +68,7 @@ fn messages() -> (Vec<nausf::Message>, Vec<nudm::Message>) {
     };
     let nausf = vec![
         nausf::Message::AuthenticateResponse(Response {
+            overload: None,
             id: ID,
             result: Ok(authentication),
         }),
@@ -76,10 +77,12 @@ fn messages() -> (Vec<nausf::Message>, Vec<nudm::Message>) {
             operation: confirm,
         }),
         nausf::Message::ConfirmResponse(Response {
+            overload: None,
             id: ID,
             result: Ok(success),
         }),
         nausf::Message::ContinueEapResponse(Response {
+            overload: None,
             id: ID,
             result: Ok(EapStep::Success {
                 packet: eap::success(1),
@@ -91,6 +94,7 @@ fn messages() -> (Vec<nausf::Message>, Vec<nudm::Message>) {
     let nudm = [Vector::FiveGAka(vector), Vector::EapAkaPrime(eap_vector)];
     let nudm = nudm.into_iter().map(|vector| {
         nudm::Message::GenerateAuthDataResponse(Response {
+            overload: None,
             id: ID,
             result: Ok(AuthData {
                 vector,
@@ -141,7 +145,11 @@ fn eap_packets_are_saved_and_stay() {
     let start = Authentication { context, method };
     let result = Ok(start);
     for message in [
-        nausf::Message::AuthenticateResponse(Response { id: ID, result }),
+        nausf::Message::AuthenticateResponse(Response {
+            overload: None,
+            id: ID,
+            result,
+        }),
         nausf::Message::ContinueEap(go_on(None)),
         nausf::Message::ContinueEap(go_on(Some(packet.clone()))),
         nausf::Message::ContinueEapResponse(go_on(None).respond(Ok(EapStep::Request(packet)))),
@@ -157,6 +165,7 @@ fn eap_packets_are_saved_and_stay() {
 /// The answer to an update that failed.
 fn failed(error: Error, gnb: ToGnb) -> ResponseTo<UpdateSmContext> {
     Response {
+        overload: None,
         id: ID,
         result: Err(UpdateError {
             error,
@@ -183,6 +192,7 @@ fn session_operations_are_saved_and_have_no_keys() {
             dnn: "internet".parse().unwrap(),
             nas: request(),
             gnb: Some("000001/24".parse().unwrap()),
+            has_priority: false,
             recovery_time: RecoveryTime::ZERO,
         },
     };
@@ -271,6 +281,7 @@ fn questions_about_a_subscription_are_saved_and_have_no_keys() {
             other: vec![],
         },
         default_qos: Some(DefaultQos {
+            priority: None,
             five_qi: FiveQi::new(9).unwrap(),
             arp: Arp {
                 priority: ArpPriority::new(8).unwrap(),

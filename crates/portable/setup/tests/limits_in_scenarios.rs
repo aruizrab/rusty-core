@@ -299,6 +299,16 @@ fn nothing_overtakes_where_only_one_gnb_has_delays_that_vary() {
 }
 
 #[test]
+fn nothing_overtakes_where_only_one_upf_has_delays_that_vary() {
+    let own = format!("{{upf: {{limits: {{links: {{n3: {{delay: {LONG_TAIL}}}}}}}}}}}");
+    let network = format!("\nnetwork:\n  upfs: {own}\n");
+    let yaml = with_delays("0s").replacen("\nnetwork:\n", &network, 1);
+    let log = run(&with_many_packets(&yaml));
+    log.assert_order("n3", ["", "upf"]);
+    log.assert_order("n3", ["upf", ""]);
+}
+
+#[test]
 fn nothing_overtakes_where_only_a_step_makes_a_delay_vary() {
     let yaml = with_delays("0s");
     let step = "  jitter: {at: 0s, for: 20s, who: {interface: n3}, do: change_limits, delay: ";
@@ -437,6 +447,39 @@ fn a_change_can_repeat() {
     for (from, is_slow) in [(8, true), (9, false), (11, true), (12, false), (14, false)] {
         assert_eq!(during(from, from + 1) < 2_000_000, is_slow, "from {from}");
     }
+}
+
+/// With a small `scale`, a share of a queue can be less than that.
+#[test]
+fn the_longest_packet_fits_into_a_share_of_a_scaled_queue() {
+    let of_n3 = ("interface: n3", "queue");
+    let of_upf = ("upf", "user_plane");
+    for (who, key) in [of_n3, of_upf] {
+        // Of 20 kB, these are 200 B and 2 kB.
+        let short = after_a_share(who, key, "1%");
+        let is_same = ["10%", "20%"].map(|share| after_a_share(who, key, share) == short);
+        assert_eq!(is_same, [true, false], "{who}");
+    }
+}
+
+/// What happens with 1% of the phones if the queue of this limit gets smaller.
+fn after_a_share(who: &str, key: &str, share: &str) -> Vec<String> {
+    let (limit, change) = match key {
+        "queue" => (
+            "",
+            format!("who: {{{who}}}, do: change_limits, queue: {share}"),
+        ),
+        _ => (
+            "  functions: {upf: {user_plane: {rate: 1Gbps, queue: 2MB}}}\n",
+            format!("who: {who}, do: change_limits, {key}: {{queue: {share}}}"),
+        ),
+    };
+    let limits = format!("limits:\n  scale: 1%\n{limit}");
+    let yaml = with(&[&format!("at: 5s, {change}")]).replacen("limits:\n", &limits, 1);
+    let (mut simulation, mut log) = simulation(&yaml);
+    log.events = Some(Vec::new());
+    simulation.sim.run_until(END, &mut log);
+    log.events.unwrap()
 }
 
 /// Nobody has to leave when the number falls. A gNB that starts again takes as many as before.
@@ -633,6 +676,24 @@ fn a_step_waits_until_the_rate_of_a_flow_is_too_low() {
         let mut dropped = log.of_flows.iter().filter(|(_, kind)| *kind == node);
         assert_eq!(dropped.next().map(|(id, _)| *id), cause, "{event}");
     }
+}
+
+/// And what a phone may use in a slice.
+#[test]
+fn a_step_waits_until_the_rate_of_a_slice_is_too_low() {
+    let example = include_str!("../../../../scenarios/calls.yaml");
+    let example = example.replacen(
+        "  plain:\n",
+        "  plain:\n    slice_rate: {\"1\": {uplink: 1kbps, downlink: 1kbps}}\n",
+        1,
+    );
+    let step = "\ntimeline:\n  react: {when: {kind: limit, limit: slice_rate, peer: people}, who: udm, do: restart}\n";
+    let (mut simulation, _) = simulation(&example.replacen("\ntimeline:\n", step, 1));
+    let mut log = Reaction::default();
+    simulation.sim.run_until(seconds(5), &mut log);
+    let (_, cause) = log.began.expect("the rate is too low");
+    let mut dropped = log.above_rates.iter().filter(|(_, kind, _)| *kind == "gnb");
+    assert_eq!(dropped.next().map(|(id, ..)| *id), cause);
 }
 
 /// The data of a contract is one too, if it stops the phone.

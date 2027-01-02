@@ -11,13 +11,30 @@ title='^(feat|fix|docs|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9-]+\))
 [[ $PR_TITLE =~ $title ]] ||
   fail "Title must follow Conventional Commits, for example 'feat(amf): handle registration request'."
 
-# The release pull request closes no issue. Instead, nothing else may be in it. The scripts
+# The pull requests of our workflows close no issue. Instead, nothing else may be in them. The scripts
 # that check this come from main: see the workflow.
-if [[ $PR_AUTHOR == 'github-actions[bot]' && $PR_IS_FORK == false && ${PR_BRANCH:-} == automation/release ]]; then
-  { git merge-base --is-ancestor "$HEAD_SHA^" "$BASE_SHA" && "$(dirname "$0")/check-prepared.sh" "$HEAD_SHA"; } ||
+scripts=$(dirname "$0")
+on_base() { git merge-base --is-ancestor "$HEAD_SHA^" "$BASE_SHA"; }
+has() { git show "$1:CHANGELOG.md" | grep -F "## [$2] - " >/dev/null; }
+makes() { has "$HEAD_SHA" "$1" && ! has "$HEAD_SHA^" "$1"; }
+ours=false
+[[ $PR_AUTHOR != 'github-actions[bot]' || $PR_IS_FORK != false ]] || ours=true
+if [[ $ours == true && ${PR_BRANCH:-} == automation/release-* && ${PR_BASE:-main} == "release/${PR_BRANCH#automation/release-}" ]]; then
+  { on_base && makes "${PR_BRANCH#automation/release-}" && "$scripts/check-prepared.sh" "$HEAD_SHA"; } ||
+    fail "Only scripts/propose-release.sh may write this pull request."
+elif [[ $ours == true && ${PR_BRANCH:-} == automation/back-* && ${PR_BASE:-main} == main ]]; then
+  { on_base && makes "${PR_BRANCH#automation/back-}" && "$scripts/check-brought-back.sh" "$HEAD_SHA"; } ||
     fail "Only scripts/update-release.sh may write this pull request."
-elif [[ $PR_AUTHOR != 'dependabot[bot]' && -z $("$(dirname "$0")/linked-issues.sh" <<<"${PR_BODY:-}") ]]; then
-  fail "Link the issue this closes in the description, for example 'Closes #12'."
+elif [[ $PR_IS_FORK == false && ${PR_BRANCH:-} =~ ^automation/(release|back)(-|$) ]]; then
+  fail "Only our workflows may open a pull request from ${PR_BRANCH}, and only into its own base."
+else
+  if [[ ${PR_BASE:-main} == release/* ]]; then
+    # Once it is merged, a mistake costs the whole branch.
+    wrong=$("$scripts/check-pick.sh" "$PR_BASE" "$(git merge-base "$HEAD_SHA" "$BASE_SHA")" "$HEAD_SHA" "$PR_TITLE" 2>&1) ||
+      fail "Only an exact pick from main may land on a release branch, with the whole title that it has there, also the number: ${wrong#error: }"
+  fi
+  [[ $PR_AUTHOR == 'dependabot[bot]' || -n $("$scripts/linked-issues.sh" <<<"${PR_BODY:-}") ]] ||
+    fail "Link the issue this closes in the description, for example 'Closes #12'."
 fi
 
 # Contributors certify the DCO on every commit. The maintainer answers for

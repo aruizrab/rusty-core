@@ -1,7 +1,7 @@
 //! Forwards user packets (TS 23.501 §5.8.2, TS 29.244 §5.2.1), and answers what gNBs and other UPFs
 //! say about tunnels (TS 29.281 §7).
 
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use core::net::{IpAddr, Ipv4Addr};
 
 use rusty_core_codec::{
@@ -11,7 +11,7 @@ use rusty_core_codec::{
         OuterHeaderCreation, Pdi, PdrId, PhoneTraffic, Seid, SourceInterface, Tunnel,
     },
     rate::Way,
-    traffic::{Amount, Example, IpPacket, Ipv4Header, TunnelDatagram, amount_of},
+    traffic::{Amount, Departure, Example, IpPacket, Ipv4Header, TunnelDatagram, amount_of},
 };
 use rusty_core_node::{Ctx, NodeId};
 use rusty_core_types::{Qfi, Teid};
@@ -51,6 +51,8 @@ pub(crate) struct UserPacket<'a> {
     pub(crate) stands_for: Option<Example>,
     /// What its sender said about the flow, if it came in a tunnel.
     pub(crate) container: Option<PduSessionContainer>,
+    /// Where and when it began its way, if it did not begin here.
+    pub(crate) departure: Option<&'a Departure>,
 }
 
 impl<'a> From<&'a IpPacket> for UserPacket<'a> {
@@ -59,6 +61,7 @@ impl<'a> From<&'a IpPacket> for UserPacket<'a> {
             octets: &packet.octets,
             stands_for: packet.stands_for,
             container: None,
+            departure: packet.departure.as_deref(),
         }
     }
 }
@@ -223,6 +226,7 @@ impl Upf {
                     octets,
                     stands_for: datagram.stands_for,
                     container: packet.container,
+                    departure: datagram.departure.as_deref(),
                 };
                 if let Some((id, there)) = self.relay_for(peer, packet.teid) {
                     let onward = Packet {
@@ -300,6 +304,7 @@ impl Upf {
                 octets: onward.encode().map_err(|_| DropReason::TooLong)?,
                 marking: None,
                 stands_for: packet.stands_for,
+                departure: packet.departure.copied().map(Box::new),
             };
             ctx.send(gnb, self.in_tunnel(gnb, datagram));
             Ok(())
@@ -536,6 +541,7 @@ impl Upf {
                     // TS 29.244 §5.4.13.
                     marking: orders.forwarding.transport_level_marking,
                     stands_for,
+                    departure: packet.departure.copied().map(Box::new),
                 };
                 (peer, self.in_tunnel(peer, datagram))
             } else {
@@ -543,7 +549,12 @@ impl Upf {
                 let network = orders.forwarding.network.as_ref();
                 let network = self.data_network(network, packet.octets);
                 let network = network.ok_or(DropReason::NoRoute)?;
-                (network, Message::N6(IpPacket { octets, stands_for }))
+                let packet = IpPacket {
+                    octets,
+                    stands_for,
+                    departure: None,
+                };
+                (network, Message::N6(packet))
             };
         ctx.send(to, message);
         Ok(())

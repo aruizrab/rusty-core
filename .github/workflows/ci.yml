@@ -4,7 +4,7 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   push:
-    branches: [main]
+    branches: [main, release/*] # zizmor: ignore[cache-poisoning] The name of the branch looks like a release, but nothing is published from here.
   schedule:
     - cron: "17 5 * * 1" # Weekly, to catch new advisories without a code change.
 
@@ -24,10 +24,10 @@ env:
 # A new run for a pull request cancels the jobs of the one before it. So each job that `ci` needs has a group. One
 # for the whole workflow would make the new run wait until `ci` of the old one, which runs always, has a machine.
 # The jobs of a draft have groups of their own, because cancelling them once it is ready leaves a failed check.
-# Outside of pull requests each run has its own groups, so that every commit on main gets all checks.
+# Outside of pull requests each run has its own groups, so that every commit on main and on a release branch gets all checks.
 jobs:
   rust:
-    name: Format, lint, test, docs
+    name: Format, lint, test
     concurrency:
       group: ci-rust-${{ github.event.pull_request.number || github.run_id }}-${{ github.event.pull_request.draft }}
       cancel-in-progress: true
@@ -47,13 +47,53 @@ jobs:
       - run: cargo fmt --manifest-path fuzz/Cargo.toml --check
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: scripts/version-tests.sh
-      - run: cargo test --workspace --all-features --locked
+      - run: scripts/run-tests.sh --workspace --exclude rusty-core-setup # Those have the next job.
       - run: scripts/check-presets.sh
+
+  # Half of the time of all tests goes into those that run whole networks, so they have a machine of their own.
+  networks:
+    name: Tests of whole networks
+    concurrency:
+      group: ci-networks-${{ github.event.pull_request.number || github.run_id }}-${{ github.event.pull_request.draft }}
+      cancel-in-progress: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install # Reads rust-toolchain.toml.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: scripts/run-tests.sh --package rusty-core-setup
+
+  # Apart from the tests, because both together came close to the limit on GitHub's slower machines.
+  examples:
+    name: Example scenarios and docs
+    concurrency:
+      group: ci-examples-${{ github.event.pull_request.number || github.run_id }}-${{ github.event.pull_request.draft }}
+      cancel-in-progress: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install # Reads rust-toolchain.toml.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo run --locked -- sim scenarios/one-gnb.yaml
       - run: cargo run --locked -- sim scenarios/one-registration.yaml
       - run: cargo run --locked -- sim scenarios/one-ping.yaml
       - run: cargo run --locked -- sim scenarios/mixed-group.yaml
       - run: cargo run --locked -- sim scenarios/devices.yaml
+      - run: cargo run --locked -- sim scenarios/people.yaml
       - run: cargo run --locked -- sim scenarios/two-groups.yaml
       - run: cargo run --locked -- sim scenarios/crowd.yaml
       - run: cargo run --locked -- sim scenarios/dead-battery.yaml
@@ -61,14 +101,20 @@ jobs:
       - run: cargo run --locked -- sim scenarios/two-gnbs.yaml
       - run: cargo run --locked -- sim scenarios/slices.yaml
       - run: cargo run --locked -- sim scenarios/slice-outages.yaml
+      - run: cargo run --locked -- sim scenarios/full-slice.yaml
       - run: cargo run --locked -- sim scenarios/policy-changes.yaml
       - run: cargo run --locked -- sim scenarios/contracts.yaml
       - run: cargo run --locked -- sim scenarios/calls.yaml
       - run: cargo run --locked -- sim scenarios/included-data.yaml
       - run: cargo run --locked -- sim scenarios/crowded-cell.yaml
+      - run: cargo run --locked -- sim scenarios/full-cell.yaml
+      - run: cargo run --locked -- sim scenarios/emergency-crews.yaml
       - run: cargo run --locked -- sim scenarios/busy-core.yaml
       - run: cargo run --locked -- sim scenarios/traffic.yaml
       - run: cargo run --locked -- sim scenarios/apps.yaml
+      - run: cargo run --locked -- sim scenarios/show.yaml
+      - run: cargo run --locked -- sim scenarios/day.yaml
+      - run: cargo run --locked -- sim scenarios/infected-cameras.yaml
       - run: cargo run --locked -- sim scenarios/several-upfs.yaml
       - run: cargo run --locked -- sim scenarios/chained-upfs.yaml
       - run: cargo run --locked -- sim scenarios/moving-phones.yaml
@@ -76,7 +122,9 @@ jobs:
       - run: cargo run --locked -- sim scenarios/crash-at-handover.yaml
       - run: cargo run --locked -- sim scenarios/faults.yaml
       - run: cargo run --locked -- sim scenarios/power-cut.yaml
+      - run: cargo run --locked -- sim scenarios/weak-antenna.yaml
       - run: cargo run --locked -- sim scenarios/misbehaving-phones.yaml
+      - run: scripts/random-scenarios.py target/debug/rusty-core
       - run: cargo doc --workspace --all-features --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
@@ -366,6 +414,7 @@ jobs:
       - run: shellcheck install.sh scripts/*.sh deploy/core-in-vm/{init,start}
       - run: scripts/tests.sh
       - run: scripts/release-tests.sh
+      - run: scripts/release-branch-tests.sh
       - run: scripts/install-tests.sh dash "busybox sh" bash
       - run: |
           scripts/apt-get.sh install bubblewrap
@@ -388,7 +437,7 @@ jobs:
   ci:
     name: ${{ github.event.pull_request.draft && 'quick checks of a draft' || 'ci' }}
     if: always()
-    needs: [rust, codec, sctp, repeatable, browser, console, scale, container, unused, dependencies, workflows]
+    needs: [rust, networks, examples, codec, sctp, repeatable, browser, console, scale, container, unused, dependencies, workflows]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
@@ -405,15 +454,23 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      actions: write # Starts the release workflow.
+      actions: write # Starts the release workflow, and asks whether it runs already.
       checks: read # Asks whether CI passed.
       contents: write # Creates the tag, and the branch of the release pull request.
       pull-requests: write
     steps:
+      # For a release branch, the scripts of main. They check what the branch has before anything of it runs.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - run: gh auth setup-git && scripts/update-release.sh
+          ref: ${{ github.ref == 'refs/heads/main' && github.sha || 'refs/heads/main' }}
+      - run: |
+          gh auth setup-git
+          if [[ $GITHUB_REF == refs/heads/main ]]; then
+            scripts/update-release.sh
+          else
+            scripts/update-release-branch.sh "${GITHUB_REF_NAME#release/}" "$GITHUB_SHA"
+          fi
         env:
           GH_TOKEN: ${{ github.token }}

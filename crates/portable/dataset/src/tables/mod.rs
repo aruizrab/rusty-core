@@ -73,9 +73,9 @@ pub const KINDS: [&str; 12] = [
 ];
 
 /// Everything that [`Content::interface`] can be.
-pub const INTERFACES: [&str; 16] = [
-    "n1", "radio", "n2", "n3", "n4", "n6", "n9", "xn", "namf", "nausf", "neir", "nnssf", "npcf",
-    "nsmf", "nudm", "command",
+pub const INTERFACES: [&str; 17] = [
+    "n1", "radio", "n2", "n3", "n4", "n6", "n9", "xn", "namf", "nausf", "neir", "nnsacf", "nnssf",
+    "npcf", "nsmf", "nudm", "command",
 ];
 
 /// One event, without keys. A field that does not apply is absent. `docs/datasets.md` says what
@@ -177,6 +177,8 @@ enum DroppedBy<'a> {
     Phone,
     /// The rate of one of them.
     Session,
+    /// The rate of all its data sessions in the slice.
+    Slice,
     /// The rate of their flow alone, which has this number in the data session, and this name if somebody said it.
     Flow(Qfi, Option<&'a str>),
     /// The data that its contract includes.
@@ -232,6 +234,7 @@ impl<'a> AboveRate<'a> {
                 rate: match rate {
                     gnb::Rate::Phone => DroppedBy::Phone,
                     gnb::Rate::Sessions => DroppedBy::Session,
+                    gnb::Rate::Slice => DroppedBy::Slice,
                     gnb::Rate::Flow(flow) => DroppedBy::Flow(flow, names.of(phone, session, flow)),
                 },
             },
@@ -255,6 +258,7 @@ impl<'a> AboveRate<'a> {
     const fn place(&self) -> Option<Place<'a>> {
         Some(match self.rate {
             DroppedBy::Phone => Place::PhoneRate(self.way),
+            DroppedBy::Slice => Place::SliceRate,
             DroppedBy::Session => Place::SessionRate(self.way, self.slice),
             DroppedBy::Flow(_, name) => Place::FlowRate(name, self.slice),
             DroppedBy::IncludedData => return None,
@@ -272,9 +276,9 @@ fn place_of<'a>(
         EventKind::Reported(Event::Limit(limit)) => {
             Some(Place::Between(limit.limit(), event.node, limit.peer()))
         }
-        EventKind::Reported(Event::Gnb(gnb::Event::Full | gnb::Event::Free)) => {
-            Some(Place::Phones(event.node))
-        }
+        EventKind::Reported(Event::Gnb(
+            gnb::Event::Full | gnb::Event::Refused | gnb::Event::Free,
+        )) => Some(Place::Phones(event.node)),
         EventKind::Reported(report) => {
             AboveRate::new(report, places, flows).and_then(|dropped| dropped.place())
         }
@@ -539,7 +543,7 @@ impl Rows {
             })) => {
                 let packets = amount.packets;
                 let lost = Example {
-                    before: *before,
+                    before: u32::try_from(*before).unwrap_or(u32::MAX),
                     ..Example::from(*amount)
                 };
                 let lost = (rest.is_some() || *before > 0 || packets > 1).then_some(lost);
@@ -666,6 +670,12 @@ impl Needed {
     /// Whether the recorder reads the message of this event. If not, any other can take its place.
     pub fn message(&mut self, event: &RunEvent<'_, Message, Timer, Event>) -> bool {
         match event.kind {
+            // Nobody sends it, so there is no row that has its name.
+            EventKind::Input(Input::Message { message, .. })
+                if matches!(message.with_keys(), Message::Overloaded(_)) =>
+            {
+                true
+            }
             EventKind::Input(Input::Message { .. }) | EventKind::Lost(Input::Message { .. }) => {
                 let was_limited = event.cause.is_some_and(|cause| self.has_come(cause));
                 self.has_faults || event.cause <= self.missing || was_limited
@@ -720,8 +730,8 @@ fn overlap(one: Option<Example>, other: Option<Example>) -> bool {
     let (Some(one), Some(other)) = (one, other) else {
         return true;
     };
-    let end = |part: Example| part.before.saturating_add(part.amount.packets);
-    one.before < end(other) && other.before < end(one)
+    let end = |part: Example| u64::from(part.before).saturating_add(part.amount.packets);
+    u64::from(one.before) < end(other) && u64::from(other.before) < end(one)
 }
 
 /// The packets that a message stands for.
@@ -874,6 +884,7 @@ impl<'a> Row<'a> {
                         self.peer = limit.peer().map(|peer| node_name(names, peer));
                         "limit"
                     }
+                    Event::Gnb(gnb::Event::Refused) => "limit",
                     Event::Gnb(gnb::Event::Full | gnb::Event::Free) => {
                         // As for other limits, not only the last phone is behind it.
                         self.cause = None;
@@ -946,6 +957,7 @@ impl<'a> Row<'a> {
         names: &'a BTreeMap<NodeId, String>,
     ) -> io::Result<()> {
         let mut more = ("", Value::Null);
+        let mut also = Vec::new();
         let name = match effect {
             FaultEffect::Dropped => "Dropped",
             FaultEffect::Delayed { by } => {
@@ -963,6 +975,10 @@ impl<'a> Row<'a> {
             FaultEffect::Restarted => "Restarted",
             FaultEffect::Failed => "Failed",
             FaultEffect::Started => "Started",
+            FaultEffect::Weakened { by, over } => {
+                also = [("by", json!(by)), ("over_ns", nanoseconds(*over))].into();
+                "Weakened"
+            }
             FaultEffect::Disconnected { from } => {
                 self.peer = Some(node_name(names, *from));
                 "Disconnected"
@@ -985,7 +1001,8 @@ impl<'a> Row<'a> {
             None => Map::new(),
         };
         let (name, value) = more;
-        for (name, value) in [("fault", fault), (name, value)] {
+        let all = [("fault", fault), (name, value)].into_iter().chain(also);
+        for (name, value) in all {
             if !value.is_null() {
                 data.insert(name.to_owned(), value);
             }
@@ -1066,7 +1083,9 @@ impl Sent {
                     pfcp::Message::decode(octets).map(|received| received.message.body.name());
                 on_wire("n4", name.ok(), mem::take(octets))
             }
-            Message::N6(IpPacket { octets, stands_for }) => {
+            Message::N6(IpPacket {
+                octets, stands_for, ..
+            }) => {
                 let mut content = on_wire("n6", None, mem::take(octets));
                 content.data = present([("stands_for", json!(stands_for))])?;
                 content
@@ -1074,11 +1093,14 @@ impl Sent {
             Message::Namf(message) => in_words("namf", tagged(message)?),
             Message::Nausf(message) => in_words("nausf", tagged(message)?),
             Message::Neir(message) => in_words("neir", tagged(message)?),
+            Message::Nnsacf(message) => in_words("nnsacf", tagged(message)?),
             Message::Nnssf(message) => in_words("nnssf", tagged(message)?),
             Message::Npcf(message) => in_words("npcf", tagged(message)?),
             Message::Nsmf(message) => in_words("nsmf", tagged(message)?),
             Message::Nudm(message) => in_words("nudm", tagged(message)?),
             Message::Command(command) => in_words("command", tagged(command)?),
+            // There is no such message either. It tells a function how much waits for it.
+            message @ Message::Overloaded(_) => in_words("command", tagged(&*message)?),
             Message::AmfCommand(command) => in_words("command", tagged(command)?),
             Message::SmfCommand(command) => in_words("command", tagged(command)?),
             Message::NssfCommand(command) => in_words("command", tagged(command)?),
@@ -1090,7 +1112,10 @@ impl Sent {
                 Downlink::Data {
                     session,
                     flow: _,
-                    packet: IpPacket { octets, stands_for },
+                    packet:
+                        IpPacket {
+                            octets, stands_for, ..
+                        },
                 } => {
                     let mut content = on_wire("radio", Some("Data"), mem::take(octets));
                     content.data = present([
@@ -1158,7 +1183,9 @@ fn uplink_content(uplink: &mut Uplink) -> io::Result<Content> {
         Uplink::Data {
             session,
             flow,
-            packet: IpPacket { octets, stands_for },
+            packet: IpPacket {
+                octets, stands_for, ..
+            },
         } => {
             let mut content = on_wire("radio", Some("Data"), mem::take(octets));
             content.data = present([
@@ -1246,6 +1273,7 @@ fn in_tunnel(interface: &'static str, datagram: &mut TunnelDatagram) -> io::Resu
         octets,
         marking,
         stands_for,
+        ..
     } = datagram;
     let name = gtpu::Packet::decode(octets).map(|packet| packet.message.name());
     let mut content = on_wire(interface, name.ok(), mem::take(octets));
@@ -1285,10 +1313,11 @@ fn report_content(report: &Event, steps: &Value) -> io::Result<Content> {
         Event::Nssf(event) => tagged(event),
         Event::Pcf(event) => tagged(event),
         Event::Eir(event) => tagged(event),
+        Event::Nsacf(event) => tagged(event),
         Event::Smf(event) => tagged(event),
         Event::Upf(event) => tagged(event),
         Event::DataNetwork(event) => tagged(event),
-        Event::Gnb(event @ (gnb::Event::Full | gnb::Event::Free)) => {
+        Event::Gnb(event @ (gnb::Event::Full | gnb::Event::Refused | gnb::Event::Free)) => {
             let mut content = tagged(event)?;
             content.data = present([("limit", json!("Phones")), ("steps", steps.clone())])?;
             Ok(content)
@@ -1342,6 +1371,7 @@ fn limit_content(event: &LimitEvent, steps: &Value) -> io::Result<Content> {
 fn dropped_content(dropped: &AboveRate, steps: &Value) -> io::Result<Content> {
     let (limit, flow) = match dropped.rate {
         DroppedBy::Phone => ("PhoneRate", None),
+        DroppedBy::Slice => ("SliceRate", None),
         DroppedBy::Session => ("SessionRate", None),
         DroppedBy::Flow(flow, name) => ("FlowRate", Some((flow, name))),
         DroppedBy::IncludedData => ("IncludedData", None),
@@ -1611,6 +1641,7 @@ gnbs:";
             packet: IpPacket {
                 octets: vec![0x45],
                 stands_for: None,
+                departure: None,
             },
         });
         let lost = FaultEffect::LostUnderWay {
@@ -1649,6 +1680,11 @@ gnbs:";
             (
                 fault(FaultEffect::Started),
                 json!({ "name": "Started", "data": { "fault": "cut" } }),
+            ),
+            (
+                fault(FaultEffect::Weakened { by: 2000, over: by }),
+                json!({ "name": "Weakened",
+                    "data": { "fault": "cut", "by": 2000, "over_ns": 2_000_000 } }),
             ),
             (
                 fault(FaultEffect::Restarted),
@@ -1703,6 +1739,7 @@ gnbs:";
             octets: vec![0xFF],
             marking: Some(Dscp(46)),
             stands_for: Some(amount.into()),
+            departure: None,
         }));
         assert_eq!(
             row["data"],
@@ -1715,6 +1752,7 @@ gnbs:";
         let packet = || IpPacket {
             octets: vec![0x45],
             stands_for: None,
+            departure: None,
         };
         let session = PduSessionId::new(1).unwrap();
         for (message, data) in [

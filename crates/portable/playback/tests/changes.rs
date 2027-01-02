@@ -818,6 +818,17 @@ fn each_failure_of_a_gnb_does_the_same_when_it_is_added_later() {
     assert_eq!(each_step_later(&yaml), 5);
 }
 
+#[test]
+fn each_weaker_gnb_does_the_same_when_it_is_added_later() {
+    let weaker = "timeline:
+  b-ice: {at: 12s, for: 8s, who: [west, middle], do: weaken, by: 30, ramp: 3s, gap: 2s}
+  c-more: {at: 15s, who: west, do: weaken, by: {from: 10, to: 60}, every: 4s, times: 2, for: 1s}
+";
+    let yaml = MOVING.replacen("timeline:\n", weaker, 1);
+    let yaml = yaml.replace("{at: 1s, who", "{at: 0s, who");
+    assert_eq!(each_step_later(&yaml), 3);
+}
+
 /// Some follow one another directly.
 #[test]
 fn each_change_of_policy_does_the_same_when_it_is_added_later() {
@@ -1687,4 +1698,37 @@ fn new_phones_have_the_flows_of_their_contract_and_of_steps() {
     };
     assert_eq!(flows(101), [(15, 1)]);
     assert_eq!(flows(102), [(15, 0), (20, 1), (30, 0)]);
+}
+
+const OTHER_TRAFFIC: &str = r#"
+format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1"]}
+gnbs: {west: {id: 000001/24, tracking_area: "000001", inactivity_timer: 4s}}
+phones:
+  solo: {supi: imsi-999700000000900, gnb: west, open_session_after: 100ms}
+groups:
+  g:
+    count: 4
+    first_supi: imsi-999700000000001
+    gnbs: [west]
+    open_session_after: 100ms
+    traffic:
+      up: {every: 1s, uplink: {packets: 1, octets: 100}, downlink: {packets: 2, octets: 300}}
+      news: {every: {each_time: {average: 2s}}, downlink: {packets: 2, octets: 500}}
+timeline:
+  a-join: {at: 0s, who: [g, solo], do: register}
+  b-none: {at: 5s, for: 3s, who: g, do: change_traffic, traffic: none}
+  c-film: {at: 6s, for: 9s, who: {of: g, share: 50%}, do: change_traffic, traffic: {film: {every: {from: 200ms, to: 900ms}, first: random, downlink: {packets: 3, octets: 900}}}, over: 1s}
+  d-solo: {at: 7s, for: 2s, who: solo, do: change_traffic, every: 5s, times: 3, traffic: {up: {every: 300ms, uplink: {packets: 1, octets: 100}}, push: {every: 700ms, downlink: {packets: 1, octets: 90}}}}
+  e-again: {at: 12s, who: g-2, do: resume_habits}
+  f-late: {at: 18s, who: [solo, g-1], do: change_traffic, traffic: {push: {every: 700ms, downlink: {packets: 1, octets: 90}}}}
+capture: {interfaces: []}
+stop:
+  at: 30s
+"#;
+
+#[test]
+fn each_change_of_traffic_does_the_same_when_it_is_added_later() {
+    assert_eq!(each_step_later(OTHER_TRAFFIC), 5);
 }

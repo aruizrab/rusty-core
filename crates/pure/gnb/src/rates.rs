@@ -1,17 +1,18 @@
-//! Keeps phones to what all their data sessions may use together, and each flow with a guaranteed rate to
-//! the most that it may use (TS 23.501 §5.7.1.8, §5.7.2.5 and §5.7.2.6).
+//! Keeps phones to what all their data sessions may use together, each flow with a guaranteed rate to
+//! the most that it may use, and all flows in a slice to what the phone may use there (TS 23.501 §5.7.1.8,
+//! §5.7.1.10, §5.7.2.5 and §5.7.2.6).
 
 use rusty_core_codec::{
     ngap::RanUeNgapId,
     rate::{BothWays, RateLimit, WINDOW, Way},
-    session::Ambr,
+    session::{Ambr, FlowRates},
     traffic::{Amount, Example},
 };
 use rusty_core_types::{PduSessionId, Qfi};
 
-use crate::{Ctx, Event, Gnb, Rate};
+use crate::{Ctx, Event, Gnb, Rate, connections::Connection, guarantees::is_kept};
 
-const fn in_direction(ambr: Ambr, way: Way) -> u64 {
+pub(crate) const fn in_direction(ambr: Ambr, way: Way) -> u64 {
     match way {
         Way::Uplink => ambr.uplink.get(),
         Way::Downlink => ambr.downlink.get(),
@@ -56,12 +57,53 @@ impl Gnb {
                 amount,
             });
         };
-        if let Some((limit, used)) = self.maximum_of(id, session, flow, way) {
-            let amount = used.of(way).pass(limit, ctx.now(), traffic);
-            above(Rate::Flow(flow), all.minus(amount), ctx);
-            return (amount.packets > 0).then_some(amount);
+        let now = ctx.now();
+        let own = self.maximum_of(id, session, flow, way);
+        let guaranteed = own.as_ref().map(|(rates, ..)| match way {
+            Way::Uplink => rates.guaranteed_uplink.get(),
+            Way::Downlink => rates.guaranteed_downlink.get(),
+        });
+        let (mut rate, limit, mut amount) = if let Some((_, limit, used)) = own {
+            let amount = used.of(way).allows(limit, now, traffic);
+            (Rate::Flow(flow), limit, amount)
+        } else {
+            let (rate, limit) = self.of_ordinary_flows(&connection, way);
+            let used = self.connections.used(id)?;
+            (rate, limit, used.of(way).allows(limit, now, traffic))
+        };
+        // What does not pass one of them counts for none.
+        let in_slice = slice.and_then(|slice| self.connections.in_slices.get_mut(id, slice));
+        if let Some(in_slice) = in_slice {
+            let is_kept = is_kept(&self.not_kept, (id, session, flow));
+            let rest = Example { amount, ..traffic };
+            let less = in_slice.pass(
+                (session, flow),
+                guaranteed.filter(|_| is_kept),
+                way,
+                now,
+                rest,
+            );
+            if less.packets < amount.packets {
+                (rate, amount) = (Rate::Slice, less);
+            }
         }
-        let of_sessions = self.sessions.of(id);
+        above(rate, all.minus(amount), ctx);
+        if amount.packets == 0 {
+            return None;
+        }
+        let used = if guaranteed.is_some() {
+            let (_, more) = self.sessions.more_flows(id, session)?;
+            more.as_mut()?.used.get_mut(&flow)?
+        } else {
+            self.connections.used(id)?
+        };
+        used.of(way).add(limit, now, traffic, amount);
+        Some(amount)
+    }
+
+    /// The most that all flows of a phone without a guaranteed rate may use together, and what it comes from.
+    fn of_ordinary_flows(&self, connection: &Connection, way: Way) -> (Rate, RateLimit) {
+        let of_sessions = self.sessions.of(connection.ran_id);
         let of_sessions = of_sessions.filter_map(|(_, session)| session.ambr);
         let of_sessions = of_sessions.fold(0, |sum: u64, ambr| {
             sum.saturating_add(in_direction(ambr, way))
@@ -75,13 +117,10 @@ impl Gnb {
             rate: bits,
             window: WINDOW,
         };
-        let used = self.connections.used(id)?;
-        let amount = used.of(way).pass(limit, ctx.now(), traffic);
-        above(rate, all.minus(amount), ctx);
-        (amount.packets > 0).then_some(amount)
+        (rate, limit)
     }
 
-    /// The most that a flow with a guaranteed rate may use, and what it used of that. `None` for
+    /// The rates of a flow with a guaranteed one, the most that it may use, and what it used of that. `None` for
     /// others.
     fn maximum_of(
         &mut self,
@@ -89,9 +128,9 @@ impl Gnb {
         session: PduSessionId,
         flow: Qfi,
         way: Way,
-    ) -> Option<(RateLimit, &mut BothWays)> {
-        let session = self.sessions.get_mut(id, session)?;
-        let rates = session.flows.iter().find(|it| it.id == flow)?.rates?;
+    ) -> Option<(FlowRates, RateLimit, &mut BothWays)> {
+        let (flows, more) = self.sessions.more_flows(id, session)?;
+        let rates = flows.iter().find(|it| it.id == flow)?.rates?;
         let rate = match way {
             Way::Uplink => rates.maximum_uplink,
             Way::Downlink => rates.maximum_downlink,
@@ -100,10 +139,10 @@ impl Gnb {
             rate: rate.get(),
             window: WINDOW,
         };
-        let used = &mut session.more.get_or_insert_default().used;
+        let used = &mut more.get_or_insert_default().used;
         if !used.contains_key(&flow) {
             used.insert(flow, BothWays::default());
         }
-        Some((limit, used.get_mut(&flow)?))
+        Some((rates, limit, used.get_mut(&flow)?))
     }
 }

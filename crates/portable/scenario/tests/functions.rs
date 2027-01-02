@@ -6,7 +6,7 @@ use rusty_core_codec::session::BitRate;
 use rusty_core_scenario::{LimitChange, NewLimit, Problem, Scenario, What};
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/busy-core.yaml");
-const AMF: &str = "amf: {at_once: 1, time: 4ms, times: {InitialUeMessage: 10ms}, queue: 80}";
+const AMF: &str = "amf: {at_once: 1, time: 4ms, times: {InitialUeMessage: 10ms}, queue: 80, back_off: none, ask_gnbs: none}";
 const CHANGE: &str = "user_plane: {packets: \"20%\"}";
 
 /// The example with this instead of that.
@@ -126,6 +126,62 @@ fn the_hash_only_knows_functions_with_limits() {
 }
 
 #[test]
+fn reads_how_long_phones_are_turned_away() {
+    let read = |amf: &str| parse(&with(AMF, amf));
+    let time = |amf: &str| read(amf).limits.functions["amf"].back_off;
+    assert_eq!(time("amf: {time: 1ms}"), None);
+    assert_eq!(
+        time("amf: {time: 1ms, back_off: 2s}"),
+        Some(Duration::from_secs(2))
+    );
+    assert_eq!(
+        time("amf: {time: 1ms, back_off: 186min}"),
+        Some(Duration::from_mins(186))
+    );
+    assert_eq!(
+        time("amf: {time: 1ms, back_off: none}"),
+        Some(Duration::ZERO)
+    );
+    let asks = |amf: &str| read(amf).limits.functions["amf"].ask_gnbs;
+    assert_eq!(asks("amf: {time: 1ms}"), None);
+    assert_eq!(
+        asks("amf: {time: 1ms, ask_gnbs: 10ms}"),
+        Some(Duration::from_millis(10))
+    );
+    assert_eq!(
+        asks("amf: {time: 1ms, ask_gnbs: none}"),
+        Some(Duration::ZERO)
+    );
+    // It makes no difference whether a file spells out what holds anyway.
+    assert_eq!(
+        read("amf: {time: 1ms, back_off: 30min, ask_gnbs: 1s}").hash(),
+        read("amf: {time: 1ms}").hash()
+    );
+    let tells = |ausf: &str| read(ausf).limits.functions["ausf"].tell_others;
+    assert_eq!(tells("ausf: {time: 1ms}"), None);
+    assert_eq!(
+        tells("ausf: {time: 1ms, tell_others: 10ms}"),
+        Some(Duration::from_millis(10))
+    );
+    assert_eq!(
+        tells("ausf: {time: 1ms, tell_others: none}"),
+        Some(Duration::ZERO)
+    );
+    assert_eq!(
+        read("ausf: {time: 1ms, tell_others: 1s}").hash(),
+        read("ausf: {time: 1ms}").hash()
+    );
+    let of_smf = |smf: &str| read(smf).limits.functions["smf"].back_off;
+    assert_eq!(of_smf("smf: {time: 1ms}"), None);
+    let longest = Some(Duration::from_hours(31));
+    assert_eq!(of_smf("smf: {time: 1ms, back_off: 31h}"), longest);
+    assert_ne!(
+        read("amf: {time: 1ms, back_off: none}").hash(),
+        read("amf: {time: 1ms}").hash()
+    );
+}
+
+#[test]
 fn rejects_functions_that_make_no_sense() {
     let useless = |needs: &str| {
         format!("nothing ever waits here without {needs}, so this queue does nothing")
@@ -158,6 +214,51 @@ fn rejects_functions_that_make_no_sense() {
             "amf: {user_plane: {rate: 1Gbps}}",
             "{rate",
             "amf handles no user packets, only a UPF does".to_owned(),
+        ),
+        (
+            "ausf: {back_off: 1min}",
+            "1min",
+            "ausf turns no phones away, only the AMF and the SMF do".to_owned(),
+        ),
+        (
+            "smf: {back_off: 1s}",
+            "1s",
+            "phones can be told to wait for `2s` to `31h`, or `none`".to_owned(),
+        ),
+        (
+            "smf: {back_off: 1861min}",
+            "1861min",
+            "phones can be told to wait for `2s` to `31h`, or `none`".to_owned(),
+        ),
+        (
+            "smf: {ask_gnbs: 1s}",
+            "1s",
+            "smf asks no gNBs, only the AMF does".to_owned(),
+        ),
+        (
+            "amf: {ask_gnbs: 9ms}",
+            "9ms",
+            "the AMF asks the gNBs again after `10ms` at least, or `none`".to_owned(),
+        ),
+        (
+            "amf: {tell_others: 1s}",
+            "1s",
+            "the AMF tells no functions to hold back, but asks the gNBs with `ask_gnbs`".to_owned(),
+        ),
+        (
+            "ausf: {tell_others: 9ms}",
+            "9ms",
+            "ausf asks others again after `10ms` at least, or `none`".to_owned(),
+        ),
+        (
+            "amf: {back_off: 1999ms}",
+            "1999ms",
+            "phones can be told to stay away for `2s` to `186min`, or `none`".to_owned(),
+        ),
+        (
+            "amf: {back_off: 187min}",
+            "187min",
+            "phones can be told to stay away for `2s` to `186min`, or `none`".to_owned(),
         ),
         (
             "ausf: {times: {Confirmed: 1ms}}",
@@ -200,6 +301,11 @@ fn rejects_changes_that_make_no_sense() {
             "who: amf, delay: 1ms",
             "1ms",
             "a function only has `at_once`, `time`, `queue` and, if it is a UPF, `user_plane`",
+        ),
+        (
+            "who: upf, delay: 1ms",
+            "1ms",
+            "a UPF itself has no `delay`, but its links have, such as `who: {interface: n3, from: upf}`",
         ),
         (
             "who: town, time: 1ms",
@@ -295,4 +401,80 @@ fn a_queue_in_a_step_needs_something_that_waits_there() {
     // The step of the example gives it a share of its usual speed again.
     parse(&step(&both));
     rejects(&step(&both).replace("\"20%\"", "none"), "5kB", &speed);
+}
+
+/// Everything that all phones share is so much smaller, and what one phone has for itself is not.
+#[test]
+fn a_part_of_the_phones_gets_a_part_of_the_limits() {
+    let scaled = |scale: &str, change: &str| {
+        let yaml = with("limits:\n", &format!("limits:\n  scale: {scale}\n"));
+        let step = format!("timeline:\n  s: {{at: 1s, do: change_limits, {change}}}\n");
+        parse(&yaml.replacen("timeline:\n", &step, 1))
+    };
+    let whole = parse(EXAMPLE);
+    let scenario = scaled(
+        "\"0.25%\"",
+        "who: upf, queue: 400, user_plane: {packets: 10000, rate: 400Mbps, queue: 10kB}",
+    );
+    assert_eq!(
+        (whole.limits.scale.parts(), scenario.limits.scale.parts()),
+        (100_000, 250)
+    );
+    let amf = &scenario.limits.functions["amf"];
+    // At least one message can wait.
+    let numbers = (amf.at_once, amf.time, amf.queue);
+    assert_eq!(numbers, (Some(1), Some(millis(4)), Some(1)));
+    assert_eq!(amf.times, whole.limits.functions["amf"].times);
+    let packets = scenario.limits.functions["upf"].user_plane;
+    let numbers = (packets.packets, packets.rate, packets.queue);
+    assert_eq!(numbers, (Some(50), BitRate::new(2_500_000), Some(5_000)));
+    let What::ChangeLimits(LimitChange::Function { change, .. }) = &scenario.timeline["s"].what
+    else {
+        panic!("{:?}", scenario.timeline["s"]);
+    };
+    assert_eq!(change.queue, Some(NewLimit::Is(1)));
+    let packets = change.user_plane;
+    // The longest packet still fits.
+    let numbers = (packets.packets, packets.rate, packets.queue);
+    assert_eq!(
+        numbers,
+        (
+            Some(NewLimit::Is(25)),
+            BitRate::new(1_000_000).map(NewLimit::Is),
+            Some(NewLimit::Is(2_000))
+        )
+    );
+
+    // A share is of what is smaller already.
+    let scenario = scaled("5%", "who: upf, user_plane: {packets: \"50%\"}");
+    let What::ChangeLimits(LimitChange::Function { change, .. }) = &scenario.timeline["s"].what
+    else {
+        panic!("{:?}", scenario.timeline["s"]);
+    };
+    assert_eq!(change.user_plane.packets, Some(NewLimit::Share(50)));
+
+    // All of them is the same as nothing.
+    for scale in ["100%", "100.000%"] {
+        let all = parse(&with("limits:\n", &format!("limits:\n  scale: {scale}\n")));
+        assert_eq!(all.limits, whole.limits);
+        // Recordings without it stay as they are.
+        assert!(
+            !serde_json::to_string(&all.limits)
+                .unwrap()
+                .contains("scale")
+        );
+    }
+}
+
+#[test]
+fn rejects_scales_that_mean_nothing() {
+    for scale in [
+        "0%", "0.000%", "101%", "100.001%", "5", "05%", ".5%", "5.%", "1.2345%", "-5%", "x",
+    ] {
+        let yaml = with("limits:\n", &format!("limits:\n  scale: \"{scale}\"\n"));
+        let message = format!(
+            "invalid scale {scale:?}, expected a percentage above zero and up to 100%, such as 5% or 0.25%"
+        );
+        rejects(&yaml, &format!("\"{scale}\""), &message);
+    }
 }

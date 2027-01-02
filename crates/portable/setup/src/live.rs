@@ -17,7 +17,7 @@ use rusty_core_pcf::FlowsOfPhones;
 use crate::{
     AnyNode, Between, SetupError, UPF,
     ciphering::nas_algorithm,
-    core::{Core, INTERNET, SMF},
+    core::{Core, Defenses, INTERNET, SMF},
     measurements::Measurements,
     subscribers::{PHONE_LIMIT, method},
     user_plane::{Server, UpfPlace, data_networks, n4_address_of_smf},
@@ -84,6 +84,7 @@ impl<R: Randomness> LiveCore<R> {
             has_pcf: false,
             flows: FlowsOfPhones::default(),
             prohibited_devices: None,
+            slice_limits: Vec::new(),
             ciphering: nas_algorithm(configuration.ciphering),
             periodic_update: configuration.periodic_update,
             session_inactivity_timer: None,
@@ -97,6 +98,8 @@ impl<R: Randomness> LiveCore<R> {
                 new_phones: limits.new_phones,
                 new_phones_at_gnb: limits.new_phones_at_gnb,
             }),
+            // Nobody tells functions that they have too much to do.
+            defenses: Defenses::default(),
             checks_senders: true,
             enforces_rates: false,
             upfs: vec![UpfPlace::only(gnbs, configuration.n3_address)],
@@ -193,7 +196,8 @@ fn subscribers(keys: &KeyFile) -> Result<BTreeMap<Supi, Subscriber>, InvalidSlic
             slices: SubscribedSlices::new(default, other)?,
             // An outside gNB should get one (TS 38.413 §8.2.1.2).
             ue_ambr: Some(PHONE_LIMIT),
-            data_networks: data_networks(slices, None),
+            slice_rates: None,
+            data_networks: data_networks(slices, (None, None)),
         };
         Ok((supi, subscriber))
     });

@@ -18,14 +18,17 @@ use serde_saphyr::{Budget, Location, UserMessageFormatter};
 
 use crate::{
     Capture, Eir, Gnb, Interface, MEASURE_EVERY, Name, Network, Nssf, Pcf, Phone, Problem,
-    ProfileName, RadioProtection, Scenario, Security, Stop, TableFormat, UpfChoice,
+    ProfileName, RadioProtection, Scenario, Security, Stop, TableFormat, UpfChoice, What,
     events::TIMELINE,
     faults::{DATA_NETWORK, UPF},
     groups::traffic_end,
+    limits::Scaled as _,
     spanned::Spanned,
     yaml::Node,
 };
 
+mod admission;
+mod by_slice;
 mod can_fill;
 mod changes;
 mod contracts;
@@ -36,6 +39,7 @@ mod functions;
 mod gnb_groups;
 mod groups;
 mod growth;
+mod habits;
 mod limits;
 mod moves;
 mod old;
@@ -52,10 +56,12 @@ mod user_plane;
 mod values;
 mod who;
 
+use admission::NsacfFile;
 use contracts::ContractFiles;
 use gnb_groups::GnbGroups;
 use groups::GroupFile;
 pub use growth::Growth;
+use habits::TimeOfDay;
 use limits::{GnbLimitsFile, LimitsFile};
 pub use open::{Added, OpenScenario};
 use phones::{PhoneFile, WrittenPhone};
@@ -104,6 +110,11 @@ pub(crate) struct File {
     /// the same bytes.
     #[schemars(with = "u64")]
     seed: Spanned<u64>,
+    /// The time of day at the start of the run, such as "06:00". Only `habits` with several parts of the day
+    /// need it. Steps count from the start of the run anyway.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "TimeOfDay", transform = without_default)]
+    starts_at: Option<Spanned<TimeOfDay>>,
     /// The core network.
     network: NetworkFile,
     /// How well phones hear the gNBs. Needed for groups that move.
@@ -181,6 +192,11 @@ struct NetworkFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "EirFile", transform = without_default)]
     eir: Option<EirFile>,
+    /// The network slice admission control function (NSACF), which counts the phones and data sessions
+    /// in slices and lets nobody in once a slice is full. If absent, slices take any number.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "NsacfFile", transform = without_default)]
+    nsacf: Option<NsacfFile>,
     /// How often a phone without a connection says that it is still there, which is every hour
     /// if absent. If it is silent for longer, the core gives it up.
     #[serde(default, deserialize_with = "present")]
@@ -560,13 +576,40 @@ pub(crate) fn parse_with_hints(yaml: &str) -> Result<(Scenario, Vec<Problem>), V
     file.reach_hints(&mut hints);
     file.contract_hints(&mut hints);
     file.flow_hints(&mut hints);
+    file.admission_hints(&mut hints);
     let chosen = file.chosen_kinds();
+    let (serving, admission) = (file.serving_priority(), file.admission_priority());
+    let guaranteed: Vec<_> = file.guaranteed().collect();
+    let has_slice_rates = file.has_slice_rates();
     let scenario = file.into_scenario();
+    let largest = scenario.largest_cell();
+    for (at, rates) in guaranteed {
+        let rates = [rates.guaranteed_uplink, rates.guaranteed_downlink];
+        let mut rates = rates.into_iter().zip(largest);
+        if rates.any(|(rate, most)| most.is_some_and(|most| rate.get() > most)) {
+            let message = "no cell ever carries that much, so every gNB refuses this flow";
+            hints.add(at, message.to_owned());
+        }
+    }
     for step in scenario.for_nobody() {
         if let Some((at, what)) = chosen.get(step) {
             let message = format!("nobody who could do this step gets such a {what}");
             hints.add(*at, message);
         }
+    }
+    let is_limited = scenario.has_limited_cell();
+    // Not only a cell can have no room for a guaranteed rate.
+    let admission = admission.filter(|(_, can_matter)| !can_matter || !has_slice_rates);
+    for (at, can_matter) in serving.map(|at| (at, true)).into_iter().chain(admission) {
+        let message = if !can_matter {
+            "this changes nothing, because no flow has a guaranteed rate, and everything else always gets in"
+        } else if !is_limited {
+            "this changes nothing, because no cell ever gets full. Only a cell with `downlink` or \
+             `uplink` in `limits` does"
+        } else {
+            continue;
+        };
+        hints.add(at, message.to_owned());
     }
     let hints = hints.into_result().err().unwrap_or_default();
     Ok((scenario, hints))
@@ -874,6 +917,12 @@ fn have_both(all: &BTreeSet<BTreeSet<&Name>>, one: &Name, other: &Name) -> bool 
     (all.iter()).any(|gnbs| gnbs.contains(one) && gnbs.contains(other))
 }
 
+fn sorted<T: Ord>(values: impl Iterator<Item = T>) -> Vec<T> {
+    let mut values: Vec<_> = values.collect();
+    values.sort();
+    values
+}
+
 impl File {
     /// What each gNB says about its connections, where that is not the default, which can also be
     /// spelled out.
@@ -1046,6 +1095,7 @@ impl File {
         self.check_profiles(problems);
         self.check_contracts(problems);
         self.check_flows(problems);
+        self.check_time_of_day(problems);
         self.check_groups(problems);
         self.check_radio(problems);
         self.check_limits(problems);
@@ -1057,6 +1107,7 @@ impl File {
         }
         self.check_names(problems);
         self.check_prohibited(problems);
+        self.check_admission(problems);
         self.check_steps(problems);
     }
 
@@ -1145,28 +1196,18 @@ impl File {
 
     fn into_scenario(self) -> Scenario {
         let mut xn = self.chosen_xn();
-        let limits = self.usual_limits();
+        let mut limits = self.usual_limits();
+        let scale = limits.scale;
         let mut inherited = self.inherited();
         let upfs = self.all_upfs();
         let functions: BTreeSet<_> = self.function_names().into_iter().collect();
         // With one UPF, there is nothing to choose.
         let upf_choice = self.network.upf_choice.as_ref().filter(|_| upfs.len() > 1);
         let upf_choice = upf_choice.map_or(UpfChoice::Nearest, |choice| choice.value.0);
-        let mut slices: Vec<_> = self
-            .network
-            .slices
-            .value
-            .into_iter()
-            .map(|slice| slice.value)
-            .collect();
-        slices.sort();
-        let mut interfaces: Vec<_> = self
-            .capture
-            .interfaces
-            .into_iter()
-            .map(|interface| interface.value.0)
-            .collect();
-        interfaces.sort();
+        let slices = self.network.slices.value.into_iter();
+        let slices = sorted(slices.map(|slice| slice.value));
+        let interfaces = self.capture.interfaces.into_iter();
+        let interfaces = sorted(interfaces.map(|interface| interface.value.0));
         let radio = self.radio.as_ref().map(RadioFile::radio);
         let gnbs = self.gnbs.into_iter().map(|(name, gnb)| {
             let gnb = Gnb {
@@ -1174,7 +1215,7 @@ impl File {
                 inactivity_timer: gnb.inactivity_timer.as_ref().map(|time| time.value.0),
                 rest_after: gnb.rest_after.as_ref().map(|time| time.value.0),
                 site: gnb.site(radio.as_ref()),
-                limits: gnb.own_limits(&limits.all),
+                limits: gnb.own_limits(&limits),
                 cannot_protect: gnb.cannot_protect.iter().map(|it| it.value.0).gather(),
                 id: gnb.id.value,
                 tracking_area: gnb.tracking_area.value,
@@ -1200,8 +1241,14 @@ impl File {
         let groups = groups.map(|(name, group)| (name, group.into_group(&self.profiles)));
         let timeline = self.timeline.into_iter().filter_map(|(name, step)| {
             let inherited = inherited.remove(&name);
-            Some((name, step.into_step(inherited, &functions)?))
+            let mut step = step.into_step(inherited, &functions)?;
+            if let What::ChangeLimits(change) = &mut step.what {
+                change.scale(scale);
+            }
+            Some((name, step))
         });
+        let gnbs = gnbs.gather();
+        limits.scale(scale);
         Scenario {
             format: self.format.value,
             seed: self.seed.value,
@@ -1210,6 +1257,7 @@ impl File {
                 slices,
                 nssf: self.network.nssf.map(|NssfFile {}| Nssf {}),
                 eir: self.network.eir.map(EirFile::into_eir),
+                nsacf: self.network.nsacf.map(NsacfFile::into_nsacf),
                 periodic_update: other_than_usual(self.network.periodic_update),
                 session_inactivity_timer: self
                     .network
@@ -1222,7 +1270,7 @@ impl File {
                 servers: self.network.servers.into_keys().gather(),
                 security: self.network.security,
             },
-            gnbs: gnbs.gather(),
+            gnbs,
             gnb_groups: gnb_groups.gather(),
             radio,
             limits,
@@ -1240,6 +1288,7 @@ impl File {
                 measure_every: (self.capture.measure_every)
                     .map_or(MEASURE_EVERY, |every| every.value.0),
             },
+            starts_at: self.starts_at.map(|time| time.value.0),
             stop: Stop { at: self.stop.at.0 },
         }
     }

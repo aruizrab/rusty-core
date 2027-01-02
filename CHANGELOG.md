@@ -8,6 +8,352 @@ says how a new section is made.
 
 ## [Unreleased]
 
+## [0.11.0] - 2027-01-02
+
+A core function that has more to do than it can now defends itself as 3GPP describes: it
+[turns phones away](docs/scenarios.md#phones-that-the-core-turns-away) or [refuses data sessions](docs/scenarios.md#data-sessions-that-the-core-refuses)
+for a while, and [asks others to hold back](docs/scenarios.md#functions-that-ask-others-to-hold-back). Phones that lost their only slice
+for a while now come back.
+
+**If you used 0.10.0:**
+
+- **Make some datasets again.** Before, a phone with `requested_slices` could stay away for the rest of the run after all its slices
+  were [away](docs/scenarios.md#slices-that-go-away) or [full](docs/scenarios.md#slices-that-are-full), although one had room again. The
+  recording still counted as valid, and the exit code was 0. It happened if the phone wanted to send something meanwhile, if the slices were away for more
+  than 12 minutes, or if it came for the first time while they were away. Recordings of 0.9.0 have the same fault. Also, a phone that was told to open
+  a data session while it had to wait for one could forget it, for example after it left and came back. This lists the recordings in `runs`, also those of
+  `batch`, that can be concerned:
+
+  ```sql
+  SELECT DISTINCT filename FROM read_parquet('runs/**/events.parquet', filename = true)
+  WHERE kind = 'reported' AND (
+    (name IN ('RegistrationFailed', 'RegistrationUpdateFailed') AND data LIKE '%NoNetworkSlicesAvailable%')
+    OR (name = 'SessionNotOpened' AND data LIKE '%MustWait%'));
+  ```
+
+  Run their files again with this version. Not each of them changes.
+- **Files with `time` or `times` for a core function,** also in a `change_limits` step, can end with far fewer or far more phones and data sessions
+  than before, with exit code 0 and without a message. Recordings that you have are not wrong: they show a core without a defense. But don't mix
+  them with new ones. A new recording in which no function was full has no row named `Overloaded`, so this defense changed nothing in it. The entry about
+  the defense of busy functions below says how to turn it off.
+- **Files with a fault that changes messages on N4** (`do: change`) can give another result, because one of these messages is different now.
+- **Programs that read the event tables:** the columns stay the same. Runs with a busy function have new rows, also of
+  gNBs, and `SessionReport` has one more field in `data`.
+- **Snapshots** that 0.10.0 saved cannot be restored.
+
+Everything that is new or different:
+- An AMF that has more to do than it can now [turns phones away](docs/scenarios.md#phones-that-the-core-turns-away) for a
+  while, so that it can serve the others. `back_off` in its `limits` says for how long, or that it does not. It also asks the
+  gNBs to turn some of them away before it hears of them, unless `ask_gnbs` is `none`.
+- An SMF that has more to do than it can now [refuses new data sessions](docs/scenarios.md#data-sessions-that-the-core-refuses)
+  for a while, and phones ask again by themselves when that is over. `back_off` in its `limits` says for how long, or that it
+  does not.
+- An SMF, AUSF, UDM, NSSF, PCF, EIR, NSACF or UPF that has more to do than it can now
+  [asks others to hold back](docs/scenarios.md#functions-that-ask-others-to-hold-back). Then the AMF turns some phones away for
+  it, and the AMF and the SMF refuse some data sessions. `tell_others` in its `limits` says how soon it asks for more or
+  less, or that it never asks.
+- **Changed:** a phone that is told to open a data session before the time is over that the network gave it now asks for it
+  some seconds after that time. Before, it forgot the session, unless it was going to ask anyway. Mostly, that is a phone
+  with `open_session_after` that left or vanished and came back. This also concerns files without `time` and without `limits`, for example with a [full
+  slice](docs/scenarios.md#slices-that-are-full): more phones can have a session at the end than before. Nothing warns, and
+  no setting brings the old result back.
+- **Changed:** the defense of busy functions is on, so a file with `time` or `times` for a function, or a step that
+  gives it one, can end with far fewer or far more phones than before once that function is full. Nothing warns: `validate` accepts the file with the
+  same hash, and `sim` ends with exit code 0. For example, `busy-core.yaml` of 0.9.0 ended with all 100 phones registered,
+  and now with 37, because the others wait for up to 30 minutes. Write this to the function to turn its defense off, which gives the
+  old result unless the change above concerns the file too:
+  - `amf`: `back_off: none, ask_gnbs: none`
+  - `smf`: `back_off: none, tell_others: none`
+  - any other function: `tell_others: none`
+
+  In recordings, a busy function also gets messages with the name `Overloaded`, which it sends to itself. Two details
+  of recordings change also in files without limits: the `AssociationSetupRequest` on N4 says one more feature (`OVRL`), so it can be
+  longer, and the `data` of `SessionReport` has one more field, `overload`.
+
+  When a gNB turns a phone away, `sim` prints `turned phone-1 away, which has to wait 4 s`, and no longer
+  `has no room for phone-1, which has to wait 4 s`, because the AMF can be the reason now. If the cell is full, the line before
+  it still says `has no room for a phone`.
+- A phone with `requested_slices` that lost its only slice waits until it tries again, 12 minutes later or once a full slice
+  may have room. Until then it sends nothing, as TS 24.501 §5.1.3.2.1.4.4 says. Before, a phone that wanted to send
+  something registered anew at once: it then stayed away for the rest of the run if the slice was still away, and came
+  back early if the slice was there again. Now it waits in both cases, and comes back if the slice has room for it then.
+- A phone with `requested_slices` that finds all its slices [away](docs/scenarios.md#slices-that-go-away) when it registers
+  tries again every 12 minutes, until it gets one or is told something else, such as to `register`. Before, it stayed away
+  for the rest of the run, also after an outage of more than 12 minutes.
+
+### Breaking changes
+
+- let busy core functions turn work away and tell others ([#1284](https://github.com/aruizrab/rusty-core/pull/1284))
+
+### Fixes
+
+- **ue:** keep asking for a slice that is away for more than 12 minutes ([#1301](https://github.com/aruizrab/rusty-core/pull/1301))
+- **ue:** bring phones back that want something while their only slice is away ([#1297](https://github.com/aruizrab/rusty-core/pull/1297))
+
+## [0.10.0] - 2027-01-02
+
+Phones can live a day: with [habits](docs/scenarios.md#habits) they rest, browse and stream in turns, also by the time of day, and five new
+[presets](docs/presets.md) of people, watches and cars already do. A gNB can [get weaker](docs/scenarios.md#gnbs-that-get-weaker) for a while, so that
+phones at its edge go to another one or lose their network. A [slice can be full](docs/scenarios.md#slices-that-are-full), and a contract can
+limit how fast a phone is [in each slice](docs/scenarios.md#contracts). With [`scale`](docs/scenarios.md#limits-of-the-network), a run with
+few phones shows what happens to a big place. And [every command explains itself](docs/command-line.md#what-each-command-says) with `--help`.
+
+**If you used 0.9.0:**
+
+- **Scenario files** stay in `format: 2`, but the same file can give another result than before. Above all, look at these:
+  - **Files with the section `radio`.** A phone only uses a gNB now that it hears well enough. So a phone that is far away, or behind something, can have no network, or
+    lose it for a moment on its way from one gNB to the next. With the usual `power`, this can already happen at 400 m in
+    `urban_macro` and at 300 m in `urban_micro`, and it happens more often farther away.
+    It depends on the seed, so look at every run and not at one for each file. An exit code of 0 is not enough, and `batch` does not
+    say it. The event tables have rows named `NoCell` and `RadioLinkFailed` for it, which 0.9.0 wrote only if a gNB was off.
+    This counts them for each recording in `runs`:
+
+    ```sql
+    SELECT filename, count(*) FROM read_parquet('runs/*/events.parquet', filename = true)
+    WHERE kind = 'reported' AND name IN ('NoCell', 'RadioLinkFailed') GROUP BY ALL;
+    ```
+
+  - **Files in which phones have no gNB for a while,** because of this or because a gNB fails. A phone drops a ping or a burst now
+    that it could not send within 1.5 seconds. Before, it sent up to 32 of them late. So steps with `when` can begin at another time there, or not
+    at all.
+
+  The entries with **Changed** below say what else to look for, and what you can do.
+- **Programs that read the event tables:** the columns stay the same. But some events have other content in `data`, for example
+  `ChangeTraffic` and `FlowRefused`, and files with `radio` can have new rows, for example of a timer `Silence`.
+- **Snapshots** that 0.9.0 saved cannot be restored.
+- **Web pages with the core** need more files than before. Serve the [whole directory](docs/browser.md) that the build makes.
+
+Everything that is new or different:
+- A gNB can [send weaker](docs/scenarios.md#gnbs-that-get-weaker) for a while, at once or little by little, with
+  `do: weaken` and `by` in dB. Phones at its edge go to other gNBs, or have no network. `scenarios/weak-antenna.yaml`
+  shows it.
+- **Changed:** a phone hears a gNB only above `lowest_level`, a new key of `radio`, -126 dBm if absent. Before, it heard
+  every gNB at any distance and with any `power`. So files with `radio` can give something else, and have a new hash:
+  - A phone that hears none of its gNBs has no network. Move it or a gNB closer, or give more `power`. A lower
+    `lowest_level`, down to -140, adds some distance too. If a phone never hears a gNB, `sim` fails and names it.
+    **But with a fault in the file, or limits other than short delays, it ends with exit code 0 as before.** Then only
+    the last line that it prints and the notes in `validation.json` say that the phone never had a network.
+  - A phone that leaves the range, even while it registers, misses what comes meanwhile, and the run does not fail. Look for
+    "hears no gNB that it may use" in what `sim` prints.
+  - `hand_over` and `add_second_gnb` to a gNB that the phone does not hear do nothing, and the run does not fail either.
+    Look for "the phone does not hear that gNB" and "TargetNotAllowed". A phone also loses a second gNB that gets too weak.
+- **Fixed:** with a rate for cells, a gNB stops sending to a phone that it has let go because it did not hear it for
+  five seconds. Before, what waited for the phone still took time from the other phones of the cell.
+- Phones can have [habits](docs/scenarios.md#habits): a profile divides the time between `behaviors` such as resting,
+  browsing and streaming, also by the time of day, and each phone switches between them by itself. `change_traffic` can
+  choose one of them with `behavior`. Try `scenarios/day.yaml`. In the event tables, the streams of a `ChangeTraffic` row
+  are now in `to.Streams` of `data`, and no longer in `traffic`.
+- Habits can include [attacks](docs/scenarios.md#attacks-as-a-habit): a behavior with `misbehave` makes a phone flood the core, or
+  misbehave in another way, for a while and then go back to work. The labels in the event tables say what came of each
+  attack. Try `scenarios/infected-cameras.yaml`.
+- Five new [presets](docs/presets.md) of people, watches and cars, which change what they do over the day: `everyday_phone/1`,
+  `streaming_phone/1`, `gaming_phone/1`, `smart_watch/1` and `connected_car/1`. Many of their values were measured, and the
+  documentation says how close a day of them is to [real devices](docs/presets.md#compared-with-real-devices). Try
+  `scenarios/people.yaml`.
+- A [slice can be full](docs/scenarios.md#slices-that-are-full): `nsacf` in the section `network` says how many phones and
+  data sessions it takes at the same time (TS 23.501 §5.15.11). Phones that find no room are told how long to wait, and
+  ask again then.
+- [Every command explains itself](docs/command-line.md#what-each-command-says): `rusty-core sim --help`, `rusty-core sim -h` or `rusty-core help sim` print what it does,
+  its arguments, options and defaults, what it writes, an example and its exit codes. `rusty-core call <call> --help` now also says what the answer has.
+- The core for browsers is now sent [packed](docs/browser.md#packed-files), so visitors of the web pages
+  download about 30% less. Whoever serves the built files has to serve the whole directory, which now
+  also has `unpack.js`, the `*.brotli` files and the decoder, and needs Node.js to build it.
+- **Changed:** a phone that hears no gNB drops a ping or a burst of its traffic [after 1.5 seconds](docs/scenarios.md#gnbs-that-fail).
+  Before, the first 32 waited for as long as it took, and all of them went out at once when a gNB was back. Now the newest 32 wait.
+  - With a file in which phones have no gNB for a while, datasets have fewer late packets, and more `PingNotSent` and
+    `BurstNotSent`, with the new reason `NoCell`.
+  - **Steps with `when` can begin at another time in such a file, or not at all.** One that waits for what such a ping or burst
+    led to, such as `PingAnswered`, `BurstSent`, `TrafficReceived` or `Rests`, waits for a later one. That also moves `nth`, and nothing warns you.
+    If there is no later one, `sim` fails with exit code 3 and names the step. If the step is `optional`, `sim` only prints a line,
+    and `batch` only records `NeverBegan`. One that waits for `PingNotSent` or `BurstNotSent` can begin earlier, later, for the
+    first time, or not at all.
+  - So look at each `when` of such a file. If it has to begin at a certain time, give it `at` in place of `when` and of the keys that
+    belong to it, such as `wait` and `within`. If it waits for a ping, send another `ping` after the outage. If it need not begin, make it `optional`.
+- The last line of a run also counts the pings that phones could not send, for whatever reason, such as `2 pings not sent`.
+- A [contract](docs/scenarios.md#contracts) can say with `slice_rate` how much all data sessions of a phone may use together in
+  one slice (TS 23.501 §5.15.13), for up to eight slices. The gNB drops what is more, with rows of the kind `limit`, and
+  refuses flows whose guaranteed rates do not fit.
+- The rows `FlowRefused`, `FlowEnded` and `RateNotKept` of a gNB say with `full` what has no room: the cell or the rate of the
+  slice. They have it in every scenario.
+- If a phone brings several data sessions to another gNB, the one with the most important flow looks for room first. Before,
+  it was the one with the lowest number. That goes for a handover, for a phone that rested and comes back at another gNB, and for
+  a second gNB. It only matters if the cell there has [limits](docs/scenarios.md#limits-of-the-network) or the gNB
+  keeps to a `slice_rate`.
+- `scale` in [`limits`](docs/scenarios.md#limits-of-the-network) makes a small run of a big place: write the limits of
+  the real place and `scale: "5%"`, and simulate 5% of its phones.
+- The [skill for AI agents](docs/ai-agents.md) says more about gNBs that fail, encrypted messages, and who can send data when.
+- Every command that records says the same if the new directory exists already, and that it needs another name.
+
+### Breaking changes
+
+- **ue:** drop what a phone without a gNB could not send in time ([#1280](https://github.com/aruizrab/rusty-core/pull/1280))
+- **scenario:** let gNBs get weaker and recover ([#1192](https://github.com/aruizrab/rusty-core/pull/1192))
+
+### Features
+
+- **scenario:** let slices be full ([#1186](https://github.com/aruizrab/rusty-core/pull/1186))
+- **scenario:** scale limits to a smaller number of phones ([#1250](https://github.com/aruizrab/rusty-core/pull/1250))
+- **scenario:** add presets of people, watches and cars ([#1268](https://github.com/aruizrab/rusty-core/pull/1268))
+- **scenario:** let phones change what they do over the day ([#1251](https://github.com/aruizrab/rusty-core/pull/1251))
+- let every command explain itself with --help ([#1244](https://github.com/aruizrab/rusty-core/pull/1244))
+- **scenario:** keep phones to a highest rate in each slice ([#1179](https://github.com/aruizrab/rusty-core/pull/1179))
+
+### Fixes
+
+- **scenario:** count rare streams together in the hint for short runs ([#1272](https://github.com/aruizrab/rusty-core/pull/1272))
+
+### Performance
+
+- **browser:** send the core packed, so visitors download less ([#1282](https://github.com/aruizrab/rusty-core/pull/1282))
+
+## [0.9.0] - 2027-01-01
+
+A full cell sends [what is more important first](docs/scenarios.md#who-goes-first-in-a-full-cell), such as calls before downloads, and
+guarantees [no more than it carries](docs/scenarios.md#who-gets-in-when-a-cell-is-full). Steps can
+[change what phones send and get](docs/scenarios.md#other-traffic-during-a-run) during a run. A single UPF can have
+[limits of its own](docs/scenarios.md#limits-of-the-network), for example a short delay for one near the gNBs. New
+[measurements](docs/datasets.md#measurements) say how long packets were under way between the UPF and the phones.
+
+**If you used 0.8.0:**
+
+- **Scenario files** stay in `format: 2`, but the same file can give another result than before, without a message. What was fixed can change a run:
+  answers right after a data session opens, a handover at about the time when the policy or the flows of the phone change, and a handover soon
+  after a flow ended. Nothing in the file has to change for that. Look at these parts of your files:
+  - **Flows with a guaranteed rate** in a cell with a limit for `downlink` or `uplink`. They go first, up to that rate, and nothing switches
+    that off. If a cell has no room for the guaranteed rates of all flows, it refuses some of these flows, also if they send little.
+    Their streams then share the ordinary flow. Before, it let in all of them, but did not prefer them. Look for `FlowRefused` of
+    the gNB in the events, and for `RateNotKept` if a step makes the cell smaller.
+  - **Another `five_qi`** in a flow or a step `change_policy`, if packets have to wait in a cell. It says now what goes first. Before, it changed nothing
+    there. To keep the old order for a flow without a guaranteed rate, or for such a step, write `serving_priority: 90` next to it, which is what the usual 5QI 9 has.
+  - **Steps that [wait](docs/scenarios.md#waiting-for-something-to-happen) without a `name`.** They also count the new rows below, so they can begin too early.
+    Say with `name` which row you mean. Above all, this is about `kind: limit` in a cell with a limit of `phones`, which has the new rows `Refused`. With `limit: phones` and one cell as
+    `node`, there were only `Full`, when the cell turned a first phone away, and `Free`, and they take turns. The event tables of a run with 0.8.0 show
+    which of them was the last before the step starts to wait:
+    - **None or `Free`,** such as from the start of the run: no `nth` becomes `name: Full`, `nth: 2` becomes `name: Free`, and `nth: 3`
+      becomes `name: Full, nth: 2`.
+    - **`Full`,** which can only be with `at`, `after` or `with`: no `nth` becomes `name: Free`, `nth: 2` becomes `name: Full`, and `nth: 3` becomes
+      `name: Free, nth: 2`.
+  - **Steps that wait for `Dropped` or `Buffered` of a UPF,** with `kind: reported`. The UPF now keeps what comes before it knows
+    the tunnel of the gNB, and reports `Buffered` for it. Before, it dropped that. So a step that waits for `Dropped` can begin later or never, and one that waits
+    for `Buffered`, such as for a packet to a phone that sleeps, can begin too early. Let the last one wait only from a moment when the data sessions are
+    open, with `at` or `after`.
+- **`validate` refuses** a step now that waits for the limit of a link between a UPF and a gNB or server that it does not reach. It never began.
+- **Events:** the columns stay the same. But there are other rows, also with the same seed:
+  - New are rows of the kind `measured` if phones send or get user packets, `Refused` if a cell turns phones away, and `Carry` if a step changes
+    `downlink` or `uplink` of a cell.
+  - The first answers in a new data session can arrive now where they got lost before, so the rows after that change too. In the examples of 0.8.0,
+    `busy-core`, `faults` and `first-dataset` have such answers.
+  - Some messages have other content, in `octets` or `data`, for example those with which the SMF opens a data session at the UPF, and those about
+    [flows of their own](docs/scenarios.md#flows-of-their-own), also without a guaranteed rate.
+- **Snapshots** that 0.8.0 saved cannot be restored.
+
+Everything that is new or different:
+- Steps can change what phones send and get during a run: `change_traffic` gives them other streams or none, for a while with
+  `for`, and `resume_habits` lets them go on with their own, as if nothing had happened. Single phones in `phones` can
+  have traffic this way too. See [Other traffic during a run](docs/scenarios.md#other-traffic-during-a-run) and the
+  example `scenarios/show.yaml`.
+- A full cell sends what is more important first. `serving_priority` and `five_qi` in a contract, a flow or a step
+  `change_policy` say [what goes first](docs/scenarios.md#who-goes-first-in-a-full-cell), and flows with a guaranteed
+  rate go before everything else up to that rate. Phones that have used up their
+  [included data](docs/scenarios.md#included-data) can go last with `slow_down: {serving_priority: 100}`.
+- A cell guarantees no more than it carries. Without room for the guaranteed rate of a flow, the gNB
+  [refuses the flow](docs/scenarios.md#who-gets-in-when-a-cell-is-full), or ends less important ones for it. A contract
+  or a flow says with `admission_priority` who gets in first. Try `scenarios/emergency-crews.yaml`.
+- When a step `change_limits` makes a cell smaller, its gNB keeps to the more important guaranteed rates, and tells the
+  core which ones it cannot keep, and when it can again. The events are `RateNotKept` and `RateKeptAgain` of the gNB and
+  `GuaranteeChanged` of the SMF.
+- A gNB can tell the core that it released single flows of a data session (TS 38.413 §8.2.4.2). Until now, the AMF
+  refused the whole message as an error, also what it said about other data sessions.
+- A UPF can have [`limits`](docs/scenarios.md#limits-of-the-network) of its own for its links on N3, N4 and N6, such as a short `delay` for one
+  near the gNBs.
+- New [measurements](docs/datasets.md#measurements) of how long user packets take from each UPF to phones and back, by slice.
+- A `limit` row named `Refused` each time that a phone finds [no room in a cell](docs/datasets.md#limits), with the steps that changed the limit. A step can wait for it, with
+  `when: {kind: limit, limit: phones, name: Refused}`.
+- A handover soon after a flow ended no longer loses packets if N3 is slow: the old gNB passes them on in another flow
+  of the data session. The same holds between the two gNBs of a phone that uses two at once.
+- A phone gets to its new gNB and gets its new policy also if both happen at the same moment in a handover through the AMF.
+  With delays of about 50 ms, the handover and the change could start each other over for ever: the phone never moved,
+  the policy never changed, and the run still counted as good.
+- A phone whose new cell is full asks for it less and less often, also after the rate, 5QI or flows of its
+  data session changed. Before, such a change had the gNB ask again at once.
+- The UPF keeps what comes for a phone until it knows the tunnel of the gNB. Before, answers to the first packets of a new
+  data session got lost if messages of the core took time.
+
+### Features
+
+- **scenario:** let steps change the traffic of phones ([#1117](https://github.com/aruizrab/rusty-core/pull/1117))
+- **dataset:** measure delays between UPF and phones, and name refused ones ([#1230](https://github.com/aruizrab/rusty-core/pull/1230))
+- **scenario:** let a UPF have limits of its own ([#1214](https://github.com/aruizrab/rusty-core/pull/1214))
+- **scenario:** let important flows go first in a full cell ([#1168](https://github.com/aruizrab/rusty-core/pull/1168))
+
+### Fixes
+
+- **core:** keep answers that arrive right after a data session opens ([#1245](https://github.com/aruizrab/rusty-core/pull/1245))
+- let a phone move and get its new policy at the same moment ([#1233](https://github.com/aruizrab/rusty-core/pull/1233))
+
+## [0.8.0] - 2027-01-01
+
+Some streams of a phone can have [flows of their own](docs/scenarios.md#flows-of-their-own) in its data session, also with a guaranteed
+rate, so that a call does not share the rate of a download. New [measurements](docs/datasets.md#measurements) say how busy the cells, links
+and functions with a limit were, and how long things waited there. A step can [wait](docs/scenarios.md#waiting-for-something-to-happen)
+until one of them is full. The [skill for AI agents](docs/ai-agents.md) teaches how to control a live core.
+
+**If you used 0.7.0:**
+
+- **Scenario files** stay in `format: 2`. Steps that [wait](docs/scenarios.md#waiting-for-something-to-happen) until the number of
+  phones in a cell is full or has room again, or until packets are dropped because of a rate or the data of a contract, need a change:
+  - Write `kind: limit` instead of `kind: reported`, and say which limit, with `limit: phones`, `session_rate`, `phone_rate` or
+    `included_data`. Without `limit`, the step counts all of them and others too, such as a cell with too much traffic, and can begin too
+    early.
+  - `rusty-core validate` finds these steps if they have `name: Full` or `name: Free`, or `name: Dropped` and a gNB or phones as `node`.
+    It accepts `Dropped` at a UPF or without a `node`, and steps without a `name`. These no longer count what a limit did, so they can
+    begin later or never.
+- **A `queue`** in a step that lets nothing wait, such as `at_once: none, queue: 5`, is refused now, unless another step sets it again.
+- **Exit codes:** a run without faults whose only limits are [short delays](docs/scenarios.md#runs-with-short-delays), of up to 100 ms, is checked at its
+  end now like one without. If something is wrong then, `sim` gives 3 and the dataset is not valid. Before, `sim` gave 0 and only said what would be wrong.
+- **Events:** the columns stay the same. If things can wait at a [limit](docs/scenarios.md#limits-of-the-network), a run has more rows of the kind
+  `measured`, also with the same seed. All other rows are the same in the examples of 0.7.0.
+- **Snapshots** that 0.7.0 saved cannot be restored.
+
+Everything that is new or different:
+- Some streams of a phone can have a [flow of their own](docs/scenarios.md#flows-of-their-own) in its data session, also
+  with a guaranteed rate, so that a call does not suffer from a download. `flows` in a contract says so from the start, and
+  `flows` in a step `change_policy` for a while.
+- A step can wait until a cell, a link or a core function is full, or loses something, or until
+  a phone uses more than its rate, that of a flow or the data of its contract, with [`when: {kind: limit, ...}`](docs/scenarios.md#waiting-for-something-to-happen).
+- A step that waits for `Full` or `Free` of the number of phones in a cell needs `kind: limit` now, because that is what the
+  event tables call these rows. `validate` refuses `kind: reported` for them, and says so. Add `limit: phones`, or the
+  step also counts the traffic of the cell.
+- A step that waits for `Dropped` because packets were above a rate or the data of a contract was used up needs `kind: limit` too. Add
+  `limit: session_rate`, `phone_rate` or `included_data`, or the step also counts packets that found no room in a queue. `validate`
+  says so if the step names a gNB or phones as `node`. At a UPF, or without a `node`, it cannot, because a UPF drops packets for other
+  reasons too: such a step with `kind: reported` does not begin any more for these. Neither does one without a `name`, for any row of a limit.
+- `validate` refuses a `queue` in a step that also takes away what makes messages wait, such as `at_once: none, queue: 5`,
+  unless another step sets it again.
+- **A run with only [short delays](docs/scenarios.md#runs-with-short-delays) is checked like one without**: if it does not end as it
+  should, `sim` fails and the dataset is invalid. Until now, any delay switched this check off.
+- The guide names [usual delays](docs/scenarios.md#usual-delays) for each kind of link, with their sources.
+- The [skill for AI agents](docs/ai-agents.md) teaches how to control a live core with `serve` and `call`, with every call and its
+  fields.
+- [Measurements](docs/datasets.md#measurements) of [limits](docs/scenarios.md#limits-of-the-network): how much of each cell, link and
+  function was used, how long its queue was, how long things waited there, and what found no room.
+- The core that a browser downloads is 8% smaller, and a run with 100,000 phones needs 7% less memory.
+
+### Breaking changes
+
+- let steps wait until something in the network is full ([#1142](https://github.com/aruizrab/rusty-core/pull/1142))
+
+### Features
+
+- teach the skill to control a live core, and keep it complete ([#1165](https://github.com/aruizrab/rusty-core/pull/1165))
+- **scenario:** check runs with short delays like those without ([#1155](https://github.com/aruizrab/rusty-core/pull/1155))
+- **dataset:** measure how busy limits are and how long things wait ([#1185](https://github.com/aruizrab/rusty-core/pull/1185))
+- **scenario:** give streams flows of their own, also with a guaranteed rate ([#1163](https://github.com/aruizrab/rusty-core/pull/1163))
+
+### Performance
+
+- use sorted maps with less code everywhere ([#1204](https://github.com/aruizrab/rusty-core/pull/1204))
+
 ## [0.7.0] - 2026-12-31
 
 Phones can use [two gNBs at once](docs/scenarios.md#two-gnbs-at-once): the second one carries data sessions, and the first one the
@@ -858,6 +1204,10 @@ The [quick start](docs/quick-start.md) goes from here to a recorded run, and
 - halve the memory of a run with many phones ([#268](https://github.com/aruizrab/rusty-core/pull/268))
 
 [Unreleased]: https://github.com/aruizrab/rusty-core/commits/main
+[0.11.0]: https://github.com/aruizrab/rusty-core/releases/tag/v0.11.0
+[0.10.0]: https://github.com/aruizrab/rusty-core/releases/tag/v0.10.0
+[0.9.0]: https://github.com/aruizrab/rusty-core/releases/tag/v0.9.0
+[0.8.0]: https://github.com/aruizrab/rusty-core/releases/tag/v0.8.0
 [0.7.0]: https://github.com/aruizrab/rusty-core/releases/tag/v0.7.0
 [0.6.0]: https://github.com/aruizrab/rusty-core/releases/tag/v0.6.0
 [0.5.0]: https://github.com/aruizrab/rusty-core/releases/tag/v0.5.0

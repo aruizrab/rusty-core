@@ -11,7 +11,7 @@ use rusty_core_codec::{
     },
     rate::Way,
     rrc::{HandoverCommand, InactiveRnti, SecondGnbCommand},
-    session::{Ambr, Protected, TrafficProtection},
+    session::{Ambr, ArpPriority, Protected, TrafficProtection},
     traffic::{Amount, IpPacket, TunnelDatagram},
     xnap,
 };
@@ -19,7 +19,7 @@ use rusty_core_node::{HideKeys, NodeId};
 use rusty_core_types::{PduSessionId, Qfi, STmsi, Snssai, Teid};
 use serde::{Deserialize, Serialize};
 
-use crate::Neighbor;
+use crate::{Capacity, Neighbor};
 
 /// What a gNB receives and sends.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,7 +100,7 @@ pub enum Command {
         phone: NodeId,
         /// The other gNB.
         to: NodeId,
-        /// Whether the phone can hear that one at all. A real gNB learns this from what the phone
+        /// Whether the phone hears that one well enough. A real gNB learns this from what the phone
         /// measures. If not, the phone stays.
         hears: bool,
     },
@@ -140,6 +140,8 @@ pub enum Command {
     },
     /// It takes this many phones from now on, or any number. If there are more, they stay.
     TakePhones(Option<u32>),
+    /// Its cell carries this much from now on. Flows with a guaranteed rate that have a place keep it.
+    Carry(Capacity),
 }
 
 /// What a phone tells the gNB over the radio.
@@ -486,6 +488,8 @@ pub enum Timer {
     /// Nothing more comes for the sessions that the phone with this number does not have here any
     /// more, although it is still a phone of two gNBs.
     GuestSessions(RanUeNgapId),
+    /// The first gNB of this guest was busy when this one wanted to give a session back.
+    GiveBack(RanUeNgapId),
     /// The core has not said whether it sends the packets for the phone with this number to the gNB
     /// that serves each session.
     Paths(RanUeNgapId),
@@ -575,18 +579,94 @@ pub enum Event {
         phone: NodeId,
     },
     /// A phone was turned away, because the AMF has not accepted the gNB, the
-    /// first message of the phone is too long, or there are too many phones.
+    /// first message of the phone is too long, there are too many phones, or the AMF has too much to do.
     PhoneRejected {
         /// The phone.
         phone: NodeId,
-        /// If there are too many phones, how many seconds it has to wait.
+        /// In the last two cases, how many seconds it has to wait.
         #[serde(skip_serializing_if = "Option::is_none")]
         wait: Option<u8>,
     },
     /// The gNB begins to turn phones away, because it has as many as it takes.
     Full,
+    /// The gNB has no room for a phone that wants to come, whether from another gNB or not. What it answers comes
+    /// after this.
+    Refused,
     /// It takes phones again.
     Free,
+    /// There is no room for the guaranteed rate of a flow, also not in place of less important ones. The
+    /// rest of its data session goes on, but not at a second gNB.
+    FlowRefused {
+        /// Where there is none.
+        full: Room,
+        /// The phone, if it is here already.
+        phone: Option<NodeId>,
+        /// The data session.
+        session: PduSessionId,
+        /// Its slice.
+        slice: Snssai,
+        /// The flow.
+        flow: Qfi,
+        /// Whether it stays with the rate that it had, because it only wanted a higher one.
+        stays: bool,
+        /// How important it is.
+        importance: ArpPriority,
+    },
+    /// The gNB ended a flow with a guaranteed rate, because a more important one needs the room.
+    FlowEnded {
+        /// Where the other one had none.
+        full: Room,
+        /// The phone.
+        phone: NodeId,
+        /// The data session.
+        session: PduSessionId,
+        /// Its slice.
+        slice: Snssai,
+        /// The flow.
+        flow: Qfi,
+        /// How important it is.
+        importance: ArpPriority,
+        /// How important the other one is.
+        other: ArpPriority,
+    },
+    /// The cell carries less than before, or a data session came back from the second gNB of its phone, and the gNB
+    /// cannot keep the guaranteed rate of a flow. It treats it as one without.
+    RateNotKept {
+        /// Where there is no room for it.
+        full: Room,
+        /// The phone.
+        phone: NodeId,
+        /// The data session.
+        session: PduSessionId,
+        /// Its slice.
+        slice: Snssai,
+        /// The flow.
+        flow: Qfi,
+        /// How important it is.
+        importance: ArpPriority,
+    },
+    /// It can keep the rate again.
+    RateKeptAgain {
+        /// The phone.
+        phone: NodeId,
+        /// The data session.
+        session: PduSessionId,
+        /// Its slice.
+        slice: Snssai,
+        /// The flow.
+        flow: Qfi,
+        /// How important it is.
+        importance: ArpPriority,
+    },
+
+    /// The AMF has too much to do, so the gNB turns away many of the phones that nobody calls and that have no priority.
+    AmfOverloaded {
+        /// How many percent of them. All if absent.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reduction: Option<u8>,
+    },
+    /// The AMF takes all phones again, or did not say which ones it does not want.
+    AmfRecovered,
     /// The gNB has what it needs from the AMF to serve a phone.
     PhoneContextSetUp {
         /// The phone.
@@ -956,7 +1036,8 @@ pub enum WhyNoHandover {
     Busy,
     /// It cannot reach the AMF, or say what it has to.
     NotSent,
-    /// The phone never hears the other one, because it does not move or may not use it.
+    /// The phone does not hear the other one: it does not move, may not use that one, or that one is too weak
+    /// where the phone is.
     NotHeard,
 }
 
@@ -970,7 +1051,8 @@ pub enum HandoverCause {
 }
 
 /// What limits the traffic of a phone: the lower one of the first two for all flows without a
-/// guaranteed rate together (TS 23.501 §5.7.2.6), and the last one for each of the others.
+/// guaranteed rate together (TS 23.501 §5.7.2.6), the third one for each of the others, and the last one for
+/// both, if the slice has one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Rate {
     /// What the AMF said for the phone (UE-AMBR).
@@ -979,6 +1061,17 @@ pub enum Rate {
     Sessions,
     /// The most that a flow with a guaranteed rate may use (MFBR, TS 23.501 §5.7.2.5).
     Flow(Qfi),
+    /// The most that all flows in the slice may use together (UE-Slice-MBR, TS 23.501 §5.7.1.10).
+    Slice,
+}
+
+/// What has no room for a guaranteed rate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum Room {
+    /// The cell, with those of all phones.
+    Cell,
+    /// What the phone may use in the slice, with its other ones there (TS 23.501 §5.7.1.10).
+    SliceRate,
 }
 
 /// Why a packet was dropped.

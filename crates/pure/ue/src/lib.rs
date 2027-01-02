@@ -28,7 +28,8 @@
 //! After most failures, the phone tries again by itself: up to five times with ten
 //! seconds in between, and then again after twelve minutes (TS 24.501 §5.5.1.2.7). It
 //! keeps its keys and its temporary identity until the fifth failure. It stops if the
-//! network told it to, or did not prove that it is genuine.
+//! network told it to, or did not prove that it is genuine. If a slice that it asks for is not
+//! available in its area and it gets no other, it tries again every twelve minutes.
 //!
 //! Anyone can refuse a phone in a message without protection. Then the phone stops too, but
 //! tries again after 30 to 60 minutes. Only after ten such refusals that are about its SIM or
@@ -95,10 +96,11 @@
 //!   error.
 //! - If it stops resting at the gNB that let it rest, it does not prove who it is, because the simulated radio
 //!   does not let anyone send in the name of another phone (`resumeMAC-I`, TS 38.331 §5.3.13.3).
-//! - It does not send its 5GMM capability. So the network does not know which features it has.
+//! - It sends its 5GMM capability only to say that it reads why a slice is full, and only if it is set
+//!   up for that. So the network does not know which other features it has.
 //! - It never names a slice for a data session, and the network chooses one of those that the
 //!   phone may use. After a refusal it does not ask for other slices by itself (TS 24.501
-//!   §5.5.1.2.5, cause 62).
+//!   §5.5.1.2.5, cause 62), only again for one that was full.
 //! - It does not ask for a slice that was refused in its area if it is told to register while it is
 //!   registered, because it is still in that area.
 //! - Without a connection, it asks for a service to open or close a data session, to send user
@@ -131,6 +133,7 @@ mod authentication;
 mod barring;
 mod data_session;
 mod deregistration;
+mod habits;
 mod identity;
 mod interface;
 mod misbehavior;
@@ -155,10 +158,12 @@ mod vanishing;
 mod waits;
 
 pub use data_session::DataSession;
+pub use habits::{Behavior, DAY, Habits, Part, Plan};
 pub use identity::{ConcealmentKey, ReservedKeyId};
 pub use interface::{
     App, Command, Departure, Downlink, EapRefusal, Event, Failure, MeasuredSecond, Message,
-    Misbehavior, ResumeCause, SendFailure, SessionEnd, SessionFailure, Timer, Traffic, Uplink,
+    Misbehavior, NewTraffic, ResumeCause, SendFailure, SessionEnd, SessionFailure, Timer, Traffic,
+    Uplink,
 };
 pub use movement::{Cells, Movement};
 pub use traffic::TrafficCounts;
@@ -182,6 +187,7 @@ use deregistration::Leaving;
 use identity::Identity;
 use misbehavior::Misbehaving;
 use movement::Moving;
+pub use ping::PING_TIMEOUT;
 use ping::Pings;
 use refusals::Refusals;
 use registration::Registration;
@@ -221,6 +227,9 @@ pub struct Config {
     pub concealment_key: Option<ConcealmentKey>,
     /// The slices that it asks for, at most 8. Without any, the network chooses.
     pub slices: Vec<Snssai>,
+    /// Whether the network can tell it that a slice is full. Then it asks for the slice again later.
+    /// Otherwise it is told something else (TS 24.501 §4.6.2.5).
+    pub knows_full_slices: bool,
     /// How it moves. Without this, it is nowhere, and always hears its gNB.
     pub movement: Option<Movement>,
     /// Whether it drops what is more than a data session may send. A real one always does
@@ -228,6 +237,8 @@ pub struct Config {
     pub enforces_rates: bool,
     /// What it sends and receives whenever it has a data session, if anything.
     pub traffic: Option<Traffic>,
+    /// Which streams it has when. Then its traffic says the rest, and the streams there do not count.
+    pub habits: Option<Habits>,
 }
 
 /// The permanent identity does not belong to the network of the phone.
@@ -260,6 +271,8 @@ pub struct Phone {
     last_transaction: u8,
     slices: Slices,
     #[serde(default)]
+    knows_full_slices: bool,
+    #[serde(default)]
     enforces_rates: bool,
     update_every: UpdateEvery,
     /// Which data sessions it may not ask for at the moment.
@@ -273,6 +286,9 @@ pub struct Phone {
     traffic: Option<Box<OwnTraffic>>,
     /// What waits for a user plane, in the order in which it came.
     unsent: Vec<Unsent>,
+    /// Runs while something waits and there is no gNB.
+    #[serde(default)]
+    patience: Option<TimerId>,
     /// Only for a phone that misbehaves, because an honest one needs nothing of it.
     misbehaving: Option<Box<Misbehaving>>,
     /// Only for a phone that moves, so that the others need no memory for it.
@@ -381,6 +397,8 @@ enum Occasion {
     Release,
     /// Its gNB may have room for it, or there is a gNB again, and the core may have time.
     MayConnect,
+    /// A slice that was full may have room for it.
+    Slice,
 }
 
 /// Whether the phone can ask its gNB for a connection.
@@ -399,7 +417,8 @@ enum Reach {
 
 impl Deregistered {
     /// Whether the phone registers by itself, without being told to. One that misbehaved can
-    /// also be [coming back](Phone::is_coming_back).
+    /// also be [coming back](Phone::is_coming_back), or do so once it no longer
+    /// [misbehaves by itself](Phone::misbehaves_in).
     const fn will_register(&self) -> bool {
         self.retry.is_some() || self.register_after_refusal || self.register_on.is_some()
     }
@@ -441,9 +460,9 @@ struct Registered {
     update: Option<Box<Update>>,
     /// Whether T3512 is the only reason for the update.
     only_periodic: bool,
-    /// Whether the phone came to another area, or the core had no time for its update (TS 24.501 §5.5.1.3.5), and
-    /// the network has accepted no update since, also if the phone is back. Then its registration does not count
-    /// (5U2 NOT UPDATED, TS 24.501 §5.1.3.2.2).
+    /// Whether the phone came to another area, or the core had no time for its update or no slice for it
+    /// (TS 24.501 §5.5.1.3.5), and the network has accepted no update since, also if the phone is back. Then its
+    /// registration does not count (5U2 NOT UPDATED, TS 24.501 §5.1.3.2.2).
     is_outdated: bool,
     /// T3512. It runs while the phone has no connection.
     periodic: Option<TimerId>,
@@ -465,10 +484,16 @@ impl Phone {
             opc,
             concealment_key,
             slices,
+            knows_full_slices,
             movement,
             enforces_rates,
             traffic,
+            habits,
         } = config;
+        // Only one that replays needs to know from the start what it sent.
+        let replays = habits
+            .as_ref()
+            .is_some_and(|habits| habits.misbehave(|how| how == Misbehavior::Replay));
         Ok(Self {
             gnb,
             supi,
@@ -480,15 +505,17 @@ impl Phone {
             refusals: Refusals::default(),
             last_transaction: 0,
             slices: Slices::new(slices),
+            knows_full_slices,
             enforces_rates,
             update_every: UpdateEvery::default(),
             waits: Waits::default(),
             wanted: Vec::new(),
             retries: Retries::default(),
             pings: Pings::default(),
-            traffic: traffic.map(|traffic| Box::new(OwnTraffic::new(traffic))),
+            traffic: traffic.map(|traffic| Box::new(OwnTraffic::new(traffic, habits))),
             unsent: Vec::new(),
-            misbehaving: None,
+            patience: None,
+            misbehaving: replays.then(Default::default),
             moving: movement.map(|movement| Box::new(Moving::new(movement))),
             listening: None,
             reach: Reach::Open,
@@ -533,6 +560,19 @@ impl Phone {
         sessions.into_iter().flat_map(DataSessions::open)
     }
 
+    /// How many pings it still has to send, or waits for the answer to.
+    #[must_use]
+    pub fn waiting_pings(&self) -> usize {
+        let unsent = self.unsent.iter().filter(|unsent| unsent.is_ping());
+        unsent.count() + self.pings.waiting()
+    }
+
+    /// How many pings it was told to send, and could not.
+    #[must_use]
+    pub const fn pings_not_sent(&self) -> u64 {
+        self.pings.not_sent()
+    }
+
     /// How many of its pings were answered.
     #[must_use]
     pub const fn answered_pings(&self) -> u64 {
@@ -564,6 +604,7 @@ impl Phone {
                     || deregistered.register_elsewhere
                         && (self.is_elsewhere() || self.will_go_elsewhere())
                     || self.is_coming_back()
+                    || self.misbehaves_in().is_some()
             }
             State::Registered(_) | State::Leaving(_) => false,
         }
@@ -617,7 +658,7 @@ impl Phone {
                 self.want_again(session);
                 self.advance(ctx, |phone, state, ctx| {
                     // The phone does at once what it would have done later.
-                    let had_plan = phone.retries.withdraw(session, ctx).is_some();
+                    phone.retries.withdraw(session, ctx);
                     let wanted = Wanted {
                         session,
                         session_type,
@@ -629,13 +670,7 @@ impl Phone {
                         phone.open_later(wanted, phone.will_register(&state), ctx);
                         return state;
                     };
-                    // If the network told it to wait, the plan stays.
-                    let must_wait = phone.waits.forbid(wanted.dnn.as_ref(), ctx.now());
-                    let plan = (had_plan && must_wait).then(|| wanted.clone());
                     phone.open_session(&mut registered, wanted, ctx);
-                    if let Some(wanted) = plan {
-                        phone.retries.lost(wanted);
-                    }
                     phone.stay(registered, ctx)
                 });
             }
@@ -654,6 +689,8 @@ impl Phone {
             }),
             Command::StopWanting(session) => self.stop_wanting(session, ctx),
             Command::Ping { session, to } => self.send_in(session, What::Ping(to), ctx),
+            Command::ChangeTraffic { change, to } => self.change_traffic(change, to, ctx),
+            Command::EndTraffic { change } => self.end_traffic(change, ctx),
             Command::Move { mobility, key } => self.move_on(mobility, key, ctx),
             Command::Misbehave { how, count, every } => {
                 self.start_misbehaving(how, count, every, ctx);
@@ -857,8 +894,14 @@ impl Phone {
             Timer::Misbehave => return self.misbehave(ctx),
             Timer::NoRoom => return self.try_again(ctx),
             Timer::Silence => return self.link_failed(ctx),
+            Timer::Patience => return self.drop_old(ctx),
+            Timer::FullSlice => return self.slice_may_have_room(ctx),
             Timer::Burst(stream) => return self.burst_is_due(stream, ctx),
             Timer::Count(stream) => return self.count_on(stream, ctx),
+            Timer::Turn => return self.turn_is_over(ctx),
+            Timer::Begin => return self.begin_by_itself(ctx),
+            Timer::GoOn(stream) => return self.go_on(stream, ctx),
+            Timer::OrderAgain(stream) => return self.order_again(stream, ctx),
             Timer::Release => return self.not_released(ctx),
             Timer::OpenAgain(session) => return self.open_again(session, ctx),
             Timer::CoreIsBusy => return self.try_core_again(ctx),
@@ -868,10 +911,7 @@ impl Phone {
         }
         self.advance(ctx, |phone, state, ctx| match (state, timer) {
             (State::Deregistered(deregistered), Timer::ShortPause | Timer::LongPause) => {
-                if timer == Timer::LongPause {
-                    phone.reset_attempts(ctx);
-                }
-                phone.register(deregistered.known, ctx)
+                phone.register_after_pause(deregistered.known, timer, ctx)
             }
             (state, Timer::Refusal) => {
                 phone.refusals.expired();
@@ -1083,7 +1123,7 @@ impl Phone {
         }
         let wanted = match &self.state {
             State::Registered(registered)
-                if (!registered.has_radio() || self.rests_quietly()) && !ctx.is_off(self.gnb) =>
+                if (!registered.has_radio() || self.rests_quietly()) && self.hears_gnb(ctx) =>
             {
                 registered.guti.map(|guti| (self.gnb, guti.s_tmsi()))
             }
@@ -1184,6 +1224,10 @@ impl Node for Phone {
                     Self::miss(from, &downlink, ctx);
                 }
                 Message::NotSent(_) if self.has_vanished() => {}
+                // Its gNB is too weak, but does not know that the phone gave up.
+                Message::Downlink(downlink) if from == self.gnb && self.reach == Reach::None => {
+                    Self::miss(from, &downlink, ctx);
+                }
                 // Also from a gNB that the phone used before.
                 Message::Downlink(downlink) if self.ends_remainder(from, &downlink) => {
                     self.released(ctx);

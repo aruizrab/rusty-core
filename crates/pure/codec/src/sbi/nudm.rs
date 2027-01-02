@@ -19,7 +19,7 @@ use super::{
     Challenge, Operation, RecoveryTime, Request, Response, ResponseTo, Resynchronization,
     SupiOrSuci,
 };
-use crate::session::{Ambr, Arp, FiveQi, SessionType, SscMode};
+use crate::session::{Ambr, Arp, FiveQi, PriorityLevel, SessionType, SliceRates, SscMode};
 
 pub use super::slices::{InvalidSlices, SubscribedSlices};
 
@@ -60,6 +60,11 @@ pub enum Message {
     GetSessionDataResponse(ResponseTo<GetSessionData>),
 }
 
+tells_overload! {
+    answers: GenerateAuthDataResponse ConfirmAuthResponse RegisterAmfResponse DeregisterAmfResponse RegisterSmfResponse DeregisterSmfResponse GetAccessDataResponse GetSessionDataResponse;
+    others: GenerateAuthData ConfirmAuth RegisterAmf DeregisterAmf RegisterSmf DeregisterSmf GetAccessData GetSessionData;
+}
+
 impl HideKeys for Message {
     /// Also hides XRES* and XRES, the answers that prove who a phone is.
     #[expect(clippy::too_many_lines, reason = "a table with one entry per message")]
@@ -69,6 +74,7 @@ impl HideKeys for Message {
         match &mut copy {
             Self::GenerateAuthDataResponse(Response {
                 id: _,
+                overload: _,
                 result:
                     Ok(AuthData {
                         vector:
@@ -85,6 +91,7 @@ impl HideKeys for Message {
             }
             Self::GenerateAuthDataResponse(Response {
                 id: _,
+                overload: _,
                 result:
                     Ok(AuthData {
                         vector:
@@ -112,6 +119,7 @@ impl HideKeys for Message {
             })
             | Self::GenerateAuthDataResponse(Response {
                 id: _,
+                overload: _,
                 result: Err(_),
             })
             | Self::ConfirmAuth(Request {
@@ -126,6 +134,7 @@ impl HideKeys for Message {
             })
             | Self::ConfirmAuthResponse(Response {
                 id: _,
+                overload: _,
                 result: Ok(()) | Err(_),
             })
             | Self::RegisterAmf(Request {
@@ -139,6 +148,7 @@ impl HideKeys for Message {
             })
             | Self::RegisterAmfResponse(Response {
                 id: _,
+                overload: _,
                 result: Ok(()) | Err(_),
             })
             | Self::DeregisterAmf(Request {
@@ -152,6 +162,7 @@ impl HideKeys for Message {
             })
             | Self::DeregisterAmfResponse(Response {
                 id: _,
+                overload: _,
                 result: Ok(()) | Err(_),
             })
             | Self::RegisterSmf(Request {
@@ -168,6 +179,7 @@ impl HideKeys for Message {
             })
             | Self::RegisterSmfResponse(Response {
                 id: _,
+                overload: _,
                 result: Ok(()) | Err(_),
             })
             | Self::DeregisterSmf(Request {
@@ -181,6 +193,7 @@ impl HideKeys for Message {
             })
             | Self::DeregisterSmfResponse(Response {
                 id: _,
+                overload: _,
                 result: Ok(()) | Err(_),
             })
             | Self::GetAccessData(Request {
@@ -189,10 +202,12 @@ impl HideKeys for Message {
             })
             | Self::GetAccessDataResponse(Response {
                 id: _,
+                overload: _,
                 result:
                     Ok(AccessData {
                         slices: _,
                         ue_ambr: _,
+                        slice_rates: _,
                     })
                     | Err(_),
             })
@@ -207,6 +222,7 @@ impl HideKeys for Message {
             })
             | Self::GetSessionDataResponse(Response {
                 id: _,
+                overload: _,
                 result:
                     Ok(SessionData {
                         types: _,
@@ -416,6 +432,10 @@ pub struct AccessData {
     /// limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ue_ambr: Option<Ambr>,
+    /// `subscribedUeSliceMbr` of its slices (§6.1.6.2.38): the most that all its sessions in one slice may use
+    /// together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slice_rates: Option<SliceRates>,
 }
 
 /// Asks which sessions a phone may have with one data network in one slice:
@@ -474,6 +494,9 @@ pub struct DefaultQos {
     pub five_qi: FiveQi,
     /// Whether it goes first when there are not enough resources.
     pub arp: Arp,
+    /// `priorityLevel`: which flow is sent first, if it is not [what the 5QI says](FiveQi::priority_level).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<PriorityLevel>,
 }
 
 /// Why the UDM refuses, from TS 29.503 §6.1.7.3, §6.2.7.3 and §6.3.7.3, and TS 29.500

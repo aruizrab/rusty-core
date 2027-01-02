@@ -1,6 +1,6 @@
 use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr};
-use std::num::NonZeroU8;
+use std::num::{NonZeroU8, NonZeroU32};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,15 +13,17 @@ use rusty_core_codec::{
 };
 use rusty_core_gnb::{self as gnb, Gnb};
 use rusty_core_node::{EventId, NodeId, Observer, Time};
+use rusty_core_nsacf as nsacf;
 use rusty_core_pcf::{self as pcf, FlowsOfPhones};
-use rusty_core_radio::{Area, RadioMap};
+use rusty_core_radio::{Area, Level, RadioMap};
 use rusty_core_scenario::{
-    Action, Added, Gnb as GnbSection, Group, GroupTraffic, Name, NamedStep, Phone as PhoneSection,
-    Radio, Scenario, Subscription, What, chance, stream_key, traffic_key,
+    ASK_GNBS, Action, Added, BACK_OFF, FunctionLimits, Gnb as GnbSection, Group, GroupHabits,
+    GroupTraffic, Name, NamedStep, Phone as PhoneSection, Radio, Scenario, Source, Subscription,
+    What, chance, traffic_key,
 };
 use rusty_core_sim::{DuplicateNode, Report, Sim};
 use rusty_core_types::{
-    Gather as _, GnbId, Imei, Imeisv, InvalidIdentifier, PduSessionId, Plmn, Supi, Tai,
+    Gather as _, GnbId, Imei, Imeisv, InvalidIdentifier, PduSessionId, Plmn, Snssai, Supi, Tai,
     collections::{BTreeMap, BTreeSet},
 };
 use rusty_core_udm::{HomeNetworkKey, InvalidSlices};
@@ -29,14 +31,17 @@ use rusty_core_ue::{self as ue, ConcealmentKey, Phone, WrongNetwork};
 
 use crate::{
     AnyNode, Between, Event, Expected, Faults, Message, SimKeys,
-    core::{AMF, Core, PCF, SMF, UDM, UPF},
+    core::{AMF, AMF_NAME, Core, Defenses, PCF, SMF, SMF_NAME, UDM, UPF},
     flows::{self, PhoneKinds},
     home_network_key,
-    limits::{Limits, NetworkLimits, changes::Changes, limits_of, network_limits},
+    limits::{CellLimits, Limits, NetworkLimits, changes::Changes, limits_of, network_limits},
     measurements::Measurements,
     nas_ciphering, subscribers,
     subscribers::allowances,
-    timeline::{Addition, ByPhone, Change, Directory, Row, TIMELINE, TIMELINE_NAME, Timeline},
+    timeline::{
+        Addition, ByPhone, Change, Directory, Row, TIMELINE, TIMELINE_NAME, Timeline,
+        way_to_misbehave,
+    },
     user_plane::{self, EPOCH, N4_ADDRESS_OF_SMF},
 };
 
@@ -175,6 +180,7 @@ impl Simulation {
             has_pcf: network.pcf.is_some(),
             flows: flows::at_start(scenario),
             prohibited_devices: prohibited_devices(scenario)?,
+            slice_limits: slice_limits(network),
             ciphering: nas_ciphering(scenario),
             periodic_update: network.periodic_update,
             session_inactivity_timer: network.session_inactivity_timer,
@@ -184,6 +190,7 @@ impl Simulation {
             home_network_keys: home_network_key.into_iter().gather(),
             allowed_gnbs: None,
             limits: None,
+            defenses: defenses(scenario),
             checks_senders: false,
             enforces_rates: scenario.enforces_rates(),
             upfs,
@@ -214,6 +221,7 @@ impl Simulation {
                 inactivity_timer: gnb.inactivity_timer,
                 rest_after: gnb.rest_after,
                 most_phones: limits_of(scenario, gnb).cell.phones,
+                capacity: CellLimits::from(limits_of(scenario, gnb).cell).capacity(),
                 protects: user_plane::protects(gnb),
                 enforces_rates: scenario.enforces_rates(),
                 neighbors: neighbors(&all_neighbors, scenario, &cells, name).collect(),
@@ -234,6 +242,7 @@ impl Simulation {
         for (&id, limits) in &limits.cells {
             if let Some(AnyNode::Gnb(gnb)) = self.sim.node_mut(id) {
                 gnb.set_most_phones(limits.phones);
+                gnb.set_capacity(limits.capacity());
             }
         }
     }
@@ -245,6 +254,14 @@ impl Simulation {
     #[must_use]
     pub fn steps_to_come(&self) -> Vec<(Option<Time>, u32, Option<NodeId>)> {
         self.sim.hook().timeline.to_come()
+    }
+
+    /// How much weaker than usual this gNB sends in hundredths of a dB, what that goes to, and how much longer it takes to
+    /// get there. Nothing if it sends as usual.
+    #[must_use]
+    pub fn weakness(&self, gnb: NodeId) -> Option<(u16, u16, Duration)> {
+        let timeline = &self.sim.hook().timeline;
+        timeline.weakness(self.sim.now(), gnb)
     }
 
     /// The numbers of the steps that do nothing any more, because they have ended or will never begin.
@@ -526,8 +543,10 @@ fn traffic(
     let mut found = ByPhone::default();
     for (name, group) in &scenario.groups {
         let sessions = group.portions.iter().map(|portion| {
-            let traffic = portion.profile.traffic.as_ref()?;
-            Some(traffic.streams.values().map(|it| it.session).gather())
+            let streams = portion.profile.all_traffic();
+            let streams = streams.flat_map(|(_, traffic)| traffic.streams.values());
+            let sessions: BTreeSet<_> = streams.map(|it| it.session).gather();
+            (!sessions.is_empty()).then_some(sessions)
         });
         let mix = group.mix(scenario.seed);
         found.insert_mixed(directory.find(name)?, mix, sessions.collect());
@@ -595,6 +614,19 @@ fn prohibited_devices(scenario: &Scenario) -> Result<Option<BTreeSet<Imei>>, Inv
     devices.collect::<Result<_, _>>().map(Some)
 }
 
+/// How many phones and data sessions the slices of a network take, where that has a limit.
+fn slice_limits(network: &rusty_core_scenario::Network) -> Vec<(Snssai, nsacf::Limits)> {
+    let slices = network.nsacf.iter().flat_map(|nsacf| &nsacf.slices);
+    let limits = slices.map(|(slice, limits)| {
+        let limits = nsacf::Limits {
+            phones: limits.phones.map(NonZeroU32::get),
+            sessions: limits.sessions.map(NonZeroU32::get),
+        };
+        (*slice, limits)
+    });
+    limits.collect()
+}
+
 /// The device that a simulated phone is in, which follows from its subscription. Its serial
 /// number is a 1 and what the IMSI has after its first five digits, so that phones of one
 /// network never share a device, also when their MSINs differ only in zeros at the front.
@@ -628,13 +660,14 @@ fn create_phone(
     scenario: &Scenario,
     phone: &PhoneSection,
     concealment_key: Option<ConcealmentKey>,
-    (movement, traffic): (Option<ue::Movement>, Option<ue::Traffic>),
+    (movement, does): (Option<ue::Movement>, Option<Does>),
 ) -> Result<Phone, SetupError> {
     let gnb = scenario
         .gnbs
         .get(&phone.gnb)
         .ok_or(SetupError::UnknownName)?;
     let SimKeys { k, opc } = SimKeys::derive(scenario.seed, phone.supi);
+    let (traffic, habits) = does.map_or((None, None), |does| (Some(does.traffic), does.habits));
     Ok(Phone::new(ue::Config {
         gnb: gnb_node(gnb.id),
         supi: phone.supi,
@@ -644,9 +677,12 @@ fn create_phone(
         opc,
         concealment_key,
         slices: phone.requested_slices.clone(),
+        // Without anything that is ever full, phones say what they always said.
+        knows_full_slices: scenario.network.nsacf.is_some(),
         movement,
         enforces_rates: scenario.enforces_rates(),
         traffic,
+        habits,
     })?)
 }
 
@@ -685,34 +721,62 @@ fn radio_map(scenario: &Scenario) -> Option<RadioMap> {
     Some(map)
 }
 
+/// What a phone does by itself in its data sessions.
+struct Does {
+    /// Without streams if it has habits.
+    traffic: ue::Traffic,
+    habits: Option<ue::Habits>,
+}
+
 /// Makes the phones of a group with the same profile share their streams if they all have the same.
 struct Apps<'a> {
     seed: u64,
+    /// The time of day at the start of the run.
+    starts_at: Duration,
     until: Time,
     portions: ByPhone<PortionApps<'a>>,
 }
 
 /// What the phones of a group with the same profile send.
 struct PortionApps<'a> {
-    traffic: &'a GroupTraffic,
     host: Ipv4Addr,
-    shared: Option<Arc<[ue::App]>>,
+    real_percent: u8,
+    does: PortionDoes<'a>,
+}
+
+enum PortionDoes<'a> {
+    /// These streams all the time.
+    Same(&'a GroupTraffic, Option<Arc<[ue::App]>>),
+    /// One behavior after the other.
+    Turns(&'a GroupHabits, Option<Arc<ue::Plan>>),
 }
 
 impl<'a> Apps<'a> {
     fn new(scenario: &'a Scenario, directory: &Directory) -> Result<Self, SetupError> {
         let mut portions = ByPhone::default();
         for (name, group) in &scenario.groups {
+            // If they are the same for all, any phone will do.
+            let (seed, any) = (scenario.seed, group.first_supi);
             let of_group = group.portions.iter().map(|portion| {
-                let Some(traffic) = &portion.profile.traffic else {
-                    return Ok(None);
+                let does = match (&portion.profile.traffic, &portion.profile.habits) {
+                    (Some(traffic), _) => {
+                        let shared = traffic.is_the_same_for_all();
+                        let shared = shared.then(|| apps(traffic, Source::Own, seed, any));
+                        PortionDoes::Same(traffic, shared)
+                    }
+                    (None, Some(habits)) => {
+                        let shared = habits.is_the_same_for_all();
+                        PortionDoes::Turns(habits, shared.then(|| plan(habits, seed, any)))
+                    }
+                    (None, None) => return Ok(None),
                 };
-                let is_shared = traffic.is_the_same_for_all();
+                // All behaviors have the same server.
+                let traffic = portion.profile.all_traffic().next();
+                let server = traffic.and_then(|(_, traffic)| traffic.server.as_ref());
                 Ok(Some(PortionApps {
-                    traffic,
-                    host: directory.host(traffic.server.as_ref())?,
-                    // Any phone will do.
-                    shared: is_shared.then(|| apps(traffic, scenario.seed, group.first_supi)),
+                    host: directory.host(server)?,
+                    real_percent: traffic.map_or(100, |(_, traffic)| traffic.real_percent),
+                    does,
                 }))
             });
             let of_group = of_group.collect::<Result<_, SetupError>>()?;
@@ -720,38 +784,92 @@ impl<'a> Apps<'a> {
         }
         Ok(Self {
             seed: scenario.seed,
+            starts_at: scenario.starts_at.unwrap_or_default(),
             until: Time::ZERO.after(scenario.traffic_end()),
             portions,
         })
     }
 
-    fn of(&self, phone: Supi) -> Option<ue::Traffic> {
+    fn of(&self, phone: Supi) -> Option<Does> {
         let PortionApps {
-            traffic,
             host,
-            shared,
+            real_percent,
+            does,
         } = self.portions.get(phone_node(phone))?;
-        let shared = shared.as_ref().map(Arc::clone);
-        Some(ue::Traffic {
+        let seed = self.seed;
+        let (apps, habits) = match does {
+            PortionDoes::Same(traffic, shared) => {
+                let shared = shared.as_ref().map(Arc::clone);
+                let own = || apps(traffic, Source::Own, seed, phone);
+                (shared.unwrap_or_else(own), None)
+            }
+            PortionDoes::Turns(habits, shared) => {
+                let shared = shared.as_ref().map(Arc::clone);
+                let habits = ue::Habits {
+                    plan: shared.unwrap_or_else(|| plan(habits, seed, phone)),
+                    key: chance::bits("habits", seed, &phone),
+                    starts_at: habits.time_of_phone(self.starts_at, seed, phone),
+                };
+                (Arc::default(), Some(habits))
+            }
+        };
+        let traffic = ue::Traffic {
             host: *host,
-            apps: shared.unwrap_or_else(|| apps(traffic, self.seed, phone)),
-            key: traffic_key(self.seed, phone),
-            real: chance::sends_real_packets(traffic.real_percent, self.seed, &phone),
+            apps,
+            key: traffic_key(seed, phone),
+            real: chance::sends_real_packets(*real_percent, seed, &phone),
             until: self.until,
-        })
+        };
+        Some(Does { traffic, habits })
     }
 }
 
-fn apps(traffic: &GroupTraffic, seed: u64, phone: Supi) -> Arc<[ue::App]> {
-    let streams = traffic.of_phone(seed, phone);
+/// The streams of this phone from this place in the file.
+pub(crate) fn apps(
+    traffic: &GroupTraffic,
+    source: Source<'_>,
+    seed: u64,
+    phone: Supi,
+) -> Arc<[ue::App]> {
+    let streams = traffic.of_phone(source, seed, phone);
     streams
         .map(|(name, session, stream)| ue::App {
             name: name.as_str().into(),
-            key: stream_key(name),
+            key: source.stream_key(name),
             session,
             stream,
         })
         .collect()
+}
+
+/// What this phone does one after the other.
+fn plan(habits: &GroupHabits, seed: u64, phone: Supi) -> Arc<ue::Plan> {
+    let behaviors = habits.behaviors.iter().map(|(name, behavior)| {
+        let traffic = behavior.traffic.as_ref();
+        let source = Source::Behavior(name.as_str());
+        ue::Behavior {
+            name: name.as_str().into(),
+            // Nobody asks for it if it is absent.
+            lasts: habits.lasts(name, seed, phone).unwrap_or(u64::MAX),
+            apps: traffic.map_or_else(Arc::default, |it| apps(it, source, seed, phone)),
+            misbehaves: (behavior.misbehave).map(|it| (way_to_misbehave(it.how), it.every)),
+        }
+    });
+    let place = |name: &Name| {
+        let place = habits.behaviors.keys().position(|other| other == name);
+        u8::try_from(place?).ok()
+    };
+    let parts = habits.parts.iter().map(|part| ue::Part {
+        name: part.name.as_ref().map(|name| name.as_str().into()),
+        from: part.from,
+        spend: (part.spend.iter())
+            .filter_map(|(name, share)| Some((place(name)?, *share)))
+            .collect(),
+    });
+    Arc::new(ue::Plan {
+        behaviors: behaviors.collect(),
+        parts: parts.collect(),
+    })
 }
 
 /// Makes the phones of a group share what they need to know about the cells.
@@ -789,6 +907,7 @@ impl<'a> Movements<'a> {
             Arc::new(ue::Cells {
                 map: map.clone(),
                 gnbs: gnbs.collect(),
+                lowest: Level::from_hundredths(i32::from(radio.lowest_level) * 100),
                 senders: self.gnbs.values().map(|gnb| gnb_node(gnb.id)).collect(),
                 areas: areas.collect(),
                 identities: physical_identities(self.gnbs).collect(),
@@ -955,6 +1074,25 @@ fn neighbors<'a>(
     })
 }
 
+/// What functions do while they are full.
+fn defenses(scenario: &Scenario) -> Defenses {
+    let functions = &scenario.limits.functions;
+    let of = |name: &str, key: fn(&FunctionLimits) -> Option<Duration>, usual| {
+        let mut named = functions.iter().filter(|(other, _)| other.as_str() == name);
+        let written = named.next().and_then(|(_, limits)| key(limits));
+        Some(written.unwrap_or(usual)).filter(|time| !time.is_zero())
+    };
+    let tell_others = functions
+        .iter()
+        .filter_map(|(name, limits)| Some((name.as_str().to_owned(), limits.tell_others?)));
+    Defenses {
+        amf_back_off: of(AMF_NAME, |amf| amf.back_off, BACK_OFF),
+        ask_gnbs: of(AMF_NAME, |amf| amf.ask_gnbs, ASK_GNBS),
+        smf_back_off: of(SMF_NAME, |smf| smf.back_off, BACK_OFF),
+        tell_others: tell_others.collect(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -969,7 +1107,7 @@ mod tests {
         let group = &scenario.groups[group];
         let phones = (0..group.count).map(|index| {
             let phone = group.first_supi.plus(index).unwrap();
-            (index + 1, apps.of(phone).unwrap())
+            (index + 1, apps.of(phone).unwrap().traffic)
         });
         phones.collect()
     }

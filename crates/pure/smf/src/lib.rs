@@ -102,6 +102,15 @@
 //!  │── confirmed ─────>│── Update ───────>│── Session Modification ─────>│
 //! ```
 //!
+//! If a slice has room only for so many sessions, the SMF asks the NSACF first of all, and tells it when the
+//! session is gone (TS 23.502 §4.2.11.4). Without an answer, the phone gets the session anyway.
+//!
+//! ```text
+//! phone, gNB          AMF                 SMF           NSACF           UPF
+//!  │── request ───────>│── Create ───────>│── Enter ─────>│              │
+//!  │<─ refusal ────────│<─ created ───────│<──────── full │              │
+//! ```
+//!
 //! The PCF can also ask how much a session uses, in both directions together (TS 29.512 §4.2.6.5.3).
 //! The UPF counts that, over all handovers, also while the phone sleeps. The SMF passes on each report
 //! at once and keeps no sums, so only what was used since the last one is lost with a UPF or an SMF that
@@ -146,6 +155,10 @@
 //! lost, and sets up a new association. That makes the UPF delete whatever it still has
 //! (TS 29.244 §6.2.6.2.2), so both start again with the same: nothing.
 //!
+//! A UPF with much to do can take longer for an answer than the SMF tries. While it answers other
+//! requests, the SMF waits for up to a minute before it gives up
+//! ([`BUSY_FOR`](pfcp::delivery::BUSY_FOR)).
+//!
 //! The UPF cannot tell that a request is outdated if it arrives after the new association. It
 //! then creates a session that the SMF does not know, for example one of before a restart of the
 //! SMF. The SMF deletes that as soon as the UPF answers. If the answer is lost, the UPF keeps it
@@ -161,6 +174,7 @@
 extern crate alloc;
 
 mod association;
+mod congestion;
 mod data_sessions;
 mod flows;
 mod interface;
@@ -178,7 +192,7 @@ use rusty_core_codec::{
         self, Body, Seid, Timestamp,
         delivery::{Arrival, Datagram, Delivery, Failure, ReplyTo},
     },
-    sbi::{Peers, RecoveryTime},
+    sbi::{OwnOverload, PeerOverload, Peers, RecoveryTime},
 };
 use rusty_core_node::{Ctx, Input, Node, NodeId, Time};
 use rusty_core_types::{
@@ -188,6 +202,7 @@ use rusty_core_types::{
 use serde::{Deserialize, Serialize};
 
 use association::Association;
+pub use congestion::BACK_OFF;
 use data_sessions::DataSessions;
 pub use data_sessions::{InUpf, Known};
 pub use interface::{
@@ -215,15 +230,31 @@ pub struct Config {
     pub udm: NodeId,
     /// Decides what sessions may do. Without one, that is what the subscription says.
     pub pcf: Option<NodeId>,
+    /// Counts the sessions in some slices. Without one, no slice is ever full.
+    pub nsacf: Option<NsacfChoice>,
     /// The data networks that phones can reach in each slice. The same name in two slices
     /// means the same network, so the two need different addresses.
     pub networks: BTreeMap<Snssai, BTreeMap<Dnn, DataNetwork>>,
     /// After how long without a packet a data session gives its radio back, although the phone is
     /// connected (TS 23.502 §4.3.7). UPFs count whole seconds. If absent, never.
     pub inactivity_timer: Option<Duration>,
+    /// The most that phones wait before they ask for a data session again that the SMF refuses while it has
+    /// [too much to do](Message::Overloaded). It chooses a time from half of this on for each, see [`BACK_OFF`].
+    /// Phones can be told 2 seconds to 31 hours, and for anything else they are told no time. `None` if it refuses nobody
+    /// for that.
+    pub back_off: Option<Duration>,
     /// The date at the start of the run. Peers notice a restart if it happens at least a
     /// second after the last start.
     pub epoch: Timestamp,
+}
+
+/// The NSACF, and what it is asked about.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NsacfChoice {
+    /// The function.
+    pub nsacf: NodeId,
+    /// The slices that have room only for so many data sessions.
+    pub slices: BTreeSet<Snssai>,
 }
 
 /// The state of an SMF.
@@ -247,6 +278,12 @@ pub struct Smf {
     sessions: BTreeMap<Seid, Session>,
     next_session: u64,
     data_sessions: DataSessions,
+    /// It gets more messages than it can handle.
+    is_overloaded: bool,
+    /// What it tells the AMF about that.
+    overload: OwnOverload,
+    /// Which others do.
+    peers: PeerOverload,
 }
 
 /// What a request to a UPF is for.
@@ -283,7 +320,17 @@ impl Smf {
             sessions: BTreeMap::new(),
             next_session: 0,
             data_sessions: DataSessions::default(),
+            is_overloaded: false,
+            overload: OwnOverload::new(None),
+            peers: PeerOverload::default(),
         })
+    }
+
+    /// What it adds to its answers while it gets more messages than it can handle (TS 29.500 §6.4.3). Whoever runs it
+    /// says whether it does, because it cannot know that by itself. Usually it says nothing.
+    #[must_use]
+    pub const fn overload(&mut self) -> &mut OwnOverload {
+        &mut self.overload
     }
 
     /// The sessions that the SMF has or is about to have in a UPF.
@@ -315,6 +362,7 @@ impl Smf {
     fn receive(&mut self, from: NodeId, datagram: Datagram, ctx: &mut Ctx<'_, Self>) {
         match self.delivery.receive(from, datagram, ctx) {
             Arrival::Request(received, reply) => {
+                self.learn_overload(from, &received.message.body, ctx);
                 let session = received.message.header.session;
                 self.requested(from, session, received.message.body, reply, ctx);
             }
@@ -325,11 +373,21 @@ impl Smf {
                     self.answer(reply, session, answer.body, ctx);
                 }
             }
-            Arrival::Response(purpose, result) => self.answered(from, purpose, result, ctx),
+            Arrival::Response(purpose, result) => {
+                if let Ok(body) = &result {
+                    self.learn_overload(from, body, ctx);
+                }
+                self.answered(from, purpose, result, ctx);
+            }
             Arrival::Repeated => {}
             Arrival::Unasked(response) => self.answered_late(from, response.message, ctx),
             Arrival::Discarded => ctx.emit(|| Event::Ignored),
         }
+    }
+
+    /// How much a UPF has to do (TS 29.244 §6.2.4).
+    fn learn_overload(&mut self, upf: NodeId, body: &Body, ctx: &Ctx<'_, Self>) {
+        self.peers.learn(upf, body.overload(), ctx.now());
     }
 
     fn requested(
@@ -423,11 +481,16 @@ impl Node for Smf {
             Input::Start => self.start(ctx),
             Input::Message { from, message } => match message {
                 Message::Command(command) => self.commanded(command, ctx),
+                Message::Overloaded(is_overloaded) => {
+                    self.is_overloaded = is_overloaded;
+                    self.overload.set(is_overloaded, ctx.now());
+                }
                 Message::N4(datagram) => self.receive(from, datagram, ctx),
                 Message::Nsmf(message) => self.receive_nsmf(from, message, ctx),
                 Message::Namf(message) => self.receive_namf(from, &message, ctx),
                 Message::Npcf(message) => self.receive_npcf(from, message, ctx),
                 Message::Nudm(message) => self.receive_nudm(from, message, ctx),
+                Message::Nnsacf(message) => self.receive_nnsacf(from, message, ctx),
             },
             Input::Timer(timer) => match timer {
                 Timer::Unanswered(timer) => {

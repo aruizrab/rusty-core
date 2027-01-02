@@ -7,9 +7,12 @@ seen how it was done.
 ## Rules
 
 1. **Every pull request is reviewed**, once its checks pass, it was
-   [tried](trying.md) if it has to be, and it is out of draft. The [release pull request](releasing.md#official-release) is the exception: a
-   script writes it, a check compares it with what the script makes, and
-   it brings nothing that was not reviewed when it landed. [GOVERNANCE.md](../GOVERNANCE.md#merging) says who may merge it.
+   [tried](trying.md) if it has to be, and it is out of draft. The pull requests that [make a release](releasing.md#4-publish-it) and
+   [bring it back to `main`](releasing.md#5-bring-it-back-to-main) are the exception: a
+   script writes them, a check compares them with what the script makes, and
+   they bring nothing that was not reviewed when it landed. [GOVERNANCE.md](../GOVERNANCE.md#merging) says who may merge them.
+   A commit that is [picked into a release branch](releasing.md#3-pick-a-fix-or-the-introduction) is reviewed again, for
+   whether it is complete there without the rest of `main`.
 2. **The reviewer starts fresh.** It is a new agent that has not seen the
    author's conversation. It may inherit general project background from the tool
    that starts it, such as project notes and this repository's agent
@@ -36,11 +39,32 @@ and that of the author, so everybody can see when they are the same.
 Each round costs a reviewer and another wait, and many rounds find what the author could have seen. So first:
 
 - **Wait for green checks.** A review of a red commit has to be repeated.
+- **Look for the bugs yourself that a reviewer would find.** If the change alters what phones, gNBs or the core do, run
+  [`random-scenarios.py`](working.md#where-the-bugs-were) with numbers that CI does not use, also after each fix. About half of
+  what later reviews found had been there since the first one, and most of the rest was in a fix
+  ([#1279](https://github.com/aruizrab/rusty-core/issues/1279)).
 - **Take out each new check, limit or special case, one at a time**, and see a test fail. If none does, one is missing.
 - **Search the documentation for what is no longer true**: the user guides, the threat model, the changelog and the
   description of the pull request.
 - **After a second blocking finding of the same kind, stop fixing one case at a time.** Write down every case, such as
   each message that can arrive in each state, and check them all before the next review.
+- **Once three reviews have blocked because of what the program does, stop patching it.** From there on, the next finding
+  is often in the fix of the last one ([#1117](https://github.com/aruizrab/rusty-core/pull/1117) took 13 reviews). A new
+  agent, which has not worked on the change, reads the issue and all findings. It writes on the pull request what has to
+  hold in every case, and then makes that part simpler or builds it anew. If only some of the change is affected, the rest
+  can land first. Mistakes in a text and missing tests do not count.
+- **See whether anything after the last `Tried:` comment needs [another tester](trying.md#how)**: behavior that is more than a
+  fix of what was found, also where your change now works differently together with what came from `main`. Without one, the
+  review sends the change back.
+
+## Two reviewers for a large change
+
+One reviewer finds only a part of what is wrong. So if a change has to be [tried](trying.md) and adds more than 800 lines, two
+fresh reviewers do its first review at the same time, on the same commit. Start both in the same way, and tell neither of the other.
+
+- Wait for both before you change anything. Then fix the findings of both together.
+- The change has passed only if both say `PASS`. If one of them blocks, it needs another review, as always.
+- Each later review has one reviewer.
 
 ## Starting a reviewer
 
@@ -82,6 +106,13 @@ request.
   withdraw a blocking one.
 - **`CHANGES NEEDED` needs another review** after the fixes, by another fresh
   reviewer.
+- **That review is a short one if only texts or tests were wrong.** The reviewer then looks at what changed since the last
+  review, and not at the whole change again. The reviewer, not the author, checks that all of this is true:
+  - The last review is from the maintainer's account, which agents use, and its text starts with `Independent review:`.
+    Anyone can post a review, and GitHub also lists replies on threads as reviews. Neither counts.
+  - None of its blocking findings is about what the program does. If two reviewed the same commit, that holds for both.
+  - Since the commit on its `Commit:` line, only documentation, comments and tests have changed, besides clean merges from
+    `main`.
 - **`PASS` covers the commit it names.** Any later commit needs a new review,
   except a clean merge from `main`. Whoever merges the pull request confirms
   that the merge commit adds nothing of its own. Its parents must be the

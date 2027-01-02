@@ -17,6 +17,8 @@ pub(super) enum Place<'a> {
     SessionRate(Way, Option<Snssai>),
     /// The same for all data sessions of a phone together.
     PhoneRate(Way),
+    /// The same for those in one slice, which no step changes.
+    SliceRate,
     /// How much a flow with this name may carry in a data session of this slice, if both are known.
     FlowRate(Option<&'a str>, Option<Snssai>),
 }
@@ -164,7 +166,10 @@ fn is_about(change: &LimitChange, place: Place<'_>, names: &BTreeMap<NodeId, Str
             is_meant && is(function, node)
         }
         (LimitChange::Links { .. } | LimitChange::Function { .. }, Place::Phones(_))
-        | (_, Place::SessionRate(..) | Place::PhoneRate(_) | Place::FlowRate(..)) => false,
+        | (
+            _,
+            Place::SessionRate(..) | Place::PhoneRate(_) | Place::SliceRate | Place::FlowRate(..),
+        ) => false,
     }
 }
 

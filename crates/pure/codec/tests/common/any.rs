@@ -17,8 +17,9 @@ use rusty_core_codec::{
     ngap, rrc,
     sbi::Challenge,
     session::{
-        Ambr, Arp, ArpPriority, BitRate, CheckedRate, CheckedRates, FiveQi, FlowRates, Protected,
-        Protection, SecurityPolicy, SessionType, SscMode, TrafficProtection,
+        Ambr, Arp, ArpPriority, BitRate, CheckedRate, CheckedRates, FiveQi, FlowRates,
+        PriorityLevel, Protected, Protection, SecurityPolicy, SessionType, SliceRate, SliceRates,
+        SscMode, TrafficProtection,
     },
     xnap,
 };
@@ -102,17 +103,28 @@ fn slice() -> impl Strategy<Value = Snssai> {
         .prop_map(|(sst, sd)| Snssai::new(sst, sd.map(|sd| Sd::new(sd).unwrap())))
 }
 
-fn refused_slices() -> impl Strategy<Value = Vec<nas::RefusedSlice>> {
+/// Refused slices, and whether they are in an extended list, which has one reason more.
+fn refused_slices() -> impl Strategy<Value = (Vec<nas::RefusedSlice>, bool)> {
     let reason = select(&[
         nas::SliceRefusal::NotInNetwork,
         nas::SliceRefusal::NotInArea,
         nas::SliceRefusal::NotAuthenticated,
     ]);
-    let refused = (slice(), reason);
-    vec(
-        refused.prop_map(|(slice, reason)| nas::RefusedSlice { slice, reason }),
-        0..=8,
-    )
+    let full = of(back_off()).prop_map(|back_off| nas::SliceRefusal::TooManyPhones { back_off });
+    let refused = |(slice, reason)| nas::RefusedSlice { slice, reason };
+    prop_oneof![
+        (
+            vec((slice(), reason.clone()).prop_map(refused), 0..=8),
+            Just(false)
+        ),
+        (
+            vec(
+                (slice(), prop_oneof![reason, full]).prop_map(refused),
+                1..=8
+            ),
+            Just(true)
+        ),
+    ]
 }
 
 fn slices(max: usize) -> impl Strategy<Value = Vec<Snssai>> {
@@ -149,6 +161,12 @@ fn ambr(rate: impl Strategy<Value = u64> + Clone) -> impl Strategy<Value = Ambr>
 /// Any rate that NGAP can say, short and long ones.
 fn ngap_ambr() -> impl Strategy<Value = Ambr> {
     ambr(ngap_rate())
+}
+
+/// For one slice at least, as many as fit.
+fn slice_rates() -> impl Strategy<Value = Option<SliceRates>> {
+    let rate = (slice(), ngap_ambr()).prop_map(|(slice, most)| SliceRate { slice, most });
+    vec(rate, 0..=8).prop_map(SliceRates::new)
 }
 
 fn ngap_rate() -> impl Strategy<Value = u64> + Clone {
@@ -339,14 +357,24 @@ pub(crate) fn setup_request_transfer() -> impl Strategy<Value = ngap::SetupReque
         may_preempt,
         preemptable,
     });
-    let flow = (flow(0), five_qi(), of(flow_rates(ngap_rate())), arp).prop_map(
-        |(id, five_qi, rates, arp)| ngap::QosFlow {
+    let priority = of((1..=127_u8).prop_map(|level| PriorityLevel::new(level).unwrap()));
+    let flow = (
+        flow(0),
+        five_qi(),
+        priority,
+        of((flow_rates(ngap_rate()), any::<bool>())),
+        arp,
+    )
+        .prop_map(|(id, five_qi, priority, rates, arp)| ngap::QosFlow {
+            priority,
             id,
             five_qi,
-            rates: rates.filter(|_| !five_qi.has_no_guaranteed_rate()),
+            rates: rates
+                .map(|it| it.0)
+                .filter(|_| !five_qi.has_no_guaranteed_rate()),
+            notifies: rates.is_some_and(|it| it.1) && !five_qi.has_no_guaranteed_rate(),
             arp,
-        },
-    );
+        });
     (
         of(ngap_ambr()),
         tunnel(),
@@ -398,6 +426,12 @@ pub(crate) fn modify_response_transfer() -> impl Strategy<Value = ngap::ModifyRe
         flows,
         failed_flows,
     })
+}
+
+pub(crate) fn notify_transfer() -> impl Strategy<Value = ngap::NotifyTransfer> {
+    let kept = vec((flow(0), any::<bool>()), 0..=64);
+    let released = vec((flow(0), cause()), 0..=64);
+    (kept, released).prop_map(|(kept, released)| ngap::NotifyTransfer { kept, released })
 }
 
 pub(crate) fn modify_indication_transfer() -> impl Strategy<Value = ngap::ModifyIndicationTransfer>
@@ -584,7 +618,7 @@ fn handover_message() -> impl Strategy<Value = ngap::Message> {
             vec(taken, 1..=16),
             slices(8),
             container(),
-            (guami(), resting())
+            (guami(), resting(), slice_rates())
         )
             .prop_map(
                 |(
@@ -593,7 +627,7 @@ fn handover_message() -> impl Strategy<Value = ngap::Message> {
                     sessions,
                     allowed_slices,
                     container,
-                    (guami, (assistance, reports)),
+                    (guami, (assistance, reports), slice_rates),
                 )| {
                     ngap::HandoverRequest {
                         amf_ue_id,
@@ -610,6 +644,7 @@ fn handover_message() -> impl Strategy<Value = ngap::Message> {
                         guami,
                         assistance,
                         reports,
+                        slice_rates,
                     }
                     .into()
                 }
@@ -995,17 +1030,22 @@ fn session_message() -> impl Strategy<Value = ngap::Message> {
                 .into()
             }
         ),
-        (ue_ids(), of(session_items()), of(location())).prop_map(
-            |((amf_ue_id, ran_ue_id), released, location)| {
+        (
+            ue_ids(),
+            of(session_items()),
+            of(session_items()),
+            of(location())
+        )
+            .prop_map(|((amf_ue_id, ran_ue_id), notified, released, location)| {
                 ngap::PduSessionResourceNotify {
                     amf_ue_id,
                     ran_ue_id,
+                    notified,
                     released,
                     location,
                 }
                 .into()
-            }
-        ),
+            }),
     ]
 }
 
@@ -1155,6 +1195,14 @@ fn other_ngap_message() -> impl Strategy<Value = ngap::Message> {
             }
             .into()
         }),
+        (of(select(ngap::OverloadAction::ALL)), of(1_u8..=99)).prop_map(|(action, percent)| {
+            ngap::OverloadStart {
+                response: action.map(ngap::OverloadResponse),
+                reduction: percent.and_then(ngap::LoadReduction::new),
+            }
+            .into()
+        }),
+        Just(ngap::OverloadStop {}.into()),
         (ue_ids(), nas(), cause()).prop_map(|((amf_ue_id, ran_ue_id), nas, cause)| {
             ngap::NasNonDeliveryIndication {
                 amf_ue_id,
@@ -1171,7 +1219,7 @@ fn other_ngap_message() -> impl Strategy<Value = ngap::Message> {
             capabilities,
             any::<[u8; 32]>(),
             of(nas()),
-            resting()
+            (resting(), slice_rates())
         )
             .prop_map(
                 |(
@@ -1181,7 +1229,7 @@ fn other_ngap_message() -> impl Strategy<Value = ngap::Message> {
                     capabilities,
                     key,
                     nas,
-                    (assistance, reports),
+                    ((assistance, reports), slice_rates),
                 )| {
                     ngap::InitialContextSetupRequest {
                         amf_ue_id,
@@ -1193,6 +1241,7 @@ fn other_ngap_message() -> impl Strategy<Value = ngap::Message> {
                         nas,
                         assistance,
                         reports,
+                        slice_rates,
                     }
                     .into()
                 }
@@ -1385,12 +1434,21 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
             of(key_set()),
             identity(),
             of(capability()),
-            of(slices(8)),
+            (of(slices(8)), any::<bool>()),
             of(session_set()),
             container()
         )
             .prop_map(
-                |(kind, follow_on, key_set, identity, capability, slices, sessions, container)| {
+                |(
+                    kind,
+                    follow_on,
+                    key_set,
+                    identity,
+                    capability,
+                    (slices, reads_extended_refusals),
+                    sessions,
+                    container,
+                )| {
                     nas::RegistrationRequest {
                         kind,
                         follow_on,
@@ -1398,6 +1456,7 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
                         identity,
                         security_capability: capability,
                         requested_slices: slices,
+                        reads_extended_refusals,
                         sessions,
                         container,
                     }
@@ -1419,7 +1478,7 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
                     guti,
                     tracking_areas,
                     allowed_slices,
-                    refused_slices,
+                    (refused_slices, extended_refusals),
                     sessions,
                     timer,
                 )| {
@@ -1429,6 +1488,7 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
                         tracking_areas,
                         allowed_slices,
                         refused_slices,
+                        extended_refusals,
                         sessions,
                         periodic_update_timer: timer,
                     }
@@ -1436,10 +1496,12 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
                 }
             ),
         Just(nas::RegistrationComplete.into()),
-        (gmm_cause(), refused_slices(), of(wait())).prop_map(|(cause, refused_slices, wait)| {
+        (gmm_cause(), refused_slices(), of(wait())).prop_map(|(cause, refused, wait)| {
+            let (refused_slices, extended_refusals) = refused;
             nas::RegistrationReject {
                 cause,
                 refused_slices,
+                extended_refusals,
                 wait,
             }
             .into()
@@ -1451,13 +1513,19 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
             refused_slices()
         )
             .prop_map(
-                |([acknowledge, register], tracking_areas, allowed_slices, refused_slices)| {
+                |(
+                    [acknowledge, register],
+                    tracking_areas,
+                    allowed_slices,
+                    (refused_slices, extended_refusals),
+                )| {
                     nas::ConfigurationUpdateCommand {
                         acknowledge,
                         register,
                         tracking_areas,
                         allowed_slices,
                         refused_slices,
+                        extended_refusals,
                     }
                     .into()
                 }
@@ -1918,8 +1986,14 @@ fn xnap_refused() -> impl Strategy<Value = xnap::RefusedSession> {
 fn xnap_context() -> impl Strategy<Value = xnap::UeContext> {
     let key = (any::<[u8; 32]>(), 0..8_u8);
     let phone = (ue_ids(), tunnel(), xnap_algorithms(), key, ngap_ambr());
-    (phone, vec(xnap_session(), 1..8), nas_octets()).prop_map(
-        |(((amf_ue_id, _), amf, security_capabilities, (key, count), ambr), sessions, rrc)| {
+    (
+        phone,
+        vec(xnap_session(), 1..8),
+        nas_octets(),
+        slice_rates(),
+    )
+        .prop_map(|(phone, sessions, rrc, slice_rates)| {
+            let ((amf_ue_id, _), amf, security_capabilities, (key, count), ambr) = phone;
             xnap::UeContext {
                 amf_ue_id,
                 amf_address: amf.address,
@@ -1929,9 +2003,9 @@ fn xnap_context() -> impl Strategy<Value = xnap::UeContext> {
                 ambr,
                 sessions,
                 rrc: rrc.into(),
+                slice_rates,
             }
-        },
-    )
+        })
 }
 
 fn xnap_handover() -> impl Strategy<Value = xnap::Message> {
@@ -2127,9 +2201,10 @@ fn xnap_modification() -> impl Strategy<Value = xnap::Message> {
         of(tunnel()),
         setup_request_transfer(),
         any::<bool>(),
+        vec(flow(1), 0..=64),
     )
         .prop_map(
-            |(session, uplink, transfer, has_flows)| xnap::SessionToChange {
+            |(session, uplink, transfer, has_flows, released)| xnap::SessionToChange {
                 session,
                 ambr: transfer.ambr,
                 uplink,
@@ -2138,6 +2213,7 @@ fn xnap_modification() -> impl Strategy<Value = xnap::Message> {
                 } else {
                     Vec::new()
                 },
+                released,
             },
         );
     let change = (

@@ -14,8 +14,8 @@ use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
 
 use crate::{
-    ContractMix, Contracts, FirstRenewal, Movement, Name, Phone, Portion, Profile, ProfileName,
-    Scenario, Subscription, What, chance,
+    ContractMix, Contracts, FirstRenewal, GroupHabits, Movement, Name, Phone, Portion, Profile,
+    ProfileName, Scenario, Subscription, What, chance,
 };
 
 /// Phones that belong together.
@@ -118,7 +118,8 @@ impl Serialize for Group {
 }
 
 /// When the phones stop sending traffic in a run that ends then.
-pub(crate) const fn traffic_end(stop: Duration) -> Duration {
+#[must_use]
+pub const fn traffic_end(stop: Duration) -> Duration {
     stop.saturating_sub(LAST_ANSWERS)
 }
 
@@ -277,6 +278,26 @@ impl Scenario {
             }));
         }
         phones
+    }
+
+    /// The phones that misbehave by themselves at times, because their habits say so.
+    pub fn misbehaving_phones(&self) -> impl Iterator<Item = Supi> {
+        let misbehaves = |portion: &Portion| {
+            let habits = portion.profile.habits.as_ref();
+            habits.is_some_and(GroupHabits::misbehave)
+        };
+        let groups = self.groups.values();
+        let groups = groups.filter(move |group| group.portions.iter().any(misbehaves));
+        groups.flat_map(move |group| {
+            let mix = group.mix(self.seed);
+            let is_one = move |index: &u32| {
+                let portion = group.portions.get(mix.portion(*index));
+                portion.is_some_and(misbehaves)
+            };
+            (0..group.count)
+                .filter(is_one)
+                .map(|index| group.supi(index))
+        })
     }
 
     /// All phones, one after the other: those that the file lists, and then those of each group by

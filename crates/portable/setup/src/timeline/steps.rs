@@ -1,16 +1,17 @@
 //! The steps of a scenario in the form in which a run keeps them.
 
-use std::time::Duration;
+use std::{net::Ipv4Addr, time::Duration};
 
 use rusty_core_node::{NodeId, Time};
 use rusty_core_pcf as pcf;
 use rusty_core_radio::Mobility;
 use rusty_core_scenario::{
-    self as scenario, Action, FlowChange, LimitChange, MisbehaviorKind, Name, PhoneRate,
-    PolicyChange, Repeat, Span, Spread, Step, What, Withdrawal, chance,
+    self as scenario, Action, Decibels, FlowChange, GroupTraffic, LimitChange, MisbehaviorKind,
+    Name, PhoneRate, PolicyChange, Repeat, Source, Span, Spread, Step, What, Withdrawal, chance,
+    traffic_end, traffic_key,
 };
 use rusty_core_types::{Gather as _, PduSessionId, collections::BTreeMap};
-use rusty_core_ue::{self as ue, Command};
+use rusty_core_ue::{self as ue, Command, NewTraffic};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -21,7 +22,7 @@ use crate::{
     Message, SetupError,
     changes::Setting,
     core::{AMF, NSSF, PCF, SMF},
-    simulation::{Identity, RELEASED, REMOVED, supi},
+    simulation::{Identity, RELEASED, REMOVED, apps, supi},
 };
 
 /// The data session of the phones in a group.
@@ -69,6 +70,8 @@ pub(super) enum Does {
     Restart,
     Disconnect,
     Fail,
+    /// The signal of the gNB gets weaker, and for how long it does so.
+    Weaken(Decibels, Duration),
     /// The gNB of each phone hands it over to this one.
     HandOver(NodeId),
     /// The gNB of each phone has this one serve it too.
@@ -100,6 +103,13 @@ pub(crate) enum Order {
         purpose: String,
         seed: u64,
     },
+    /// Each phone has streams of its own, or none, until this step ends.
+    ChangeTraffic {
+        /// The number of the step, and its name.
+        step: (u32, String),
+        traffic: Option<(Ipv4Addr, GroupTraffic)>,
+        seed: u64,
+    },
     NetworkDeregister,
     NetworkCloseSession(PduSessionId),
     ChangeData(DataChange),
@@ -125,7 +135,7 @@ impl Planned {
         let (who, does) = match &step.what {
             What::Phones { who, action } => (
                 choice(who)?,
-                Does::Tell(Order::new(action, directory, (name, seed))?),
+                Does::Tell(Order::new(action, directory, (name, number(name)), seed)?),
             ),
             What::HandOver { who, to } => (choice(who)?, Does::HandOver(directory.node(to)?)),
             What::AddSecondGnb { who, gnb } => {
@@ -135,6 +145,7 @@ impl Planned {
             What::Restart(who) => (choice(who)?, Does::Restart),
             What::Disconnect(who) => (choice(who)?, Does::Disconnect),
             What::Fail(who) => (choice(who)?, Does::Fail),
+            What::Weaken { who, by, ramp } => (choice(who)?, Does::Weaken(*by, *ramp)),
             What::Messages(_) => (Choice::default(), Does::Strike),
             What::ChangeLimits(LimitChange::Links { .. }) => {
                 (Choice::default(), Does::ChangeLimits)
@@ -158,12 +169,14 @@ impl Planned {
                 uplink,
                 downlink,
                 five_qi,
+                serving_priority,
                 ..
             }) => {
                 let change = pcf::Change {
                     uplink: *uplink,
                     downlink: *downlink,
                     five_qi: *five_qi,
+                    priority: *serving_priority,
                 };
                 (
                     Choice::only(PCF),
@@ -305,6 +318,15 @@ impl Planned {
             _ => span.draw(&format!("for/{round}"), seed, step),
         };
         Some((time, !span.is_fixed()))
+    }
+
+    /// How much weaker a gNB gets in this round, in hundredths of a dB.
+    pub(super) fn weaker_by(&self, by: Decibels, round: u32, seed: u64) -> u16 {
+        let step = &self.name.step;
+        match round {
+            1 => by.draw("by", seed, step),
+            _ => by.draw(&format!("by/{round}"), seed, step),
+        }
     }
 
     pub(super) fn dice(&self, seed: u64) -> Dice<'_> {
@@ -463,7 +485,8 @@ impl Order {
     fn new(
         action: &Action,
         directory: &Directory,
-        (step, seed): (&Name, u64),
+        (step, number): (&Name, Option<u32>),
+        seed: u64,
     ) -> Result<Self, SetupError> {
         Ok(Self::Phone(match action {
             Action::Register => Command::Register,
@@ -489,6 +512,26 @@ impl Order {
                     seed,
                 });
             }
+            Action::ChangeTraffic(traffic) => {
+                let traffic = traffic.as_ref().map(|traffic| {
+                    let host = directory.host(traffic.server.as_ref())?;
+                    Ok::<_, SetupError>((host, traffic.clone()))
+                });
+                return Ok(Self::ChangeTraffic {
+                    step: (number.unwrap_or(u32::MAX), step.to_string()),
+                    traffic: traffic.transpose()?,
+                    seed,
+                });
+            }
+            Action::Behave(behavior) => Command::ChangeTraffic {
+                change: number.unwrap_or(u32::MAX),
+                to: NewTraffic::Behavior {
+                    name: behavior.as_str().into(),
+                    // This has nothing to do with chance, so the seed is always the same.
+                    key: chance::bits("behavior of a step", 0, step),
+                },
+            },
+            Action::ResumeHabits => Command::EndTraffic { change: None },
             Action::NetworkDeregister => return Ok(Self::NetworkDeregister),
             Action::NetworkCloseSession(session) => {
                 return Ok(Self::NetworkCloseSession(*session));
@@ -498,13 +541,7 @@ impl Order {
             Action::RenewData => return Ok(Self::ChangeData(DataChange::Renew)),
             Action::Misbehave(misbehavior) => {
                 return Ok(Self::Misbehave {
-                    how: match misbehavior.how {
-                        MisbehaviorKind::Replay => ue::Misbehavior::Replay,
-                        MisbehaviorKind::Flood => ue::Misbehavior::Flood,
-                        MisbehaviorKind::Malformed => ue::Misbehavior::Malformed,
-                        MisbehaviorKind::WrongKeys => ue::Misbehavior::WrongKeys,
-                        MisbehaviorKind::TakeOver => ue::Misbehavior::TakeOver,
-                    },
+                    how: way_to_misbehave(misbehavior.how),
                     times: misbehavior.times,
                     every: misbehavior.every,
                 });
@@ -578,6 +615,30 @@ impl Order {
                 };
                 (phone, command.into())
             }
+            Self::ChangeTraffic {
+                step: (number, name),
+                traffic,
+                seed,
+            } => {
+                let supi = supi(phone);
+                let apps = traffic
+                    .as_ref()
+                    .map(|(_, streams)| apps(streams, Source::Step(name), *seed, supi));
+                let traffic = ue::Traffic {
+                    host: traffic
+                        .as_ref()
+                        .map_or(Ipv4Addr::UNSPECIFIED, |(host, _)| *host),
+                    apps: apps.unwrap_or_default(),
+                    key: traffic_key(*seed, supi),
+                    real: true,
+                    until: Time::ZERO.after(traffic_end(stop.since(Time::ZERO))),
+                };
+                let command = Command::ChangeTraffic {
+                    change: *number,
+                    to: NewTraffic::Streams(Box::new(traffic)),
+                };
+                (phone, command.into())
+            }
             Self::NetworkDeregister => {
                 let (supi, cause) = (supi(phone), REMOVED);
                 let command = rusty_core_amf::Command::Deregister { supi, cause };
@@ -627,5 +688,16 @@ fn open_session(open: &scenario::OpenSession) -> Command {
             scenario::SessionType::Unstructured => SessionType::Unstructured,
         },
         dnn: open.dnn.clone(),
+    }
+}
+
+/// How a phone misbehaves that does so in this way.
+pub(crate) const fn way_to_misbehave(how: MisbehaviorKind) -> ue::Misbehavior {
+    match how {
+        MisbehaviorKind::Replay => ue::Misbehavior::Replay,
+        MisbehaviorKind::Flood => ue::Misbehavior::Flood,
+        MisbehaviorKind::Malformed => ue::Misbehavior::Malformed,
+        MisbehaviorKind::WrongKeys => ue::Misbehavior::WrongKeys,
+        MisbehaviorKind::TakeOver => ue::Misbehavior::TakeOver,
     }
 }

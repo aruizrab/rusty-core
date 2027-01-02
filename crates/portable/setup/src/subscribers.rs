@@ -1,6 +1,9 @@
 use std::slice;
 
-use rusty_core_codec::session::Ambr;
+use rusty_core_codec::{
+    sbi::nudm::DefaultQos,
+    session::{Ambr, Arp, BitRate, SliceRate, SliceRates},
+};
 use rusty_core_pcf::{Allowance, Change, Limit, Then};
 use rusty_core_scenario::{self as scenario, Contract, Phone, Rates, Scenario, Subscription};
 use rusty_core_types::{Supi, collections::BTreeMap};
@@ -10,7 +13,7 @@ use rusty_core_udm::{
 
 use crate::{
     keys::{SimKeys, wrong_k},
-    user_plane::{SESSION_LIMIT, data_networks},
+    user_plane::{SESSION_LIMIT, USUAL_ARP, USUAL_QOS, data_networks},
 };
 
 /// The most that all sessions of a phone may use together, after its subscription: 1 Gbit/s each way.
@@ -50,11 +53,39 @@ pub fn subscribers(scenario: &Scenario) -> Result<BTreeMap<Supi, Subscriber>, In
             authentication,
             slices: SubscribedSlices::new(default, other)?,
             ue_ambr: Some(limit(phone_rate, PHONE_LIMIT)),
-            data_networks: data_networks(slices, session_limit),
+            slice_rates: contract.and_then(slice_rates),
+            data_networks: data_networks(slices, (contract.and_then(qos), session_limit)),
         };
         known.insert(phone.supi, subscriber);
     }
     Ok(known)
+}
+
+/// How the contract treats the ordinary flow of a data session. `None` leaves it to the SMF.
+fn qos(contract: &Contract) -> Option<DefaultQos> {
+    let (five_qi, priority) = (contract.five_qi, contract.serving_priority);
+    let admission = contract.admission_priority;
+    let is_said = five_qi.is_some() || priority.is_some() || admission.is_some();
+    is_said.then(|| DefaultQos {
+        five_qi: five_qi.unwrap_or(USUAL_QOS.five_qi),
+        priority,
+        arp: Arp {
+            priority: admission.unwrap_or(USUAL_ARP.priority),
+            ..USUAL_ARP
+        },
+    })
+}
+
+/// The rates of the contract for all sessions in one slice. A direction that it leaves out has no limit.
+fn slice_rates(contract: &Contract) -> Option<SliceRates> {
+    let no_limit = Ambr {
+        downlink: BitRate::MAX,
+        uplink: BitRate::MAX,
+    };
+    SliceRates::new(contract.slice_rate.iter().map(|(slice, rate)| SliceRate {
+        slice: *slice,
+        most: limit(*rate, no_limit),
+    }))
 }
 
 /// How much data the contracts of the phones include, for those with such a contract.
@@ -76,11 +107,14 @@ pub(crate) fn allowances(scenario: &Scenario) -> Vec<(Supi, Allowance)> {
                 scenario::Then::SlowDown {
                     session_rate,
                     phone_rate,
+                    five_qi,
+                    serving_priority,
                 } => Then::SlowDown {
                     session: Change {
                         uplink: session_rate.uplink,
                         downlink: session_rate.downlink,
-                        five_qi: None,
+                        five_qi,
+                        priority: serving_priority,
                     },
                     phone: Limit {
                         uplink: phone_rate.uplink,
@@ -128,7 +162,7 @@ pub(crate) const fn method(authentication: scenario::Authentication) -> Method {
 
 #[cfg(test)]
 mod tests {
-    use rusty_core_codec::session::BitRate;
+    use rusty_core_codec::session::{BitRate, FiveQi, PriorityLevel};
 
     use super::*;
 
@@ -143,7 +177,7 @@ contracts:
     data:
       included: 9kB
       used_before: 1kB
-      then: {slow_down: {session_rate: {uplink: 1kbps, downlink: 2kbps}, phone_rate: {uplink: 3kbps, downlink: 4kbps}}}
+      then: {slow_down: {session_rate: {uplink: 1kbps, downlink: 2kbps}, phone_rate: {uplink: 3kbps, downlink: 4kbps}, five_qi: 8, serving_priority: 100}}
   other: {}
 phones: {}
 groups:
@@ -163,7 +197,8 @@ timeline: {}
                 session: Change {
                     uplink: BitRate::new(1_000),
                     downlink: BitRate::new(2_000),
-                    five_qi: None,
+                    five_qi: FiveQi::new(8),
+                    priority: PriorityLevel::new(100),
                 },
                 phone: Limit {
                     uplink: BitRate::new(3_000),

@@ -24,7 +24,7 @@ use rusty_core_transport::{Choice, Settings, Transport};
 use rusty_core_types::collections::{BTreeMap, BTreeSet};
 use signal_hook::consts::{SIGINT, SIGTERM};
 
-use crate::failure::Failure;
+use crate::failure::{Failure, cannot_record};
 use crate::record::{self, Options, Queue, Readers, Recording};
 use crate::{explain, read_input, warn, warn_if_others_can_read};
 use randomness::System;
@@ -152,10 +152,6 @@ pub(crate) fn run(
     );
     // What happened before an error is worth keeping too.
     Ok(result.and(observers.finish())?)
-}
-
-fn cannot_record(directory: &Path, error: &io::Error) -> String {
-    format!("cannot record in {}: {error}", directory.display())
 }
 
 /// Everything that watches the core.
@@ -358,6 +354,7 @@ fn serve(
                 let packet = IpPacket {
                     octets,
                     stands_for: None,
+                    departure: None,
                 };
                 sim.send(INTERNET, UPF, Message::N6(packet), observers);
             }

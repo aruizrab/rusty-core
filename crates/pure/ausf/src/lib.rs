@@ -45,7 +45,7 @@ use alloc::string::ToString;
 use core::time::Duration;
 
 use rusty_core_codec::sbi::{
-    AnsweredRequests, Arrival, RecoveryTime, Request, RequestId, Response, SupiOrSuci,
+    AnsweredRequests, Arrival, OwnOverload, RecoveryTime, Request, RequestId, Response, SupiOrSuci,
     nausf::{
         self, Answer, AuthCtxId, Authenticate, Authentication, Confirm, Confirmation, ContinueEap,
         EapStep, Method,
@@ -97,6 +97,8 @@ pub struct Ausf {
     contexts: Contexts,
     /// What AMFs asked, because a copy would replace an authentication or not find it any more.
     answered: AnsweredRequests<Answered>,
+    /// What it tells others while it gets more messages than it can handle.
+    overload: OwnOverload,
 }
 
 /// What an AMF was told, to say it again. It is smaller than a whole message, and there are many.
@@ -111,11 +113,11 @@ impl Answered {
     fn into_message(self, id: RequestId) -> nausf::Message {
         match self {
             Self::Authenticate(result) => {
-                nausf::Message::AuthenticateResponse(Response { id, result })
+                nausf::Message::AuthenticateResponse(Response::to(id, result))
             }
-            Self::Confirm(result) => nausf::Message::ConfirmResponse(Response { id, result }),
+            Self::Confirm(result) => nausf::Message::ConfirmResponse(Response::to(id, result)),
             Self::ContinueEap(result) => {
-                nausf::Message::ContinueEapResponse(Response { id, result })
+                nausf::Message::ContinueEapResponse(Response::to(id, result))
             }
         }
     }
@@ -152,7 +154,15 @@ impl Ausf {
             waiting: BTreeMap::new(),
             contexts: Contexts::default(),
             answered: AnsweredRequests::default(),
+            overload: OwnOverload::new(None),
         }
+    }
+
+    /// What it adds to its answers while it gets more messages than it can handle (TS 29.500 §6.4.3). Whoever runs it
+    /// says whether it does, because it cannot know that by itself. Usually it says nothing.
+    #[must_use]
+    pub const fn overload(&mut self) -> &mut OwnOverload {
+        &mut self.overload
     }
 
     /// Whether no authentication is under way.
@@ -189,7 +199,7 @@ impl Ausf {
                 return;
             }
             Arrival::Answered(answer) => {
-                ctx.send(from, answer.into_message(id).into());
+                self.send_answer(from, id, answer, ctx);
                 return;
             }
         }
@@ -242,7 +252,12 @@ impl Ausf {
 
     fn answer(&mut self, amf: NodeId, id: RequestId, answer: Answered, ctx: &mut Ctx<'_, Self>) {
         self.answered.answer(amf, id, answer.clone());
-        ctx.send(amf, answer.into_message(id).into());
+        self.send_answer(amf, id, answer, ctx);
+    }
+
+    fn send_answer(&self, amf: NodeId, id: RequestId, answer: Answered, ctx: &mut Ctx<'_, Self>) {
+        let overload = self.overload.tell(ctx.now());
+        ctx.send(amf, answer.into_message(id).telling(overload).into());
     }
 
     fn receive_nudm(&mut self, from: NodeId, message: nudm::Message, ctx: &mut Ctx<'_, Self>) {

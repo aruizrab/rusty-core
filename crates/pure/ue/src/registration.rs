@@ -86,6 +86,8 @@ enum Consequence {
     TryAgain,
     /// It does not try again soon, as if it had tried too often.
     Pause,
+    /// The same, but it keeps what it has.
+    WaitForSlice,
 }
 
 impl Failure {
@@ -143,6 +145,21 @@ impl Phone {
         State::Registering(self.request_registration(known, ctx))
     }
 
+    /// T3511 or T3502 expired.
+    pub(crate) fn register_after_pause(
+        &mut self,
+        known: Known,
+        timer: Timer,
+        ctx: &mut Ctx<'_>,
+    ) -> State {
+        if timer == Timer::LongPause {
+            self.reset_attempts(ctx);
+            // A slice that was away may be back.
+            self.slices.left();
+        }
+        self.register(known, ctx)
+    }
+
     /// Asks the network for a registration. A phone that was registered before gives the temporary
     /// identity from then, and protects the request with its keys (TS 24.501 §4.4.6
     /// and §5.5.1.2.2).
@@ -159,6 +176,7 @@ impl Phone {
             identity: self.identity(guti, ctx),
             security_capability: Some(CAPABILITY),
             requested_slices: self.slices.requested(),
+            reads_extended_refusals: self.knows_full_slices,
             sessions: None,
             container: None,
         };
@@ -384,6 +402,17 @@ impl Phone {
         if let Some(after) = doubted.filter(|_| stops) {
             ctx.emit(|| Event::WillRetry { after });
         }
+        // The clause lets it try again once a slice may have room (§5.5.1.2.5, cause 62).
+        let has_no_slice =
+            failure == Failure::Rejected(GmmCause::NoNetworkSlicesAvailable) && doubted.is_none();
+        let room = (self.slices.time_until_room(ctx.now())).filter(|_| has_no_slice);
+        // One that is away can come back at any time. §5.2.2.3.3 a and e leave open when to ask.
+        if has_no_slice && room.is_none() && self.slices.are_away() {
+            consequence = Consequence::WaitForSlice;
+        }
+        if let Some(after) = room {
+            ctx.emit(|| Event::WillRetry { after });
+        }
         let mut pause = |after, timer| {
             ctx.emit(|| Event::WillRetry { after });
             Some(ctx.set_timer(after, timer))
@@ -391,6 +420,7 @@ impl Phone {
         let (known, retry) = match consequence {
             Consequence::StartOver => (Known::default(), None),
             Consequence::Stop => (known, None),
+            Consequence::WaitForSlice => (known, pause(LONG_PAUSE, Timer::LongPause)),
             Consequence::TryAgain => (known, pause(SHORT_PAUSE, Timer::ShortPause)),
             Consequence::Pause => (Known::default(), pause(LONG_PAUSE, Timer::LongPause)),
         };
@@ -405,7 +435,7 @@ impl Phone {
             known,
             retry,
             register_after_refusal,
-            register_on: None,
+            register_on: room.map(|_| Occasion::Slice),
             register_elsewhere: matches!(failure, Failure::Rejected(cause) if is_about_area(cause)),
             vanished: None,
         })

@@ -29,8 +29,12 @@ pub(super) struct Paths {
 /// session.
 #[derive(Clone, Default, Serialize, Deserialize)]
 enum Handling {
-    /// A packet of a phone from another UPF, that has not been counted, and when it came.
-    FromUpf(TunnelDatagram, Now),
+    /// A packet of a phone, and when it came. `is_counted` is false if it came from another UPF.
+    FromPhone {
+        datagram: TunnelDatagram,
+        then: Now,
+        is_counted: bool,
+    },
     /// A packet from the data network.
     FromNetwork,
     #[default]
@@ -53,32 +57,46 @@ impl Paths {
     /// The UPF does something because of this message, or for another reason.
     pub(super) fn handles(&mut self, message: Option<Message>, now: Now) {
         self.now = match message {
-            Some(Message::N9(datagram)) if is_from_phone(&datagram) => {
-                Handling::FromUpf(datagram, now)
-            }
+            Some(Message::N9(datagram)) if is_from_phone(&datagram) => Handling::FromPhone {
+                datagram,
+                then: now,
+                is_counted: false,
+            },
+            Some(Message::N3(datagram)) => Handling::FromPhone {
+                datagram,
+                then: now,
+                is_counted: true,
+            },
             Some(Message::N6(_)) => Handling::FromNetwork,
             _ => Handling::Other,
         };
     }
 
-    pub(super) fn sent(&mut self, message: &Message, now: Now) {
+    /// Returns a packet of a phone if this shows that the UPF is the anchor of its session, and when it came.
+    pub(super) fn sent(&mut self, message: &Message, now: Now) -> Option<(TunnelDatagram, Now)> {
         match message {
-            Message::N6(_) => self.is_anchor(),
+            Message::N6(_) => return self.is_anchor(),
             Message::N9(datagram) if matches!(self.now, Handling::FromNetwork) => {
                 self.sent.add(datagram, now);
             }
             _ => {}
         }
+        None
     }
 
-    pub(super) fn reported(&mut self, report: &upf::Event, now: Now) {
+    /// Returns the same as [`Self::sent`].
+    pub(super) fn reported(
+        &mut self,
+        report: &upf::Event,
+        now: Now,
+    ) -> Option<(TunnelDatagram, Now)> {
         match report {
             upf::Event::Dropped { .. }
             | upf::Event::Stopped { .. }
             | upf::Event::AboveRate { .. }
                 if self.can_be_anchor =>
             {
-                self.is_anchor();
+                return self.is_anchor();
             }
             upf::Event::PathMeasured {
                 role, round_trip, ..
@@ -94,14 +112,24 @@ impl Paths {
             }
             _ => {}
         }
+        None
     }
 
-    /// The packet from another UPF does not go on to a third one. One that is dropped counts here, as
+    /// The packet of a phone does not go on to another UPF. One that is dropped counts here, as
     /// it does on N3, even if the UPF would have passed it on: with its tunnel gone, nobody knows.
-    fn is_anchor(&mut self) {
-        if let Handling::FromUpf(datagram, then) = std::mem::take(&mut self.now) {
+    fn is_anchor(&mut self) -> Option<(TunnelDatagram, Now)> {
+        let Handling::FromPhone {
+            datagram,
+            then,
+            is_counted,
+        } = std::mem::take(&mut self.now)
+        else {
+            return None;
+        };
+        if !is_counted {
             self.received.add(&datagram, then);
         }
+        Some((datagram, then))
     }
 
     pub(super) fn close(&mut self, add: Add<'_>) {
@@ -169,6 +197,7 @@ mod tests {
             Message::N6(IpPacket {
                 octets: vec![0; 40],
                 stands_for: None,
+                departure: None,
             })
         };
         let amount = Amount {
@@ -206,14 +235,23 @@ mod tests {
 
         let mut paths = Paths::new(true);
         paths.handles(Some(up()), now());
-        paths.sent(&network(), now());
+        let arrived = paths.sent(&network(), now());
+        assert!(arrived.is_some());
         assert_eq!(counts(&mut paths), [1, 0]);
+        // One from a gNB is for the anchor too, but did not come over N9.
+        let Message::N9(from_gnb) = up() else {
+            unreachable!("it goes there");
+        };
+        paths.handles(Some(Message::N3(from_gnb.clone())), now());
+        let arrived = paths.sent(&network(), now());
+        assert_eq!(arrived.map(|(datagram, _)| datagram), Some(from_gnb));
+        assert_eq!(counts(&mut paths), [0, 0]);
         paths.handles(Some(network()), now());
         paths.sent(&down(), now());
         assert_eq!(counts(&mut paths), [0, 1]);
         // It passes these on, and drops another one later.
         paths.handles(Some(up()), now());
-        paths.sent(&up(), now());
+        assert!(paths.sent(&up(), now()).is_none());
         paths.handles(None, now());
         paths.reported(&dropped, now());
         paths.handles(Some(down()), now());

@@ -1,6 +1,6 @@
 //! Values that only some steps have.
 
-use rusty_core_codec::session::{BitRate, FiveQi};
+use rusty_core_codec::session::{ArpPriority, BitRate, FiveQi, PriorityLevel};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -96,6 +96,40 @@ pub(super) struct FiveQiNumber(
     #[schemars(with = "u8", extend("enum" = NOT_GUARANTEED))] pub(super) FiveQi,
 );
 
+/// Which traffic goes first in a full cell, from 1 to 127. The lowest number goes first (TS 23.501 §5.7.3.3).
+#[derive(Clone, Copy, Deserialize, JsonSchema)]
+#[serde(try_from = "u8")]
+#[schemars(!try_from)]
+pub(super) struct ServingPriority(
+    #[schemars(with = "u8", range(min = 1, max = 127))] pub(super) PriorityLevel,
+);
+
+impl TryFrom<u8> for ServingPriority {
+    type Error = String;
+
+    fn try_from(number: u8) -> Result<Self, String> {
+        let level = PriorityLevel::new(number).map(Self);
+        level.ok_or_else(|| format!("no priority {number}, expected 1 to 127"))
+    }
+}
+
+/// Who gets in first when there is no room, from 1 to 15. The lowest number gets in first (TS 23.501 §5.7.2.2).
+#[derive(Clone, Copy, Deserialize, JsonSchema)]
+#[serde(try_from = "u8")]
+#[schemars(!try_from)]
+pub(super) struct AdmissionPriority(
+    #[schemars(with = "u8", range(min = 1, max = 15))] pub(super) ArpPriority,
+);
+
+impl TryFrom<u8> for AdmissionPriority {
+    type Error = String;
+
+    fn try_from(number: u8) -> Result<Self, String> {
+        let level = ArpPriority::new(number).map(Self);
+        level.ok_or_else(|| format!("no priority {number}, expected 1 to 15"))
+    }
+}
+
 /// The 5QIs of resource type Non-GBR in TS 23.501 table 5.7.4-1.
 const NOT_GUARANTEED: [u8; 10] = [5, 6, 7, 8, 9, 10, 69, 70, 79, 80];
 
@@ -108,6 +142,42 @@ impl TryFrom<u8> for FiveQiNumber {
         known.ok_or_else(|| {
             let known = NOT_GUARANTEED.map(|number| number.to_string()).join(", ");
             format!("no 5QI {number} without a guaranteed rate, expected one of {known}")
+        })
+    }
+}
+
+/// How many of the phones of a real place there are, in percent, with up to three digits after the point, such as 5% or
+/// 0.25%.
+#[derive(Clone, Copy, Deserialize, JsonSchema)]
+#[serde(try_from = "String")]
+#[schemars(!try_from)]
+pub(super) struct Scale(
+    #[schemars(
+        with = "String",
+        regex(
+            pattern = r"^(100(\.0{1,3})?|[1-9][0-9]?(\.[0-9]{1,3})?|0\.(0{0,2}[1-9]|0?[1-9][0-9]|[1-9][0-9]{0,2}))%$"
+        )
+    )]
+    pub(super) crate::Scale,
+);
+
+impl TryFrom<String> for Scale {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        let read = || {
+            let number = text.strip_suffix('%')?;
+            let (whole, rest) = number.split_once('.').unwrap_or((number, "000"));
+            let is_plain = |digits: &str| digits.bytes().all(|digit| digit.is_ascii_digit());
+            let is_short = !whole.is_empty() && (whole == "0" || !whole.starts_with('0'));
+            if !is_short || !is_plain(whole) || !is_plain(rest) || !(1..=3).contains(&rest.len()) {
+                return None;
+            }
+            let parts = format!("{whole}{rest:0<3}").parse().ok()?;
+            crate::Scale::new(parts).map(Self)
+        };
+        read().ok_or_else(|| {
+            format!("invalid scale {text:?}, expected a percentage above zero and up to 100%, such as 5% or 0.25%")
         })
     }
 }

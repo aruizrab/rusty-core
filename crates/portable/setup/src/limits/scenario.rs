@@ -3,12 +3,13 @@
 use std::num::{NonZeroU32, NonZeroU64};
 
 use rusty_core_codec::session::BitRate;
+use rusty_core_limits::Busy;
 use rusty_core_node::NodeId;
 use rusty_core_scenario::{self as scenario, FaultInterface, Limited, Name, Scenario};
 use rusty_core_types::{Gather as _, collections::BTreeMap};
 
 use super::{CellLimits, FunctionLimits, LinkKind, LinkLimits, NetworkLimits, UserPlaneLimits};
-use crate::{SetupError, simulation::gnb_node};
+use crate::{SetupError, simulation::gnb_node, user_plane::upf_node};
 
 /// What holds for a gNB.
 pub(crate) fn limits_of<'a>(scenario: &'a Scenario, gnb: &'a scenario::Gnb) -> &'a Limited {
@@ -29,6 +30,15 @@ pub(crate) fn network_limits(
     });
     let of_gnbs =
         gnbs.filter_map(|gnb| Some((gnb_node(gnb.id), links(&gnb.limits.as_ref()?.links))));
+    let upfs = scenario.network.upfs.values().zip(0..);
+    let upfs = upfs.filter_map(|(upf, number)| Some((upf_node(number), upf.limits.as_ref()?)));
+    let of_pairs = upfs.clone().flat_map(|(upf, own)| {
+        let gnbs = own.n3_to.iter();
+        gnbs.filter_map(move |(gnb, &limits)| {
+            let gnb = scenario.gnbs.get(gnb)?;
+            Some(((gnb_node(gnb.id), upf), limits.into()))
+        })
+    });
     let functions = scenario.limits.functions.iter();
     let functions =
         functions.map(|(name, limits)| Ok::<_, SetupError>((find(name)?, limits.into())));
@@ -36,7 +46,10 @@ pub(crate) fn network_limits(
         cells: cells.gather(),
         links: links(&scenario.limits.all.links),
         of_gnbs: of_gnbs.gather(),
+        of_pairs: of_pairs.gather(),
+        of_upfs: upfs.map(|(upf, own)| (upf, links(&own.links))).gather(),
         functions: functions.collect::<Result<_, _>>()?,
+        busy: NonZeroU32::new(scenario.limits.scale.parts()).map_or(Busy::ONCE, Busy::new),
     })
 }
 

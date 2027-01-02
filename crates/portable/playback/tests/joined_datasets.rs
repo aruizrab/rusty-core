@@ -17,6 +17,7 @@ use rusty_core_types::collections::{BTreeMap, BTreeSet};
 use serde_json::{Value, json};
 
 const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
+const WEAK: &str = include_str!("../../../../scenarios/weak-antenna.yaml");
 const POWER_CUT: &str = include_str!("../../../../scenarios/power-cut.yaml");
 const FAULTS: &str = include_str!("../../../../scenarios/faults.yaml");
 const MISBEHAVING: &str = include_str!("../../../../scenarios/misbehaving-phones.yaml");
@@ -269,6 +270,13 @@ fn it_is_so_with_gnbs_that_fail() {
         run.playback.place().steps
     });
     check(POWER_CUT, &places, &[]);
+
+    let mut run = Run::new(&everything(WEAK));
+    let places = [35_000, 60_000, 90_000].map(|millis| {
+        run.play_to(millis);
+        run.playback.place().steps
+    });
+    check(WEAK, &places, &[]);
 }
 
 #[test]
@@ -523,6 +531,30 @@ fn it_says_which_gnbs_are_off() {
     assert_eq!(found[1], (false, true, true, false));
     assert_eq!(found[2], (false, true, false, false));
     assert_eq!((found[3].0, found[3].1), (true, false));
+}
+
+/// It gets 40 dB weaker from 25 s to 45 s, and goes back from 85 s to 105 s.
+#[test]
+fn it_says_how_much_weaker_gnbs_send() {
+    let mut run = Run::new(&everything(WEAK));
+    let found = [24, 35, 50, 90, 106].map(|second| {
+        run.play_to(second * 1000);
+        run.record();
+        let start = json(&run.finish(Rest::Never), "start.json");
+        let nodes = start["nodes"].as_array().unwrap();
+        let middle = nodes.iter().find(|node| node["node"] == "middle").unwrap();
+        middle["weakened"].clone()
+    });
+    let weakened =
+        |now, by, seconds: u64| json!({ "now": now, "by": by, "over_ns": seconds * 1_000_000_000 });
+    let expected = [
+        Value::Null,
+        weakened(2000, 4000, 10),
+        weakened(4000, 4000, 0),
+        weakened(3000, 0, 15),
+        Value::Null,
+    ];
+    assert_eq!(found, expected);
 }
 
 #[test]

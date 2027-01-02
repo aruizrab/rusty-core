@@ -40,8 +40,8 @@ use crate::{
     Ctx, Event, Gnb, Timer, second::Peer, sessions::DataSession, user_plane::Link, xn::send_xn,
 };
 
-/// How long the core may take. Our choice: longer than our AMF asks a silent SMF, which is 24 seconds, so
-/// that this only matters if a message is lost.
+/// How long the core may take before the gNB asks it again. Our choice: all [`CORE_TRIES`] together take longer
+/// than our AMF asks a silent SMF, which is 75 seconds, so that the gNB does not give up before.
 const CORE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the gNB waits before it asks again for packets that have to come back to it, because it
 /// cannot do without them. Our choice.

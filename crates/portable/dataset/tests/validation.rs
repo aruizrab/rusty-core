@@ -195,6 +195,59 @@ fn a_run_that_was_stopped_names_the_rounds_that_never_ran() {
 }
 
 /// A fault excuses only what came after it struck.
+/// An attack by habit costs a phone its data session, which it opens again after it. If it vanishes meanwhile, it
+/// cannot.
+#[test]
+fn what_an_attack_by_habit_may_have_caused_does_not_make_a_run_invalid() {
+    let (start, _) = PING.split_once("phones:").unwrap();
+    let bots = "phones: {}
+groups:
+  bots:
+    count: 20
+    first_supi: imsi-999700000001001
+    gnbs: [gnb-1]
+    open_session_after: 1s
+    behaviors: {rest: {lasts: 1min}, attack: {lasts: 1min, misbehave: {do: flood, every: 1s}}}
+    habits: {always: {spend: {rest: 50%, attack: 50%}}}
+timeline:
+  start: {at: 1s, who: bots, do: register}
+  gone: {at: 5min, who: bots, do: vanish}
+capture: {interfaces: []}
+stop: {at: 6min}
+";
+    let (_, report) = record(&format!("{start}{bots}"), None);
+
+    assert_eq!(report["valid"], true, "{report}");
+    let notes = report["checks"]["steps"]["notes"].as_array().unwrap();
+    let is_about_it = |note: &Value| {
+        let note = note.as_str().unwrap();
+        note.contains("could not open a data session at 300.000000000 s")
+    };
+    assert!(notes.iter().any(is_about_it), "{report}");
+}
+
+/// The attack goes on after a step that makes the phone register, so that step makes nothing certain.
+#[test]
+fn a_phone_that_attacks_by_habit_may_be_told_to_register() {
+    let (start, _) = PING.split_once("phones:").unwrap();
+    let bot = "phones: {}
+groups:
+  bots:
+    count: 1
+    first_supi: imsi-999700000001001
+    gnbs: [gnb-1]
+    open_session_after: 1s
+    behaviors: {attack: {misbehave: {do: flood, every: 1s}}}
+timeline:
+  start: {at: 1s, who: bots, do: register}
+  again: {at: 100s, who: bots, do: register}
+capture: {interfaces: []}
+stop: {at: 2min}
+";
+    let (_, report) = record(&format!("{start}{bot}"), None);
+    assert_eq!(report["valid"], true, "{report}");
+}
+
 #[test]
 fn what_failed_before_a_fault_struck_makes_a_run_invalid() {
     let yaml = with_steps(
@@ -776,4 +829,47 @@ stop: {at: 2min}
     let note = notes[0].as_str().unwrap();
     let start = "g-1 was at a gNB that its UPF does not reach, and missed ";
     assert!(note.starts_with(start), "{note}");
+}
+
+/// Until the phone is told to register while it hears a gNB, because then it starts anew.
+#[test]
+fn a_phone_that_heard_no_gnb_may_be_unable_afterwards() {
+    // No phone has this data session. The phone hears no gNB from about 15 s to 35 s.
+    let ping = |at: u32| format!("ping: {{at: {at}s, who: one, do: ping, session: 7}}");
+    let register = |at: u32| format!("again: {{at: {at}s, who: one, do: register}}");
+    let after = |first: String, ping: String| format!("{first}\n  {ping}");
+    let found = [
+        (1, ping(5), "problem"),
+        (1, ping(25), "note"),
+        (1, ping(70), "note"),
+        (1, after(register(20), ping(70)), "note"),
+        (20, after(register(21), ping(22)), "note"),
+        (1, after(register(50), ping(70)), "problem"),
+    ];
+    for (join, orders, expected) in found {
+        let yaml = format!(
+            r#"
+format: 2
+seed: 1
+network: {{plmn: 999-70, slices: ["1"]}}
+radio: {{environment: urban_macro, lowest_level: -95}}
+gnbs:
+  west: {{id: 000001/24, tracking_area: "000001", position: {{x: 0, y: 0}}}}
+phones: {{}}
+groups:
+  one: {{count: 1, first_supi: imsi-999700000000001, gnbs: [west], area: {{from: {{x: 100, y: 0}}, to: {{x: 100, y: 0}}}}}}
+capture: {{interfaces: []}}
+stop: {{at: 90s}}
+timeline:
+  join: {{at: {join}s, who: one, do: register}}
+  away: {{at: 10s, who: one, do: move, to: {{x: 2000, y: 0}}, speed: 500km/h}}
+  home: {{at: 25s, who: one, do: move, to: {{x: 100, y: 0}}, speed: 500km/h}}
+  {orders}
+"#
+        );
+        let (problems, notes) = steps(&yaml);
+        let counts = (count(&problems), count(&notes));
+        let expected = if expected == "note" { (0, 1) } else { (1, 0) };
+        assert_eq!(counts, expected, "{join}, {orders}: {problems}{notes}");
+    }
 }

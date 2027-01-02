@@ -11,7 +11,7 @@ use rusty_core_codec::{
         IdentityType, InitialMessage, KeySet, MobileIdentity, OpenError, RegistrationAccept,
         RegistrationKind, RegistrationRequest, UeSecurityCapability,
     },
-    ngap::{self, AmfUeNgapId, Cause, CauseNas, InitialContextSetupRequest},
+    ngap::{self, AmfUeNgapId, Cause, CauseNas, InitialContextSetupRequest, RrcEstablishmentCause},
     sbi::{
         self, SubscribedSlices, SupiOrSuci,
         nausf::{self, Authentication, Confirmation, EapStep, Method},
@@ -24,7 +24,9 @@ use rusty_core_types::{Gather as _, Guti, Snssai, Supi, Tmsi, collections::BTree
 
 use crate::{
     Amf, Event, Failure, Timer,
+    admission::Admission,
     configuration::Entitlement,
+    congestion::Wish,
     deregistration::leaves_this_access,
     n2::send_ngap,
     nas_transport::{FirstRequest, first_request, read_unverified, uses_new_keys},
@@ -40,6 +42,7 @@ impl Amf {
         &mut self,
         id: AmfUeNgapId,
         octets: &[u8],
+        cause: Option<RrcEstablishmentCause>,
         ctx: &mut Ctx<'_, Self>,
     ) {
         match read_unverified(octets) {
@@ -50,12 +53,16 @@ impl Amf {
                     kind,
                     is_repeated: false,
                 });
-                self.begin(id, octets, &request, was_protected, ctx);
+                let urgency = Wish::Registration(kind).urgency(cause);
+                self.phones.comes_for(id, urgency);
+                self.begin(id, octets, (&request, was_protected), true, ctx);
             }
             Ok((nas::Message::DeregistrationRequest(request), _)) => {
                 self.leave_from_idle(id, octets, &request, ctx);
             }
             Ok((nas::Message::ServiceRequest(request), _)) => {
+                let urgency = Wish::Service(request.kind).urgency(cause);
+                self.phones.comes_for(id, urgency);
                 self.begin_service(id, octets, &request, ctx);
             }
             Ok(_) => {
@@ -68,22 +75,22 @@ impl Amf {
         }
     }
 
-    /// Begins with a request on a connection that is not protected yet.
+    /// Begins with a request on a connection that is not protected yet. If it `is_first` there, the AMF can turn the
+    /// phone away.
     fn begin(
         &mut self,
         id: AmfUeNgapId,
         octets: &[u8],
-        request: &RegistrationRequest,
-        was_protected: bool,
+        (request, was_protected): (&RegistrationRequest, bool),
+        is_first: bool,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        if let Some((InitialMessage::Registration(request), key_set)) = self.recognize(
-            id,
-            octets,
-            self.tmsi_in(&request.identity),
-            request.key_set,
-            ctx,
-        ) {
+        let tmsi = self.tmsi_in(&request.identity);
+        let recognized = self.recognize(id, octets, tmsi, request.key_set, ctx);
+        if is_first && self.turns_away(id, Wish::Registration(request.kind), ctx) {
+            return;
+        }
+        if let Some((InitialMessage::Registration(request), key_set)) = recognized {
             return self.continue_with_keys(id, &request, key_set, ctx);
         }
         // A phone only protects its request if it has keys. The AMF does not have them,
@@ -253,7 +260,7 @@ impl Amf {
         match self.phones.security(id).map(|security| security.key_set) {
             // The request was protected with them.
             Some(key_set) => self.continue_with_keys(id, request, key_set, ctx),
-            None => self.begin(id, octets, request, was_protected, ctx),
+            None => self.begin(id, octets, (request, was_protected), false, ctx),
         }
     }
 
@@ -269,6 +276,7 @@ impl Amf {
             old_key_set,
             slices: request.requested_slices.clone().unwrap_or_default(),
             refused_slices: Vec::new(),
+            reads_extended_refusals: request.reads_extended_refusals,
             resend,
             whole: octets_of(request),
             says_sessions: false,
@@ -550,7 +558,7 @@ impl Amf {
                 };
                 match (step, response.result) {
                     (Step::AccessData { request, k_gnb }, Ok(data)) => {
-                        self.keep_subscribed_limit(id, data.ue_ambr);
+                        self.keep_subscribed_limits(id, data.ue_ambr, data.slice_rates);
                         let slices = data.slices;
                         if let Some(nssf) = self.config.nssf {
                             return self.ask_slices(nssf, id, (request, slices), k_gnb, ctx);
@@ -691,10 +699,16 @@ impl Amf {
         available: &BTreeSet<Snssai>,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        let allowed = subscribed.select(&request.slices, available);
+        let allowed = slices::choose(
+            subscribed,
+            &request.slices,
+            available,
+            self.config.nsacf.as_ref(),
+        );
         let in_network = slices::in_network(subscribed, &self.config.slices);
         request.refused_slices = slices::refused(&request.slices, &in_network, available);
-        self.accept_allowed(id, request, allowed, subscribed, k_gnb, ctx);
+        let admission = Admission::new(request, allowed, subscribed.clone());
+        self.admit(id, admission, k_gnb, ctx);
     }
 
     /// Accepts the phone with these slices, unless there are none.
@@ -709,9 +723,9 @@ impl Amf {
     ) {
         let Some(default_slice) = slices::for_sessions(&allowed, subscribed) else {
             let cause = no_slices(&request.slices);
-            return self.reject_slices(id, cause, request.refused_slices, ctx);
+            return self.reject_slices(id, cause, &request, ctx);
         };
-        if self.config.nssf.is_some()
+        if (self.config.nssf.is_some() || self.config.nsacf.is_some())
             && let Some(connection) = self.phones.connection(id)
         {
             // A phone that was registered still may not ask for what it was refused. It is told of that
@@ -775,6 +789,7 @@ impl Amf {
         self.phones.begin_registration(id);
         ctx.emit(|| Event::RegistrationAccepted(id));
         self.ask_policy(id, &registration.allowed_slices, ctx);
+        self.leave_other_slices(id, &registration.allowed_slices, ctx);
         let step = Step::Accepted {
             request,
             registration,
@@ -812,6 +827,7 @@ impl Amf {
             nas,
             assistance: self.assistance(Some(registration.guti), connection.tracking_area),
             reports: self.wanted_reports(),
+            slice_rates: self.slice_rates_of(id),
         };
         send_ngap(connection.gnb, &setup.into(), ctx);
         self.phones.use_key(id, k_gnb.clone());
@@ -846,6 +862,7 @@ impl Amf {
             tracking_areas: Some(vec![area]),
             allowed_slices: Some(registration.allowed_slices.clone()),
             refused_slices: request.refused_slices.clone(),
+            extended_refusals: request.is_refused_at_length(),
             sessions: supi.map(|supi| self.sessions.of(supi).into_iter().gather()),
             periodic_update_timer: Some(for_phones(self.config.periodic_update)),
         })

@@ -229,7 +229,8 @@ impl Phone {
             follow_on: false,
             key_set: KeySet::native(key_set),
             identity: MobileIdentity::Guti(guti),
-            // A periodic update names neither (§8.2.6.4 and §8.2.6.5).
+            // A periodic update names none of these (§8.2.6.3 to §8.2.6.5).
+            reads_extended_refusals: self.knows_full_slices && !is_periodic,
             security_capability: (!is_periodic).then_some(CAPABILITY),
             requested_slices: self.slices.requested().filter(|_| !is_periodic),
             sessions: Some(registered.sessions.numbers()),
@@ -346,6 +347,8 @@ impl Phone {
         // Otherwise anyone could take slices from the phone.
         if registered.session.is_protected() {
             self.slices.refused(&reject.refused_slices, ctx);
+            // The phone asks for nothing else until the network accepts an update (5U2 NOT UPDATED).
+            registered.is_outdated |= cause == GmmCause::NoNetworkSlicesAvailable;
         }
         // If the phone doubts the refusal, it tries again once T3247 expires (§5.3.20.2).
         if let Some(update) = registered.update.replace(Box::new(Update::Needed)) {
@@ -412,7 +415,10 @@ impl Phone {
             self.attempts.saturating_add(1)
         };
         let (after, timer) = if has_no_slices || self.attempts >= MAX_ATTEMPTS {
-            (LONG_PAUSE, Timer::LongPause)
+            // The first is for a slice that is only full.
+            let room = self.slices.time_until_room(ctx.now());
+            let room = room.filter(|room| has_no_slices && *room < LONG_PAUSE);
+            (room.unwrap_or(LONG_PAUSE), Timer::LongPause)
         } else {
             (SHORT_PAUSE, Timer::ShortPause)
         };

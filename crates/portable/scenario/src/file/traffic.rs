@@ -18,7 +18,6 @@ use super::{
 };
 use crate::{
     BurstSize, FirstBurst, GroupStream, Name, Value,
-    spanned::Spanned,
     traffic::octets_until_next,
     yaml::{Node, WrongAt, Yaml},
 };
@@ -91,15 +90,61 @@ const SIZES: [u64; 2] = [Burst::MIN_OCTETS as u64, Burst::MAX_SIZE];
 
 impl<'de> Deserialize<'de> for TrafficFile {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let Yaml::Map(written) = Yaml::deserialize(deserializer)? else {
-            return Err(D::Error::custom("`traffic` holds streams by their names"));
+        Self::of(Yaml::deserialize(deserializer)?).map_err(D::Error::custom)
+    }
+}
+
+/// What phones send and get from a step on: streams by name as in a group, or `none`.
+#[derive(Clone, JsonSchema)]
+#[schemars(untagged, rename = "NewTraffic")]
+pub(super) enum NewTrafficFile {
+    /// Nothing.
+    #[schemars(with = "String", extend("const" = "none"))]
+    None,
+    /// These, by name.
+    Streams(
+        #[schemars(
+            with = "crate::file::SchemaMap<Name, StreamFile>",
+            extend("minProperties" = 1, "maxProperties" = MAX_STREAMS)
+        )]
+        TrafficFile,
+    ),
+}
+
+impl<'de> Deserialize<'de> for NewTrafficFile {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match Yaml::deserialize(deserializer)? {
+            Yaml::Plain(Json::String(word)) if word == "none" => Ok(Self::None),
+            written @ Yaml::Map(_) => {
+                let streams = TrafficFile::of(written);
+                streams.map(Self::Streams).map_err(D::Error::custom)
+            }
+            _ => Err(D::Error::custom(
+                "`traffic` is `none`, or holds streams by their names",
+            )),
+        }
+    }
+}
+
+impl NewTrafficFile {
+    /// Nothing if it is `none`.
+    pub(super) const fn streams(&self) -> Option<&TrafficFile> {
+        match self {
+            Self::None => None,
+            Self::Streams(streams) => Some(streams),
+        }
+    }
+}
+
+impl TrafficFile {
+    pub(super) fn of(written: Yaml) -> Result<Self, &'static str> {
+        let Yaml::Map(written) = written else {
+            return Err("`traffic` holds streams by their names");
         };
         // Older files have the keys of a single stream here. What to write instead is said if this fails.
         let mut all = written.iter();
         if !all.all(|(_, stream)| matches!(stream.value, Yaml::Map(_))) {
-            return Err(D::Error::custom(
-                "each stream in `traffic` is a map with keys such as `every` and `uplink`",
-            ));
+            return Err("each stream in `traffic` is a map with keys such as `every` and `uplink`");
         }
         let mut found = Self {
             streams: BTreeMap::new(),
@@ -123,6 +168,13 @@ impl<'de> Deserialize<'de> for TrafficFile {
 }
 
 impl TrafficFile {
+    /// The streams that could be read.
+    pub(super) fn each(&self) -> impl Iterator<Item = (&Name, &GroupStream)> {
+        self.streams
+            .iter()
+            .map(|(name, (_, stream))| (name, stream))
+    }
+
     fn report(&mut self, at: &Node, message: Option<String>) {
         let wrong = message.map(|message| (at.referenced, message));
         self.wrong.extend(wrong);
@@ -265,12 +317,12 @@ fn problem_of_rate(rate: &Value, every: &Value) -> Option<String> {
 }
 
 /// Reports what cannot be, whatever else is in the file.
-pub(super) fn check(traffic: &Spanned<TrafficFile>, problems: &mut Problems) {
-    if !(1..=MAX_STREAMS).contains(&traffic.value.count) {
+pub(super) fn check((at, traffic): (Location, &TrafficFile), problems: &mut Problems) {
+    if !(1..=MAX_STREAMS).contains(&traffic.count) {
         let message = format!("`traffic` holds 1 to {MAX_STREAMS} streams");
-        problems.add(traffic.referenced, message);
+        problems.add(at, message);
     }
-    for (at, message) in &traffic.value.wrong {
+    for (at, message) in &traffic.wrong {
         problems.add(*at, message.clone());
     }
 }

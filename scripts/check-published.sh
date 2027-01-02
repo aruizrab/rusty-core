@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Do with a published release what the readme, docs/container.md and the quick start of that
-# release tell its users, on the architecture of this machine. Best on a new one.
+# release tell its users, on the architecture of this machine. Best on a new one. The install script is the one
+# next to this, because people always get that of main.
 # Needs curl, jq, a signed-in gh, Docker, tshark 4.2 or later and the client of DuckDB, and a clone
 # with the tag. It works for v0.3.0-rc.2 and later ones.
 # Usage: scripts/check-published.sh <tag>
@@ -60,13 +61,14 @@ control() { # file with the output of the server, name of the server
   echo "$2 answers over REST and gRPC"
 }
 
-# People see the readme and the install script of main, so this takes those next to this script,
-# for this release.
+# Main may have moved on since the release, so its readme can say something else. Before v0.4.0, the readme did not
+# have the install script.
 mkdir "$work/home" "$work/try"
-cp README.md "$work/try.md"
-steps=$(block try.md "Try it" 1)
+readme=README.md
+[[ $(block README.md "Try it" 1) == *"/main/install.sh | sh"* ]] || { cp README.md "$work/main.md"; readme=main.md; }
+steps=$(block "$readme" "Try it" 1)
 [[ $steps == "curl -fsSL https://raw.githubusercontent.com/aruizrab/rusty-core/main/install.sh | sh"$'\n'* ]] ||
-  { echo "error: README.md does not begin with the install script" >&2; exit 1; }
+  { echo "error: $readme does not begin with the install script" >&2; exit 1; }
 echo "$steps"
 steps="sh '$PWD/install.sh' --version $tag --verify"$'\n'${steps#*$'\n'}
 (
@@ -76,8 +78,8 @@ steps="sh '$PWD/install.sh' --version $tag --verify"$'\n'${steps#*$'\n'}
   sh install.sh --uninstall
   [[ -z $(find "$HOME/.local" ! -type d -path '*rusty-core*') ]]
 )
-end=$(grep --fixed-strings '  end: ' README.md)
-grep --quiet --line-regexp --fixed-strings "$end" "$work/tried" || { echo "error: README.md shows another end: $end" >&2; exit 1; }
+end=$(grep --fixed-strings '  end: ' "$work/$readme")
+grep --quiet --line-regexp --fixed-strings "$end" "$work/tried" || { echo "error: $readme shows another end: $end" >&2; exit 1; }
 
 name=rusty-core-$tag-$arch-unknown-linux-musl
 for file in "$name.tar.gz" SHA256SUMS; do

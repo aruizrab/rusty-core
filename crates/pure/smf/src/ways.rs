@@ -37,6 +37,24 @@ struct Step {
     from: Option<usize>,
 }
 
+/// The ways of a session, by which UPFs can be on them.
+#[derive(Debug)]
+pub(crate) struct Choices {
+    /// Through any UPF. `None` if the SMF can use all of them.
+    pub(crate) all: Option<Ways>,
+    /// Through those that the SMF can use.
+    pub(crate) working: Ways,
+    /// Through those of them that do not have too much to do. `None` if that is true for all.
+    pub(crate) with_room: Option<Ways>,
+}
+
+impl Choices {
+    /// Those that a new session can take.
+    pub(crate) fn open(&self) -> &Ways {
+        self.with_room.as_ref().unwrap_or(&self.working)
+    }
+}
+
 /// How many gNBs a UPF reaches. The fewer, the nearer it is.
 pub(crate) fn reach(gnbs: Option<&BTreeSet<GnbId>>) -> usize {
     gnbs.map_or(usize::MAX, BTreeSet::len)

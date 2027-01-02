@@ -1,7 +1,7 @@
 # The skill for AI agents
 
 A skill teaches an AI agent how to use Rusty Core from the [command line](command-line.md): to install it, write a scenario, run
-it, and answer questions about the recording. It works in every agent that knows the open
+it, control a [live core](control-api.md) while it runs, and answer questions about the recording. It works in every agent that knows the open
 [Agent Skills](https://agentskills.io/specification) format, and needs no server, also where MCP isn't available or allowed.
 
 It is a folder of text files: a short `SKILL.md`, which the agent reads first, and all of this documentation with the
@@ -82,7 +82,7 @@ update the program, replace the folder too.
 It saves time and tokens, above all for smaller models and where Rusty Core cannot do what is asked. Our checks found no difference in how good
 the answers were.
 
-On 28 December 2026, we gave fresh agents the tasks in [`skills/evals`](https://github.com/aruizrab/rusty-core/tree/v0.7.0/skills/evals), each once with the skill and once without. Scenarios
+On 28 December 2026, we gave fresh agents the tasks in [`skills/evals`](https://github.com/aruizrab/rusty-core/tree/v0.11.0/skills/evals), which were four then, each once with the skill and once without. Scenarios
 had format 1 then, so one of the tasks now has another recording:
 
 | Model | Tasks | Checks passed, with and without | Time | Tokens |
@@ -105,7 +105,8 @@ read `SKILL.md` first, which is short. It tells the agent
 
 - to verify a download before it runs it, and to ask you if it cannot;
 - never to use root;
-- not to delete recordings, open ports or connect to real networks unless you ask for it.
+- not to delete recordings, let other machines reach a port, or connect to real networks unless you ask for it. To control a
+  live core, it does start `serve`, which only this machine can reach, and only with a token.
 
 These are requests to a language model, and nothing enforces them. What your agent may run is decided in its settings.
 
@@ -120,4 +121,4 @@ scripts/build-skill.sh ~/.agents/skills/rusty-core
 It fits only a program built from the same commit, and says so to the agent.
 
 To change the skill, edit `skills/rusty-core.md`, which becomes `SKILL.md`, or the documentation. Never edit
-`skills/rusty-core`: [a release](https://github.com/aruizrab/rusty-core/blob/v0.7.0/docs/releasing.md) makes it. `scripts/check-skill.sh` checks both, and so does CI.
+`skills/rusty-core`: [a release](https://github.com/aruizrab/rusty-core/blob/v0.11.0/docs/releasing.md) makes it. `scripts/check-skill.sh` checks both, and so does CI.

@@ -41,6 +41,8 @@ In the documentation, write `cargo run --` in place of `rusty-core`, and `cargo 
   need to know more than the title says, write it into a new file in
   [`changelog/`](changelog/README.md), not into `CHANGELOG.md`. A new interface or actor, or a secret in
   a new place, goes into the [threat model](docs/threat-model.md).
+- **What a breaking change asks of users.** Its entry in `changelog/` says what they have to change in their files and
+  scripts, and what happens if they do not, above all if nothing warns them.
 - **Spec references**, where code follows a 3GPP rule. [How to write
   them](#references-to-specifications).
 - **An ADR** in [`docs/adr`](docs/adr) for decisions that are costly to reverse.
@@ -78,13 +80,15 @@ the documents and never commit or paste their text, which is copyrighted.
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo test --workspace --all-features
+scripts/run-tests.sh          # All tests, side by side. Needs Linux and jq. `cargo test` runs the same one by one.
 scripts/check-layers.sh
 scripts/check-specs.sh        # After changing a reference to a specification.
 cargo shear --deny-warnings    # Needs cargo-shear.
+scripts/random-scenarios.py target/debug/rusty-core # After changing what phones, gNBs or the core do. Needs Linux.
 scripts/check-layers-tests.sh # After changing a rule.
 scripts/install-tests.sh      # After changing install.sh. Also with other shells: dash "busybox sh".
 scripts/release-tests.sh      # After changing how versions and changelogs are made.
+scripts/release-branch-tests.sh  # The same for the branch of a release.
 scripts/version-tests.sh      # After changing crates/portable/dataset/build.rs.
 scripts/isolated-tests.sh     # After changing scripts/isolated.sh. Also as root. Needs bubblewrap and Python.
 scripts/check-repeatable.sh   # Needs Node.js and wasm-bindgen-cli.

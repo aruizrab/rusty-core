@@ -13,6 +13,7 @@ fn with(profiles: &str, group: &str) -> String {
     format!(
         "format: 2
 seed: 1
+starts_at: \"00:00\"
 network: {{plmn: 999-70, slices: [\"1\", \"2\"], servers: {{near: {{}}}}}}
 gnbs: {{a: {{id: 000001/24, tracking_area: 000001}}}}
 phones: {{}}
@@ -409,6 +410,8 @@ fn no_preset_relies_on_a_default() {
         "contract",
         "based_on",
     ];
+    /// What presets with habits have in place of `traffic`.
+    const HABITS: [&str; 3] = ["behaviors", "habits", "early_or_late"];
     let schema: Value = serde_json::from_str(&json_schema()).unwrap();
     let keys = |of: &str| {
         let keys = &schema["$defs"][of]["properties"];
@@ -420,11 +423,25 @@ fn no_preset_relies_on_a_default() {
     for preset in Preset::all() {
         let name = preset.name;
         let values: Value = serde_saphyr::from_str(&preset.values).unwrap();
+        let has_habits = values.get("behaviors").is_some();
         for key in keys("ProfileFile").keys() {
-            let is_open = LEFT_OPEN.contains(&key.as_str());
+            // Whoever has `traffic` can't have the keys of habits.
+            let is_open = LEFT_OPEN.contains(&key.as_str())
+                || HABITS.contains(&key.as_str()) != has_habits && (key == "traffic") == has_habits;
             assert_ne!(values.get(key).is_some(), is_open, "{name}: {key}");
         }
-        for stream in values["traffic"].as_object().unwrap().values() {
+        let traffic = if has_habits {
+            let behaviors = values["behaviors"].as_object().unwrap().values();
+            let all = behaviors.filter_map(|behavior| {
+                assert!(behavior.get("lasts").is_some(), "{name}");
+                behavior.get("traffic")
+            });
+            all.collect()
+        } else {
+            vec![&values["traffic"]]
+        };
+        let streams = traffic.into_iter().map(|it| it.as_object().unwrap());
+        for stream in streams.flat_map(|streams| streams.values()) {
             for (key, value) in keys("Stream") {
                 let has_default = value.get("default").is_some();
                 assert!(!has_default || stream.get(&key).is_some(), "{name}: {key}");
@@ -437,6 +454,35 @@ fn no_preset_relies_on_a_default() {
     }
 }
 
+/// A profile can change one stream of one behavior, take one out or add one, and give the time in another way.
+#[test]
+fn a_profile_can_change_the_habits_of_a_preset() {
+    let watch = "rest: {lasts: 2h}, active: {lasts: 30min, traffic: {apps: {every: {each_time: {average: 2min}}, \
+                 first: every, uplink: {size: 500B}, downlink: {size: 2500B}, session: 1}";
+    let keys = "open_session_after: 1s, mobility: {model: random_waypoint, speed: 5km/h, pause: 30min}, \
+                early_or_late: 1h";
+    let night = "night: {from: \"23:00\", spend: {rest: 100%}}";
+    let day = "day: {from: \"07:00\", spend: {rest: 81%, active: 19%}}";
+    same(
+        "{preset: smart_watch/1, behaviors: {active: {traffic: {apps: {uplink: {size: 1kB}}}}}}",
+        &format!(
+            "{{{keys}, habits: {{{night}, {day}}}, behaviors: {{{}}}}}}}}}",
+            watch.replace(" 500B", " 1kB")
+        ),
+    );
+    same(
+        "{preset: smart_watch/1, behaviors: {sport: {lasts: 1h}}, \
+         habits: {day: {spend: {rest: 70%, active: 20%, sport: 10%}}}}",
+        &format!(
+            "{{{keys}, habits: {{{night}, {}}}, behaviors: {{sport: {{lasts: 1h}}, {watch}}}}}}}}}",
+            day.replace(
+                "rest: 81%, active: 19%",
+                "rest: 70%, active: 20%, sport: 10%"
+            )
+        ),
+    );
+}
+
 /// `scripts/document-presets.sh` writes them there.
 #[test]
 fn the_documentation_has_each_preset() {
@@ -447,6 +493,90 @@ fn the_documentation_has_each_preset() {
         format!("\n### `{}`\n\n```yaml\n{profile}```\n", preset.name)
     });
     assert_eq!(presets, expected.collect::<String>());
+}
+
+/// By night, a watch does nothing, and by day it rests most of the time.
+#[test]
+fn a_run_can_be_too_short_for_habits() {
+    let hint = |profile: &str, starts_at: &str, end: &str| {
+        let yaml = with(&format!("p: {profile}"), "profile: p");
+        let yaml = yaml.replace("at: 1min}", &format!("at: {end}}}"));
+        let yaml = yaml.replace("\"00:00\"", &format!("\"{starts_at}\""));
+        let (_, mut hints) = Scenario::parse_with_hints(&yaml).unwrap();
+        assert!(hints.len() <= 1, "{hints:?}");
+        let message = hints.pop()?.message;
+        let (_, share) = message.split_once("only about ").unwrap();
+        let (share, help) = share.split_once(" of them send or get anything").unwrap();
+        let other = help.contains("another time of day in `starts_at`");
+        assert_eq!(other, profile.contains("preset"), "{message}");
+        Some(share.to_owned())
+    };
+    let watch = "{preset: smart_watch/1}";
+    let none = Some("1% or less".to_owned());
+    assert_eq!(hint(watch, "02:00", "1h"), none);
+    // The first ones begin their day an hour early, and most of them later. In a simulation of 1,000 watches, 0, 1.4,
+    // 4.8 and 1.5% send something in the four runs after the first.
+    assert_eq!(hint(watch, "02:00", "4h"), none);
+    assert_eq!(hint(watch, "05:00", "3601s"), none);
+    assert_eq!(hint(watch, "05:00", "70min"), Some("1%".to_owned()));
+    assert_eq!(hint(watch, "05:00", "90min"), Some("6%".to_owned()));
+    assert_eq!(hint(watch, "06:00", "10min"), Some("1%".to_owned()));
+    assert_eq!(hint(watch, "02:00", "5h"), None);
+    assert_eq!(hint(watch, "12:00", "30s"), Some("3%".to_owned()));
+    assert_eq!(hint(watch, "12:00", "30min"), None);
+    // The last ones are an hour late, at the end of the day too: 19.6 and 5.3% in a simulation.
+    assert_eq!(hint(watch, "22:30", "30min"), None);
+    assert_eq!(hint(watch, "23:30", "30min"), Some("6%".to_owned()));
+    assert_eq!(
+        hint("{preset: connected_car/1}", "03:00", "2min"),
+        Some("8%".to_owned())
+    );
+    for name in ["everyday_phone", "gaming_phone", "streaming_phone"] {
+        assert_eq!(
+            hint(&format!("{{preset: {name}/1}}"), "12:00", "2min"),
+            None
+        );
+    }
+    let own = |misbehave: &str| {
+        format!(
+            "{{open_session_after: 1s, behaviors: {{rest: {{lasts: 1h{misbehave}}}, \
+             work: {{lasts: 1h, traffic: {{s: {{every: 1s, uplink: {{size: 1kB}}}}}}}}}}, \
+             habits: {{all: {{spend: {{rest: \"96%\", work: \"4%\"}}}}}}}}"
+        )
+    };
+    assert_eq!(hint(&own(""), "12:00", "1min"), Some("4%".to_owned()));
+    // Most phones have short turns, so they come to `work` often: 89% of 1,000 send something in two hours.
+    let differ = own("").replace(
+        "work: {lasts: 1h",
+        "work: {lasts: {one_of: {1min: \"99%\", 10h: \"1%\"}}",
+    );
+    assert_ne!(differ, own(""));
+    assert_eq!(hint(&differ, "12:00", "1min"), Some("7%".to_owned()));
+    assert_eq!(hint(&differ, "12:00", "2h"), None);
+    // Many rare streams together are not rare: 25% of 1,000 send something.
+    let stream =
+        |n| format!("s{n}: {{every: {{each_time: {{average: 20h}}}}, uplink: {{size: 1kB}}}}");
+    let streams: Vec<_> = (0..32).map(stream).collect();
+    let many = format!(
+        "{{open_session_after: 1s, behaviors: {{work: {{lasts: 1h, traffic: {{{}}}}}}}}}",
+        streams.join(", ")
+    );
+    assert_eq!(hint(&many, "12:00", "11min"), None);
+    // A hint is rather missing than wrong. In a simulation, 18% send in many short turns, and 25% if half of the phones
+    // have long ones.
+    let turns = |lasts: &str, every: &str| {
+        format!(
+            "{{open_session_after: 1s, behaviors: {{rest: {{lasts: 10s}}, work: {{lasts: {lasts}, \
+             traffic: {{s: {{every: {every}, uplink: {{size: 1kB}}}}}}}}}}, \
+             habits: {{all: {{spend: {{rest: \"50%\", work: \"50%\"}}}}}}}}"
+        )
+    };
+    let short = turns("5s", "{each_time: {average: 20h}}");
+    assert_eq!(hint(&short, "12:00", "8h"), None);
+    let differ = turns("{one_of: {1min: \"50%\", 10h: \"50%\"}}", "50min");
+    assert_eq!(hint(&differ, "12:00", "2h"), None);
+    let attacks = own(", misbehave: {do: flood, every: 1s}");
+    assert_eq!(hint(&attacks, "12:00", "1min"), None);
 }
 
 /// A meter that reports once a day sends nothing in most runs.

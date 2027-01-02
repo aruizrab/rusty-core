@@ -4,7 +4,7 @@
 let them play and pause, record them, and read the state of each node and every event while it happens. The API is the same over gRPC and REST.
 
 **It can still change with every release.** What it will do in the end is in the
-[goals](https://github.com/aruizrab/rusty-core/blob/v0.7.0/docs/goals.md#a-live-core-runs-in-the-browser).
+[goals](https://github.com/aruizrab/rusty-core/blob/v0.11.0/docs/goals.md#a-live-core-runs-in-the-browser).
 
 ## Try it
 
@@ -214,10 +214,11 @@ starts again, a phone that sends nonsense. These also tell something:
 - **A missing `cause`.** What a phone does because the scenario tells it to has no `cause` here, also if nobody hides the gaps. An honest
   phone has a few such messages, and one that misbehaves up to thousands. So the same program has to leave out every `cause`, too. What
   a phone sends, and how often, stays visible.
-- **The state of phones.** `ListNodes` shows what each phone knows about itself, and a run counts `registered_phones` and `data_sessions` in
-  the same way. So a phone that vanished is missing there at once, while the network still counts it. Leave both out for an agent
-  that should only see what the network sees. In the same way, `ListNodes` shows at once that a gNB failed, as not `ready` and without
-  phones, and `ready_gnbs` leaves it out, while the AMF notices it only after 20 seconds.
+- **The state of phones.** `ListNodes` shows what each phone knows about itself. A run counts in `registered_phones` only phones of
+  which both the phone and the core say that they are registered, and in `data_sessions` the sessions of these. So a phone that
+  vanished is missing there at once, while the network still counts it. Leave all of these out for an agent that should only see
+  what the network sees. In the same way, `ListNodes` shows at once that a gNB failed, as not `ready` and without phones, and
+  `ready_gnbs` leaves it out, while the AMF notices it only after 20 seconds.
 - **`Step`.** It also stops at events that are left out, and the `time_ns` of the run says when they happen. So `Step` with `steps: 1`
   shows when each fault begins and ends. If your agent should not see that, let it move time only with `until_ns`.
 - **The hash and the seed** in the state of a run. They say nothing by themselves, but whoever has the file of the scenario can tell that
@@ -231,7 +232,7 @@ starts again, a phone that sends nonsense. These also tell something:
 ### Command line
 
 `rusty-core call` makes any of these calls, on any core that you have the token of. It knows them from the definition, so
-`rusty-core call --help` lists them all, and `rusty-core call step --help` explains one with its fields:
+`rusty-core call --help` lists them all, and `rusty-core call step --help` explains one with its fields and its answer:
 
 ```sh
 (umask 077 && cat >token)      # Paste the token here, then Enter and Ctrl+D. Or use a token_file, see below.

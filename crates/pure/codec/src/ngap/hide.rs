@@ -8,16 +8,16 @@ use super::{
     HandoverPreparationFailure, HandoverRequest, HandoverRequestAcknowledge, HandoverRequired,
     InitialContextSetupFailure, InitialContextSetupRequest, InitialContextSetupResponse,
     InitialUeMessage, KGnb, Message, NasNonDeliveryIndication, NasPdu, NgReset, NgResetAcknowledge,
-    NgSetupFailure, NgSetupRequest, NgSetupResponse, Paging, PathSwitchRequest,
-    PathSwitchRequestAcknowledge, PathSwitchRequestFailure, PduSessionResourceModifyConfirm,
-    PduSessionResourceModifyIndication, PduSessionResourceModifyRequest,
-    PduSessionResourceModifyResponse, PduSessionResourceNotify, PduSessionResourceReleaseCommand,
-    PduSessionResourceReleaseResponse, PduSessionResourceSetupRequest,
-    PduSessionResourceSetupResponse, RrcInactiveTransitionReport, SecurityContext, SessionToSetUp,
-    SourceContainer, Transfer, UeContextModificationFailure, UeContextModificationRequest,
-    UeContextModificationResponse, UeContextReleaseCommand, UeContextReleaseComplete,
-    UeContextReleaseRequest, UplinkNasTransport, UplinkRanStatusTransfer, ies::with_value,
-    modification::SessionToModify,
+    NgSetupFailure, NgSetupRequest, NgSetupResponse, OverloadStart, OverloadStop, Paging,
+    PathSwitchRequest, PathSwitchRequestAcknowledge, PathSwitchRequestFailure,
+    PduSessionResourceModifyConfirm, PduSessionResourceModifyIndication,
+    PduSessionResourceModifyRequest, PduSessionResourceModifyResponse, PduSessionResourceNotify,
+    PduSessionResourceReleaseCommand, PduSessionResourceReleaseResponse,
+    PduSessionResourceSetupRequest, PduSessionResourceSetupResponse, RrcInactiveTransitionReport,
+    SecurityContext, SessionToSetUp, SourceContainer, Transfer, UeContextModificationFailure,
+    UeContextModificationRequest, UeContextModificationResponse, UeContextReleaseCommand,
+    UeContextReleaseComplete, UeContextReleaseRequest, UplinkNasTransport, UplinkRanStatusTransfer,
+    ies::with_value, modification::SessionToModify,
 };
 use crate::nas;
 
@@ -163,6 +163,7 @@ fn parts(message: &Message) -> Parts<'_> {
             reports: _,
             key,
             nas,
+            slice_rates: _,
         }) => Parts {
             key: Some(key),
             nas: nas.iter().collect(),
@@ -188,6 +189,7 @@ fn parts(message: &Message) -> Parts<'_> {
             assistance: _,
             reports: _,
             guami: _,
+            slice_rates: _,
         }) => Parts {
             key: Some(next_hop),
             container: Some(container),
@@ -414,6 +416,7 @@ fn parts(message: &Message) -> Parts<'_> {
         | Message::PduSessionResourceNotify(PduSessionResourceNotify {
             amf_ue_id: _,
             ran_ue_id: _,
+            notified: _,
             released: _,
             location: _,
         })
@@ -501,7 +504,12 @@ fn parts(message: &Message) -> Parts<'_> {
             cause: _,
             diagnostics: _,
             s_tmsi: _,
-        }) => Parts::default(),
+        })
+        | Message::OverloadStart(OverloadStart {
+            response: _,
+            reduction: _,
+        })
+        | Message::OverloadStop(OverloadStop {}) => Parts::default(),
     }
 }
 

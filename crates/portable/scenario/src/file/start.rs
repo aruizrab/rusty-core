@@ -622,6 +622,7 @@ impl File {
                 Some(EventLimit::FlowRate) => {
                     "no flow here has a rate of its own, neither in a contract nor in a step"
                 }
+                Some(EventLimit::SliceRate) => "no contract here has a `slice_rate`",
                 Some(EventLimit::IncludedData) => {
                     "no contract here stops phones once their data is used up"
                 }

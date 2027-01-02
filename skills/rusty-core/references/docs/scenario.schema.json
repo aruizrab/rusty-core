@@ -54,6 +54,16 @@
           "type": "string"
         },
         {
+          "const": "change_traffic",
+          "description": "The phone has other traffic, or none, in place of its own. It stays so until `for` is over, or\nuntil another `change_traffic` or `resume_habits`, also if it leaves and comes back.",
+          "type": "string"
+        },
+        {
+          "const": "resume_habits",
+          "description": "The phone goes on with its own traffic, where that would be by now if no step had changed it.",
+          "type": "string"
+        },
+        {
           "const": "hand_over",
           "description": "The gNB of the phone hands it over to another one, whatever the phone hears (TS 23.502\n§4.9.1).",
           "type": "string"
@@ -144,13 +154,18 @@
           "type": "string"
         },
         {
+          "const": "weaken",
+          "description": "The gNB sends weaker by the number of dB in `by`, so that phones hear it less far. Needs the\nsection `radio`. With `for`, it is as strong as before after that time.",
+          "type": "string"
+        },
+        {
           "const": "withdraw_slice",
           "description": "The NSSF says that a slice is not there.",
           "type": "string"
         },
         {
           "const": "change_policy",
-          "description": "The PCF lets the data sessions of a slice do more or less, or treats them in another way.\nNeeds `session_rate`, `five_qi` or both. Or it lets whole phones do more\nor less, with `phone_rate`.",
+          "description": "The PCF lets the data sessions of a slice do more or less, or treats them in another way.\nNeeds at least one of `session_rate`, `five_qi` and `serving_priority`. Or it lets whole phones do more\nor less, with `phone_rate`, or gives some streams flows of their own, with `flows`.",
           "type": "string"
         },
         {
@@ -159,6 +174,13 @@
           "type": "string"
         }
       ]
+    },
+    "AdmissionPriority": {
+      "description": "Who gets in first when there is no room, from 1 to 15. The lowest number gets in first (TS 23.501 §5.7.2.2).",
+      "format": "uint8",
+      "maximum": 15,
+      "minimum": 1,
+      "type": "integer"
     },
     "Area": {
       "additionalProperties": false,
@@ -194,6 +216,33 @@
         }
       ]
     },
+    "Behavior": {
+      "additionalProperties": false,
+      "description": "Something that a phone does for a while.",
+      "properties": {
+        "lasts": {
+          "$ref": "#/$defs/TimeDrawn",
+          "description": "How long a turn takes on average, at least \"1s\". Each turn has a random length. Needed if `habits` give the\nbehavior less than 100% of some time."
+        },
+        "misbehave": {
+          "$ref": "#/$defs/Misbehave",
+          "description": "What each phone does meanwhile that no honest one does. Then it has no `traffic`. When the turn is over, it\nregisters again."
+        },
+        "traffic": {
+          "additionalProperties": false,
+          "description": "What each phone sends and gets meanwhile: up to 32 streams by name. If absent, it rests, or does what\n`misbehave` says.",
+          "maxProperties": 32,
+          "minProperties": 1,
+          "patternProperties": {
+            "^[a-z0-9-]{1,63}$": {
+              "$ref": "#/$defs/Stream"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
     "Burst": {
       "additionalProperties": false,
       "description": "The packets of a burst, which are sent at once: `packets` and `octets`, or `size`, or `rate`. All of\nthem count IP packets with their headers.",
@@ -216,6 +265,26 @@
         }
       },
       "type": "object"
+    },
+    "By": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Time",
+          "description": "A time, for `delay` and `duplicate`."
+        },
+        {
+          "description": "A number of dB, for `weaken`.",
+          "format": "uint16",
+          "maximum": 100,
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "$ref": "#/$defs/DecibelRange",
+          "description": "The same, drawn once for each round of the step."
+        }
+      ],
+      "description": "How much later, or how much weaker."
     },
     "CaptureFile": {
       "additionalProperties": false,
@@ -354,6 +423,25 @@
           ],
           "description": "How these phones and the core authenticate each other."
         },
+        "behaviors": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "maxProperties": 32,
+              "minProperties": 1,
+              "patternProperties": {
+                "^[a-z0-9-]{1,63}$": {
+                  "$ref": "#/$defs/Behavior"
+                }
+              },
+              "type": "object"
+            },
+            {
+              "const": "none"
+            }
+          ],
+          "description": "What each phone does one after the other instead of `traffic`: up to 32 behaviors by name.\nWhich one, and how long, is random. Several need `habits`."
+        },
         "contract": {
           "anyOf": [
             {
@@ -364,6 +452,36 @@
             }
           ],
           "description": "The contracts of these phones, from the section `contracts`, which say what the network\nlets them do. Does not go with `slice`. If absent, they have the usual rates."
+        },
+        "early_or_late": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "const": "none"
+            }
+          ],
+          "description": "Each phone begins its day up to this much earlier or later than `habits` say, always by the\nsame random time. At most \"12h\". If absent, all are on time."
+        },
+        "habits": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "maxProperties": 48,
+              "minProperties": 1,
+              "patternProperties": {
+                "^[a-z0-9-]{1,63}$": {
+                  "$ref": "#/$defs/PartOfDay"
+                }
+              },
+              "type": "object"
+            },
+            {
+              "const": "none"
+            }
+          ],
+          "description": "How much of its time each phone spends on each behavior, for each part of the day by name. One\npart is enough if that is always the same."
         },
         "mobility": {
           "anyOf": [
@@ -674,17 +792,52 @@
       "additionalProperties": false,
       "description": "What the network lets a phone do. As soon as a file has contracts, phones, gNBs and UPFs keep to\nall rates, also to the usual ones of phones without a contract.",
       "properties": {
+        "admission_priority": {
+          "$ref": "#/$defs/AdmissionPriority",
+          "description": "Whose flows with a guaranteed rate get in first when a cell has no room for all of them. The lowest\nnumber gets in first, also in the place of others. If absent, 8. A flow can have its own."
+        },
         "data": {
           "$ref": "#/$defs/IncludedData",
           "description": "How much data it includes, and what comes then. If absent, nothing is counted."
+        },
+        "five_qi": {
+          "$ref": "#/$defs/FiveQiNumber",
+          "description": "The number that says how the ordinary flow of each data session is treated (5QI, TS 23.501 table\n5.7.4-1). If absent, 9, for traffic without special needs."
+        },
+        "flows": {
+          "additionalProperties": false,
+          "description": "Flows of their own for some streams of the phone, by name. If absent, everything is in the\nordinary flow of its data session. Needs `pcf` in `network`.",
+          "minProperties": 1,
+          "patternProperties": {
+            "^[a-z0-9-]{1,63}$": {
+              "$ref": "#/$defs/Flow"
+            }
+          },
+          "type": "object"
         },
         "phone_rate": {
           "$ref": "#/$defs/Rates",
           "description": "The most that all data sessions of a phone may use together. If absent, 1 Gbit/s in each\ndirection."
         },
+        "serving_priority": {
+          "$ref": "#/$defs/ServingPriority",
+          "description": "When it is the turn of this flow in a full cell. The lowest number goes first. If absent, what the\n5QI says, which is 90 for 9."
+        },
         "session_rate": {
           "$ref": "#/$defs/Rates",
           "description": "The most that each data session may use. If absent, 50 Mbit/s up and 100 Mbit/s down."
+        },
+        "slice_rate": {
+          "additionalProperties": false,
+          "description": "The most that all data sessions of a phone in one slice may use together, by slice. Unlike the other two, it\nincludes flows with a guaranteed rate. At most eight slices. If absent, there is no such limit.",
+          "maxProperties": 8,
+          "minProperties": 1,
+          "patternProperties": {
+            "^[0-9]{1,3}(-[0-9A-Fa-f]{6})?$": {
+              "$ref": "#/$defs/Rates"
+            }
+          },
+          "type": "object"
         }
       },
       "type": "object"
@@ -704,6 +857,31 @@
           "$ref": "#/$defs/NoLimit"
         }
       ]
+    },
+    "DecibelRange": {
+      "additionalProperties": false,
+      "description": "Two numbers of dB, of which the first is lower.",
+      "properties": {
+        "from": {
+          "description": "The least.",
+          "format": "uint16",
+          "maximum": 100,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "to": {
+          "description": "What is drawn is less than this.",
+          "format": "uint16",
+          "maximum": 100,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "type": "object"
     },
     "Delay": {
       "anyOf": [
@@ -778,6 +956,10 @@
         "kind": {
           "$ref": "#/$defs/SeenKind",
           "description": "What happens."
+        },
+        "limit": {
+          "$ref": "#/$defs/EventLimit",
+          "description": "Which limit it is, for a row of the kind `limit`."
         },
         "name": {
           "description": "What the message or report is called, such as `HandoverRequest` or `Registered`.",
@@ -858,6 +1040,11 @@
           "type": "string"
         },
         {
+          "const": "nnsacf",
+          "description": "With the service of the NSACF.",
+          "type": "string"
+        },
+        {
           "const": "nnssf",
           "description": "With the service of the NSSF.",
           "type": "string"
@@ -880,6 +1067,86 @@
         {
           "const": "command",
           "description": "From the timeline to whoever has to do something.",
+          "type": "string"
+        }
+      ]
+    },
+    "EventLimit": {
+      "description": "The limits, as the event tables call them, but in lower case.",
+      "oneOf": [
+        {
+          "const": "downlink",
+          "description": "What a cell carries to its phones.",
+          "type": "string"
+        },
+        {
+          "const": "uplink",
+          "description": "What a cell carries from its phones.",
+          "type": "string"
+        },
+        {
+          "const": "phones",
+          "description": "How many phones can be connected to a gNB.",
+          "type": "string"
+        },
+        {
+          "const": "n2",
+          "description": "A link between a gNB and the AMF.",
+          "type": "string"
+        },
+        {
+          "const": "n3",
+          "description": "A link between a gNB and a UPF.",
+          "type": "string"
+        },
+        {
+          "const": "n4",
+          "description": "A link between the SMF and a UPF.",
+          "type": "string"
+        },
+        {
+          "const": "n6",
+          "description": "A link between a UPF and a data network.",
+          "type": "string"
+        },
+        {
+          "const": "xn",
+          "description": "A link between two gNBs.",
+          "type": "string"
+        },
+        {
+          "const": "function",
+          "description": "The messages in a core function.",
+          "type": "string"
+        },
+        {
+          "const": "user_plane",
+          "description": "The user packets in a UPF.",
+          "type": "string"
+        },
+        {
+          "const": "session_rate",
+          "description": "The rate of a data session.",
+          "type": "string"
+        },
+        {
+          "const": "phone_rate",
+          "description": "The rate of all data sessions of a phone together.",
+          "type": "string"
+        },
+        {
+          "const": "flow_rate",
+          "description": "The highest rate of a flow of its own.",
+          "type": "string"
+        },
+        {
+          "const": "slice_rate",
+          "description": "The rate of all data sessions of a phone in a slice together.",
+          "type": "string"
+        },
+        {
+          "const": "included_data",
+          "description": "The data that the contract of a phone includes, if the phone is stopped once it is used up.",
           "type": "string"
         }
       ]
@@ -919,7 +1186,7 @@
         },
         {
           "const": "sbi",
-          "description": "Between the AMF, AUSF, UDM, SMF, NSSF, PCF and 5G-EIR.",
+          "description": "Between the AMF, AUSF, UDM, SMF, NSSF, PCF, 5G-EIR and NSACF.",
           "type": "string"
         }
       ]
@@ -975,18 +1242,73 @@
       "minimum": 0,
       "type": "integer"
     },
+    "Flow": {
+      "additionalProperties": false,
+      "description": "A part of a data session that is treated in another way than the rest: some streams of the phone's\n`traffic`. It is there as long as the data session.",
+      "properties": {
+        "admission_priority": {
+          "$ref": "#/$defs/AdmissionPriority",
+          "description": "Whether it gets in first when a cell has no room for all guaranteed rates. The lowest number gets in first,\nalso in the place of others. If absent, that of the contract. Only for a 5QI with a guaranteed rate."
+        },
+        "five_qi": {
+          "$ref": "#/$defs/KnownFiveQi",
+          "description": "The number that says how it is treated (5QI, TS 23.501 table 5.7.4-1), such as 1 for calls."
+        },
+        "guaranteed": {
+          "$ref": "#/$defs/Rates",
+          "description": "What it gets even if there is not enough for all, in both directions. Only for a 5QI with a\nguaranteed rate, which needs it."
+        },
+        "highest": {
+          "$ref": "#/$defs/Rates",
+          "description": "The most that it may use, in both directions. Only for a 5QI with a guaranteed rate, which\nneeds it. Other flows share the rate of their data session."
+        },
+        "serving_priority": {
+          "$ref": "#/$defs/ServingPriority",
+          "description": "When it is its turn in a full cell. The lowest number goes first. If absent, what the 5QI says. What keeps\nto a guaranteed rate goes before all that has none."
+        },
+        "streams": {
+          "description": "The names of the streams that it carries. It is in each data session that one of them uses, and\na phone without any of them does not get it.",
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "streams",
+        "five_qi"
+      ],
+      "type": "object"
+    },
     "FunctionLimits": {
       "additionalProperties": false,
       "description": "What a core function can do.",
       "properties": {
+        "ask_gnbs": {
+          "$ref": "#/$defs/TimeOrNone",
+          "default": "1s",
+          "description": "Only for the AMF: how long it waits, while it is full and until it has recovered, before it asks the gNBs to turn\naway more or fewer phones. `none` if it does not ask them."
+        },
         "at_once": {
           "$ref": "#/$defs/CountOrNone",
           "default": 1,
           "description": "How many messages it handles at the same time. `none` for any number."
         },
+        "back_off": {
+          "$ref": "#/$defs/TimeOrNone",
+          "default": "30min",
+          "description": "Only for the AMF and the SMF: the most that phones stay away that the AMF turns away while it is full, or wait for a\ndata session that the SMF refuses then. It chooses a time from half of this on for each. `none` if it turns nobody\naway."
+        },
         "queue": {
           "$ref": "#/$defs/CountOrNone",
           "description": "How many messages can wait. One more is lost."
+        },
+        "tell_others": {
+          "$ref": "#/$defs/TimeOrNone",
+          "default": "1s",
+          "description": "Not for the AMF: how long the function waits, while it is full and until it has recovered, before its answers ask\nother functions to hold back more or fewer new phones and data sessions. `none` if they do not ask that."
         },
         "time": {
           "$ref": "#/$defs/TimeOrNone",
@@ -1223,6 +1545,18 @@
           "default": "5g_aka",
           "description": "How these phones and the core authenticate each other."
         },
+        "behaviors": {
+          "additionalProperties": false,
+          "description": "What each phone does one after the other instead of `traffic`: up to 32 behaviors by name.\nWhich one, and how long, is random. Several need `habits`.",
+          "maxProperties": 32,
+          "minProperties": 1,
+          "patternProperties": {
+            "^[a-z0-9-]{1,63}$": {
+              "$ref": "#/$defs/Behavior"
+            }
+          },
+          "type": "object"
+        },
         "contract": {
           "$ref": "#/$defs/NameMix",
           "description": "The contracts of these phones, from the section `contracts`, which say what the network\nlets them do. Does not go with `slice`. If absent, they have the usual rates."
@@ -1233,6 +1567,10 @@
           "maximum": 500000,
           "minimum": 1,
           "type": "integer"
+        },
+        "early_or_late": {
+          "$ref": "#/$defs/Time",
+          "description": "Each phone begins its day up to this much earlier or later than `habits` say, always by the\nsame random time. At most \"12h\". If absent, all are on time."
         },
         "first_supi": {
           "description": "Permanent identity of the first phone: \"imsi-\" and up to 15 digits that start with\nthe PLMN of the network. Each other phone is one higher than the one before.",
@@ -1247,6 +1585,18 @@
           "minItems": 1,
           "type": "array",
           "uniqueItems": true
+        },
+        "habits": {
+          "additionalProperties": false,
+          "description": "How much of its time each phone spends on each behavior, for each part of the day by name. One\npart is enough if that is always the same.",
+          "maxProperties": 48,
+          "minProperties": 1,
+          "patternProperties": {
+            "^[a-z0-9-]{1,63}$": {
+              "$ref": "#/$defs/PartOfDay"
+            }
+          },
+          "type": "object"
         },
         "mobility": {
           "$ref": "#/$defs/MobilityFile",
@@ -1411,6 +1761,47 @@
         }
       ]
     },
+    "KnownFiveQi": {
+      "description": "One of the numbers in TS 23.501 table 5.7.4-1.",
+      "enum": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        65,
+        66,
+        67,
+        69,
+        70,
+        71,
+        72,
+        73,
+        74,
+        75,
+        76,
+        79,
+        80,
+        82,
+        83,
+        84,
+        85,
+        86,
+        87,
+        88,
+        89,
+        90
+      ],
+      "format": "uint8",
+      "maximum": 255,
+      "minimum": 0,
+      "type": "integer"
+    },
     "Limits": {
       "additionalProperties": false,
       "description": "What cells and links can carry, and what core functions can do. Everything that is absent has no limit, and takes no time.",
@@ -1426,7 +1817,7 @@
         },
         "functions": {
           "additionalProperties": false,
-          "description": "How much time the core functions need, by their names: `amf`, `ausf`, `udm`, `smf`, `nssf`, `pcf`, `eir`, and\nthe UPFs.",
+          "description": "How much time the core functions need, by their names: `amf`, `ausf`, `udm`, `smf`, `nssf`, `pcf`, `eir`, `nsacf`, and\nthe UPFs.",
           "patternProperties": {
             "^[a-z0-9-]{1,63}$": {
               "$ref": "#/$defs/FunctionLimits"
@@ -1437,6 +1828,11 @@
         "links": {
           "$ref": "#/$defs/Links",
           "description": "What the links can carry that the messages between nodes use."
+        },
+        "scale": {
+          "$ref": "#/$defs/Scale",
+          "default": "100%",
+          "description": "How many of the phones of the real place this scenario has. All limits here, of gNBs and in steps are then written\nfor the real place, and each is made so much smaller."
         }
       },
       "type": "object"
@@ -1447,7 +1843,7 @@
       "properties": {
         "from": {
           "$ref": "#/$defs/Name",
-          "description": "Only messages that this node sends: a gNB, a phone, a UPF, a server, `amf`, `ausf`, `udm`,\n`smf`, `nssf`, `pcf` or `eir`. Any if absent."
+          "description": "Only messages that this node sends: a gNB, a phone, a UPF, a server, `amf`, `ausf`, `udm`,\n`smf`, `nssf`, `pcf`, `eir` or `nsacf`. Any if absent."
         },
         "interface": {
           "$ref": "#/$defs/FaultInterface",
@@ -1511,6 +1907,55 @@
         }
       },
       "type": "object"
+    },
+    "Misbehave": {
+      "additionalProperties": false,
+      "description": "What a phone does that no honest one does, until its turn is over.",
+      "properties": {
+        "do": {
+          "$ref": "#/$defs/Misbehavior",
+          "description": "What it does, as in a step."
+        },
+        "every": {
+          "$ref": "#/$defs/Time",
+          "description": "The time between two messages, more than zero."
+        }
+      },
+      "required": [
+        "do",
+        "every"
+      ],
+      "type": "object"
+    },
+    "Misbehavior": {
+      "description": "The ways to misbehave, which steps have too.",
+      "oneOf": [
+        {
+          "const": "replay",
+          "description": "It sends again what it sent before.",
+          "type": "string"
+        },
+        {
+          "const": "flood",
+          "description": "It asks to be registered, each time on a new connection, and never answers.",
+          "type": "string"
+        },
+        {
+          "const": "malformed",
+          "description": "It sends damaged and random messages, also with valid protection.",
+          "type": "string"
+        },
+        {
+          "const": "wrong_keys",
+          "description": "It protects messages with keys that the core does not have.",
+          "type": "string"
+        },
+        {
+          "const": "take_over",
+          "description": "It says that it comes from another gNB, to take over the connection of a phone that does.",
+          "type": "string"
+        }
+      ]
     },
     "MobilityFile": {
       "additionalProperties": false,
@@ -1615,6 +2060,10 @@
           "$ref": "#/$defs/Eir",
           "description": "The equipment identity register (5G-EIR), which keeps devices out of the network. If\nabsent, the network has none, and no phone is asked which device it is."
         },
+        "nsacf": {
+          "$ref": "#/$defs/Nsacf",
+          "description": "The network slice admission control function (NSACF), which counts the phones and data sessions\nin slices and lets nobody in once a slice is full. If absent, slices take any number."
+        },
         "nssf": {
           "$ref": "#/$defs/Nssf",
           "description": "The network slice selection function (NSSF), as `{}`. If absent, the network has none, and\nthe AMF decides by itself which slices a phone gets."
@@ -1693,12 +2142,55 @@
       ],
       "type": "object"
     },
+    "NewTraffic": {
+      "anyOf": [
+        {
+          "const": "none",
+          "description": "Nothing.",
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "These, by name.",
+          "maxProperties": 32,
+          "minProperties": 1,
+          "patternProperties": {
+            "^[a-z0-9-]{1,63}$": {
+              "$ref": "#/$defs/Stream"
+            }
+          },
+          "type": "object"
+        }
+      ],
+      "description": "What phones send and get from a step on: streams by name as in a group, or `none`."
+    },
     "NoLimit": {
       "description": "The word for no limit.",
       "enum": [
         "none"
       ],
       "type": "string"
+    },
+    "Nsacf": {
+      "additionalProperties": false,
+      "description": "The function that counts who uses a slice, and lets nobody in once it is full.",
+      "properties": {
+        "slices": {
+          "additionalProperties": false,
+          "description": "The slices that can be full.",
+          "minProperties": 1,
+          "patternProperties": {
+            "^[0-9]{1,3}(-[0-9A-Fa-f]{6})?$": {
+              "$ref": "#/$defs/SliceLimits"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "slices"
+      ],
+      "type": "object"
     },
     "Nssf": {
       "additionalProperties": false,
@@ -1953,6 +2445,31 @@
         }
       ]
     },
+    "PartOfDay": {
+      "additionalProperties": false,
+      "description": "A part of the day.",
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/TimeOfDay",
+          "description": "When it begins, such as \"18:00\". It lasts until the next one. Needed if there are several, and\nthen the scenario needs `starts_at`."
+        },
+        "spend": {
+          "additionalProperties": false,
+          "description": "The share of the time for each behavior. They add up to 100%.",
+          "minProperties": 1,
+          "patternProperties": {
+            "^[a-z0-9-]{1,63}$": {
+              "$ref": "#/$defs/Percent"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "spend"
+      ],
+      "type": "object"
+    },
     "Pcf": {
       "additionalProperties": false,
       "description": "The function that tells the core what data sessions may do.",
@@ -1976,9 +2493,25 @@
           "default": "5g_aka",
           "description": "How these phones and the core authenticate each other."
         },
+        "behaviors": {
+          "additionalProperties": false,
+          "description": "What each phone does one after the other instead of `traffic`: up to 32 behaviors by name.\nWhich one, and how long, is random. Several need `habits`.",
+          "maxProperties": 32,
+          "minProperties": 1,
+          "patternProperties": {
+            "^[a-z0-9-]{1,63}$": {
+              "$ref": "#/$defs/Behavior"
+            }
+          },
+          "type": "object"
+        },
         "contract": {
           "$ref": "#/$defs/Name",
           "description": "The contract of the phone, from the section `contracts`, which says what the network lets it do. Does not go with `slice`. If absent, it has the usual rates."
+        },
+        "early_or_late": {
+          "$ref": "#/$defs/Time",
+          "description": "Each phone begins its day up to this much earlier or later than `habits` say, always by the\nsame random time. At most \"12h\". If absent, all are on time."
         },
         "gnb": {
           "$ref": "#/$defs/Name",
@@ -1992,6 +2525,18 @@
           "minItems": 1,
           "type": "array",
           "uniqueItems": true
+        },
+        "habits": {
+          "additionalProperties": false,
+          "description": "How much of its time each phone spends on each behavior, for each part of the day by name. One\npart is enough if that is always the same.",
+          "maxProperties": 48,
+          "minProperties": 1,
+          "patternProperties": {
+            "^[a-z0-9-]{1,63}$": {
+              "$ref": "#/$defs/PartOfDay"
+            }
+          },
+          "type": "object"
         },
         "mobility": {
           "$ref": "#/$defs/MobilityFile",
@@ -2123,9 +2668,37 @@
           "$ref": "#/$defs/ProfileName",
           "description": "The preset whose values are written out in this profile. This only informs."
         },
+        "behaviors": {
+          "additionalProperties": false,
+          "description": "What each phone does one after the other instead of `traffic`: up to 32 behaviors by name.\nWhich one, and how long, is random. Several need `habits`.",
+          "maxProperties": 32,
+          "minProperties": 1,
+          "patternProperties": {
+            "^[a-z0-9-]{1,63}$": {
+              "$ref": "#/$defs/Behavior"
+            }
+          },
+          "type": "object"
+        },
         "contract": {
           "$ref": "#/$defs/NameMix",
           "description": "The contracts of these phones, from the section `contracts`, which say what the network\nlets them do. Does not go with `slice`. If absent, they have the usual rates."
+        },
+        "early_or_late": {
+          "$ref": "#/$defs/Time",
+          "description": "Each phone begins its day up to this much earlier or later than `habits` say, always by the\nsame random time. At most \"12h\". If absent, all are on time."
+        },
+        "habits": {
+          "additionalProperties": false,
+          "description": "How much of its time each phone spends on each behavior, for each part of the day by name. One\npart is enough if that is always the same.",
+          "maxProperties": 48,
+          "minProperties": 1,
+          "patternProperties": {
+            "^[a-z0-9-]{1,63}$": {
+              "$ref": "#/$defs/PartOfDay"
+            }
+          },
+          "type": "object"
         },
         "mobility": {
           "$ref": "#/$defs/MobilityFile",
@@ -2266,6 +2839,14 @@
         "handover": {
           "$ref": "#/$defs/Handover",
           "description": "When a phone with a connection moves to another gNB."
+        },
+        "lowest_level": {
+          "default": -126,
+          "description": "The level above which a phone can use a cell, in dBm (`Qrxlevmin`, TS 38.304 §5.2.3.2).",
+          "format": "int16",
+          "maximum": -44,
+          "minimum": -140,
+          "type": "integer"
         },
         "measure_every": {
           "$ref": "#/$defs/Time",
@@ -2472,6 +3053,11 @@
       },
       "type": "object"
     },
+    "Scale": {
+      "description": "How many of the phones of a real place there are, in percent, with up to three digits after the point, such as 5% or\n0.25%.",
+      "pattern": "^(100(\\.0{1,3})?|[1-9][0-9]?(\\.[0-9]{1,3})?|0\\.(0{0,2}[1-9]|0?[1-9][0-9]|[1-9][0-9]{0,2}))%$",
+      "type": "string"
+    },
     "SecondGnb": {
       "additionalProperties": false,
       "description": "A phone with a connection and a data session gets a second gNB once it hears another one than its\nown better than `add_above`, and loses it once it hears it worse than `drop_below`. It gets another\none that it hears better than the second one by more than `offset`. In each case, the `hysteresis`\ncomes on top, and it has to last for the `time_to_trigger` (events A4, A2 and A3 of TS 38.331\n§5.5.4). Only gNBs that are connected over Xn can do it.",
@@ -2559,6 +3145,11 @@
           "const": "reported",
           "description": "The node says that its state changed, or that something went wrong.",
           "type": "string"
+        },
+        {
+          "const": "limit",
+          "description": "Something in the network got full, or dropped or gave back a message because of that.",
+          "type": "string"
         }
       ]
     },
@@ -2566,6 +3157,13 @@
       "additionalProperties": false,
       "description": "A server in the data network, besides `internet`. Which UPFs reach it is up to them.",
       "type": "object"
+    },
+    "ServingPriority": {
+      "description": "Which traffic goes first in a full cell, from 1 to 127. The lowest number goes first (TS 23.501 §5.7.3.3).",
+      "format": "uint8",
+      "maximum": 127,
+      "minimum": 1,
+      "type": "integer"
     },
     "SessionType": {
       "description": "What a data session carries (TS 23.501 §5.6.10).",
@@ -2726,6 +3324,26 @@
         }
       ]
     },
+    "SliceLimits": {
+      "additionalProperties": false,
+      "description": "How many may use a slice at the same time. At least one of both is needed.",
+      "minProperties": 1,
+      "properties": {
+        "phones": {
+          "description": "Phones that are registered in it. Any number if absent.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "sessions": {
+          "description": "Data sessions. Any number if absent.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "SliceText": {
       "description": "A slice: its type (SST) in decimal, optionally followed by a hyphen and a\ndifferentiator (SD) of six hexadecimal digits. Examples: \"1\", \"1-0000FF\".",
       "pattern": "^[0-9]{1,3}(-[0-9A-Fa-f]{6})?$",
@@ -2733,11 +3351,19 @@
     },
     "SlowDown": {
       "additionalProperties": false,
-      "description": "The rates of a phone that has used up its data. At least one of them. What is absent stays as before.",
+      "description": "What is different for a phone that has used up its data. At least one of these. What is absent stays as before.",
       "properties": {
+        "five_qi": {
+          "$ref": "#/$defs/FiveQiNumber",
+          "description": "How the ordinary flow of each data session is treated then (5QI)."
+        },
         "phone_rate": {
           "$ref": "#/$defs/Rates",
           "description": "The most that all data sessions of the phone may use together then."
+        },
+        "serving_priority": {
+          "$ref": "#/$defs/ServingPriority",
+          "description": "When it is the turn of that flow in a full cell then. The lowest number goes first."
         },
         "session_rate": {
           "$ref": "#/$defs/Rates",
@@ -2804,9 +3430,13 @@
           "$ref": "#/$defs/ChangedCount",
           "description": "How many messages the function handles at the same time after `change_limits`. As before if absent."
         },
+        "behavior": {
+          "$ref": "#/$defs/Name",
+          "description": "Or one of the `behaviors` in the profiles of the phones, in place of `traffic`."
+        },
         "by": {
-          "$ref": "#/$defs/Time",
-          "description": "How much later the message of `delay` or the copy of `duplicate` arrives. `delay` needs\nit. Without it, the copy arrives right after the original."
+          "$ref": "#/$defs/By",
+          "description": "How much later the message of `delay` or the copy of `duplicate` arrives. `delay` needs\nit. Without it, the copy arrives right after the original.\nFor `weaken`, how much weaker the gNB sends then, in whole dB. 0 is as usual. It can be a range."
         },
         "chance": {
           "$ref": "#/$defs/Percent",
@@ -2851,9 +3481,20 @@
           "$ref": "#/$defs/FiveQiNumber",
           "description": "The number that says how `change_policy` lets traffic be treated (5QI). As before if\nabsent."
         },
+        "flows": {
+          "additionalProperties": false,
+          "description": "Flows of their own for some streams after `change_policy`, by name. They are added to those of the\ncontracts, or replace those with the same name. For the data sessions of the `slice`, or for all\nwithout it.",
+          "minProperties": 1,
+          "patternProperties": {
+            "^[a-z0-9-]{1,63}$": {
+              "$ref": "#/$defs/Flow"
+            }
+          },
+          "type": "object"
+        },
         "for": {
           "$ref": "#/$defs/TimeOrRange",
-          "description": "After how long it is undone: messages are safe again, a slice comes back, a policy ends. Each\nphone that vanished registers again, each gNB that failed starts again, and each that lost its\nlink to the AMF gets it back, counted from its own turn. It can be a\nrange. Until the end of the run if absent."
+          "description": "After how long it is undone: messages are safe again, a slice comes back, a policy ends. Each\nphone that vanished registers again or has the traffic of before, each gNB that failed starts\nagain, and each that lost its link to the AMF gets it back, counted from its own turn. It can\nbe a range. Until the end of the run if absent."
         },
         "gap": {
           "$ref": "#/$defs/Time",
@@ -2897,6 +3538,10 @@
           "$ref": "#/$defs/ChangedRoom",
           "description": "How much can wait after `change_limits`, for a link or for each phone of a cell, or how many messages for a\nfunction. As before if absent."
         },
+        "ramp": {
+          "$ref": "#/$defs/Time",
+          "description": "How long `weaken` takes to get there, in a straight line in dB. It goes back in the same way. At once if absent."
+        },
         "rate": {
           "$ref": "#/$defs/ChangedRate",
           "description": "What each link carries in each direction after `change_limits`: a rate, a share of the usual one, such as\n\"50%\", or `none`. As before if absent."
@@ -2904,7 +3549,11 @@
         "server": {
           "$ref": "#/$defs/Name",
           "default": "internet",
-          "description": "The server that has to answer a `ping`, by its name in `servers`. If absent, `internet`."
+          "description": "The server that has to answer a `ping`, or with which phones exchange the traffic of\n`change_traffic`, by its name in `servers`. If absent, `internet`."
+        },
+        "serving_priority": {
+          "$ref": "#/$defs/ServingPriority",
+          "description": "When it is the turn of that traffic in a full cell after `change_policy`. The lowest number goes first. As\nbefore if absent."
         },
         "session": {
           "default": 1,
@@ -2967,6 +3616,10 @@
           "minItems": 1,
           "type": "array",
           "uniqueItems": true
+        },
+        "traffic": {
+          "$ref": "#/$defs/NewTraffic",
+          "description": "What phones send and get after `change_traffic`: streams by name as in a group, or `none`."
         },
         "uplink": {
           "$ref": "#/$defs/ChangedRate",
@@ -3116,7 +3769,7 @@
       "properties": {
         "slow_down": {
           "$ref": "#/$defs/SlowDown",
-          "description": "Slower, until a new period begins or data is added."
+          "description": "Slower or less important, until a new period begins or data is added."
         }
       },
       "required": [
@@ -3305,6 +3958,11 @@
       ],
       "type": "object"
     },
+    "TimeOfDay": {
+      "description": "A time of day, from \"00:00\" to \"23:59\".",
+      "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+      "type": "string"
+    },
     "TimeOrNone": {
       "anyOf": [
         {
@@ -3376,6 +4034,10 @@
           "type": "array",
           "uniqueItems": true
         },
+        "limits": {
+          "$ref": "#/$defs/UpfLimits",
+          "description": "What its links can carry, where that is not as in the section `limits`."
+        },
         "servers": {
           "description": "The servers that it reaches over N6, by the names in `servers`, and `internet` for the one that\nis always there. All if absent, and `[]` for none.",
           "items": {
@@ -3425,6 +4087,35 @@
           "type": "string"
         }
       ]
+    },
+    "UpfLimits": {
+      "additionalProperties": false,
+      "description": "What the links of this UPF can carry. What is absent is as in the section `limits`.",
+      "properties": {
+        "links": {
+          "$ref": "#/$defs/UpfLinks",
+          "description": "What its links can carry."
+        }
+      },
+      "type": "object"
+    },
+    "UpfLinks": {
+      "additionalProperties": false,
+      "properties": {
+        "n3": {
+          "$ref": "#/$defs/LinkLimits",
+          "description": "Its links to gNBs. What a gNB says about its `n3` itself counts first."
+        },
+        "n4": {
+          "$ref": "#/$defs/LinkLimits",
+          "description": "Its link to the SMF."
+        },
+        "n6": {
+          "$ref": "#/$defs/LinkLimits",
+          "description": "Its links to the servers."
+        }
+      },
+      "type": "object"
     },
     "UserPlaneChange": {
       "additionalProperties": false,
@@ -3601,6 +4292,10 @@
       "format": "uint64",
       "minimum": 0,
       "type": "integer"
+    },
+    "starts_at": {
+      "$ref": "#/$defs/TimeOfDay",
+      "description": "The time of day at the start of the run, such as \"06:00\". Only `habits` with several parts of the day\nneed it. Steps count from the start of the run anyway."
     },
     "stop": {
       "$ref": "#/$defs/StopFile",

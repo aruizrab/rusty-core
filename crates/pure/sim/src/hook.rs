@@ -37,12 +37,13 @@ pub trait Hook<N: Node>: Clone + Serialize + DeserializeOwned {
     /// A message leaves its sender at `at`, which is later than now if a fault delays it. The answer
     /// is when it arrives. `None` keeps it: it either comes back through [`Hook::release`], or is lost.
     ///
-    /// The usual answer is that it arrives at `at`.
+    /// The usual answer is that it arrives at `at`. It can depend on the state of the nodes.
     fn leave(
         &mut self,
         _now: Time,
         at: Time,
         carried: Carried<N::Message>,
+        _nodes: &dyn Nodes<N>,
         _reports: &mut Reports<'_, N::Event>,
     ) -> Option<(Time, Carried<N::Message>)> {
         Some((at, carried))
@@ -70,6 +71,7 @@ pub trait Hook<N: Node>: Clone + Serialize + DeserializeOwned {
     fn release(
         &mut self,
         _now: Time,
+        _nodes: &dyn Nodes<N>,
         _reports: &mut Reports<'_, N::Event>,
     ) -> Option<Released<N::Message>> {
         None
@@ -108,6 +110,12 @@ pub trait Hook<N: Node>: Clone + Serialize + DeserializeOwned {
     /// [`Ctx::is_off`](rusty_core_node::Ctx::is_off). Messages still reach it.
     fn is_silent(&self, _node: NodeId) -> bool {
         false
+    }
+
+    /// How much weaker than usual this node sends now, in hundredths of a dB. Another node can ask this with
+    /// [`Ctx::weaker_by`](rusty_core_node::Ctx::weaker_by).
+    fn weaker_by(&self, _now: Time, _node: NodeId) -> u16 {
+        0
     }
 
     /// How many messages it keeps.
@@ -283,6 +291,13 @@ pub enum Incident<N: Node> {
     /// It was off, and starts from the state given here, as after [`Incident::Restart`]. Nothing happens
     /// if it is on.
     Start(N),
+    /// Its signal gets weaker, or as strong as before. This only says so: [`Hook::weaker_by`] has to know it.
+    Weaken {
+        /// How much weaker than usual it is in the end, in hundredths of a dB.
+        by: u16,
+        /// How long that takes, in a straight line.
+        over: Duration,
+    },
     /// Its connection to another node is lost, and with it all messages between the two that
     /// are under way. The node gets a message that says so, in the name of the other, unless it is off.
     Disconnect {

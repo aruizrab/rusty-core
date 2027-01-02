@@ -2,16 +2,16 @@
 
 use std::time::Duration;
 
-use rusty_core_codec::session::{BitRate, FiveQi};
+use rusty_core_codec::session::{BitRate, FiveQi, PriorityLevel};
 use rusty_core_types::{
-    Snssai, Tac,
+    Snssai, Tac, below,
     collections::{BTreeMap, BTreeSet},
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Action, Flow, FunctionLimits, LimitChange, Limited, MessageFault, Name, ProfileName, Scenario,
-    Span, Start, as_nanos, is_off, limits,
+    Action, Flow, FunctionLimits, LimitChange, Limited, LinkLimits, MessageFault, Name,
+    ProfileName, Scenario, Span, Start, as_nanos, chance, is_off, limits,
 };
 
 /// Something that happens, under its name in [`Scenario::timeline`].
@@ -80,6 +80,16 @@ pub enum What {
     /// These gNBs are off from one moment to the next. If the step is undone, they start again without
     /// their state.
     Fail(Who),
+    /// The signal of these gNBs gets weaker. If the step is undone, it gets as strong as before.
+    Weaken {
+        /// Which gNBs.
+        who: Who,
+        /// How much weaker than usual it is then.
+        by: Decibels,
+        /// How long that takes, in a straight line.
+        #[serde(serialize_with = "as_nanos")]
+        ramp: Duration,
+    },
     /// A slice is not there. No two steps take the same one away in the same place at the same
     /// time.
     WithdrawSlice(Withdrawal),
@@ -93,6 +103,42 @@ pub enum What {
     ChangeFlows(FlowChange),
     /// A cell or links carry something else. If several steps change the same number, the one that began last counts.
     ChangeLimits(LimitChange),
+}
+
+/// How much weaker something gets, in whole dB, or a range from which the seed draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Decibels {
+    /// The least.
+    pub from: u8,
+    /// The same, or what it always stays below.
+    pub to: u8,
+}
+
+impl Decibels {
+    /// Always so much.
+    #[must_use]
+    pub const fn fixed(number: u8) -> Self {
+        Self {
+            from: number,
+            to: number,
+        }
+    }
+
+    /// So much from the first up to the second.
+    #[must_use]
+    pub const fn between(from: u8, to: u8) -> Self {
+        Self { from, to }
+    }
+
+    /// What the seed draws for this step, in hundredths of a dB. See [`Span::draw`].
+    #[must_use]
+    pub fn draw(self, purpose: &str, seed: u64, step: &str) -> u16 {
+        let [from, to] = [self.from, self.to].map(|number| u64::from(number) * 100);
+        let bits = chance::bits(&format!("step {step}/{purpose}"), seed, &"all");
+        let drawn = from + below(to.saturating_sub(from), bits);
+        u16::try_from(drawn).unwrap_or(u16::MAX)
+    }
 }
 
 /// Who does a step. They are chosen when it begins, and have to fit to everything here.
@@ -195,6 +241,9 @@ pub struct PolicyChange {
     /// How its traffic is treated.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub five_qi: Option<FiveQi>,
+    /// When it is its turn in a full cell.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub serving_priority: Option<PriorityLevel>,
 }
 
 /// What all data sessions of a phone may use together instead. What is absent stays as it is.
@@ -275,6 +324,7 @@ impl Step {
             | What::Restart(_)
             | What::Disconnect(_)
             | What::Fail(_)
+            | What::Weaken { .. }
             | What::ChangeLimits(_) => true,
             What::Phones { .. }
             | What::HandOver { .. }
@@ -336,7 +386,15 @@ impl Scenario {
         let own = self.gnbs.values().filter_map(|gnb| gnb.limits.as_ref());
         let mut limits = own.chain([&self.limits.all]);
         limits.any(Limited::limits_something)
+            || self.links_of_upfs().any(LinkLimits::limits_something)
             || (self.limits.functions.values()).any(FunctionLimits::limits_something)
+    }
+
+    /// What the links of UPFs with limits of their own can carry. What a gNB says about them is among its own limits.
+    fn links_of_upfs(&self) -> impl Iterator<Item = &LinkLimits> {
+        let upfs = self.network.upfs.values();
+        let own = upfs.filter_map(|upf| upf.limits.as_ref());
+        own.flat_map(|own| own.links.values())
     }
 
     /// How long it can take, because of short [delays](crate::LinkLimits::delay), until everything is done that follows
@@ -354,7 +412,8 @@ impl Scenario {
             What::ChangeLimits(change) => change.new_delay(),
             _ => None,
         });
-        limits::settles_within(usual.chain(new))
+        let of_upfs = self.links_of_upfs().filter_map(|link| link.delay);
+        limits::settles_within(usual.chain(of_upfs).chain(new))
     }
 
     /// How the recording calls each step, at the place of its number.

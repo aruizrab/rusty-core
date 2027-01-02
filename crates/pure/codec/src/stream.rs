@@ -147,6 +147,35 @@ impl Stream {
         Duration::from_nanos(nanos)
     }
 
+    /// The place before the first burst that is not before `now`, after all that would have come from this
+    /// place on, and whether that is it. Looks at no more bursts than [`Schedule::AT_ONCE`] in one go, if
+    /// the time between them is random.
+    #[must_use]
+    pub fn skip(&self, key: Key, mut place: Place, now: Duration) -> (Place, bool) {
+        for _ in 0..Schedule::AT_ONCE {
+            let at = place.at.saturating_add(self.wait(key, place.burst));
+            if at >= now {
+                return (place, true);
+            }
+            place = Place {
+                burst: place.burst.saturating_add(1),
+                at,
+            };
+            if let Random::Fixed(every) = self.every {
+                let every = u128::from(every.max(1));
+                let missed = now.saturating_sub(at).as_nanos().saturating_sub(1) / every;
+                let nanos = u64::try_from(missed.saturating_mul(every)).unwrap_or(u64::MAX);
+                let missed = u64::try_from(missed).unwrap_or(u64::MAX);
+                let place = Place {
+                    burst: place.burst.saturating_add(missed),
+                    at: at.saturating_add(Duration::from_nanos(nanos)),
+                };
+                return (place, true);
+            }
+        }
+        (place, false)
+    }
+
     /// At least one nanosecond, because time could stand still without any.
     fn every(&self, key: Key, burst: u64) -> u64 {
         self.every.draw(key.bits(Purpose::Every, burst)).max(1)
@@ -191,6 +220,16 @@ pub struct Schedule {
     pub real: bool,
     /// The [number](crate::load::LoadPacket::number) of its first packet.
     pub number: u64,
+    /// The number of the next burst, so that a stream can go on where it would be by now. `start` is
+    /// then the time of the burst before it.
+    pub burst: u64,
+    /// Counts the orders for this turn of the stream. A later one replaces those before it, for example
+    /// to end the stream.
+    pub revision: u64,
+    /// Whether it is a habit of the phone. Then it goes on as planned whatever delayed the order, so that is not
+    /// the cause of its bursts.
+    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+    pub is_habit: bool,
 }
 
 impl Schedule {
@@ -250,18 +289,46 @@ impl Schedule {
         (all, Some(place))
     }
 
-    /// The place before the first burst.
+    /// Counts the bursts from this place on that have the first so many packets, but no more bursts than
+    /// [`AT_ONCE`](Self::AT_ONCE), if they are not all alike.
+    #[must_use]
+    pub fn count_packets(&self, place: Place, packets: u64) -> Amount {
+        let bursts = (place.burst..=u64::MAX).take(Self::AT_ONCE);
+        let mut all = Amount::default();
+        for burst in bursts {
+            let Some(burst) = self.stream.downlink(self.key, burst) else {
+                break;
+            };
+            let amount = burst.amount();
+            if self.stream.downlink.is_some_and(Size::is_fixed)
+                && matches!(self.stream.every, Random::Fixed(_))
+            {
+                let bursts = packets.div_ceil(amount.packets.max(1));
+                return Amount {
+                    packets: amount.packets.saturating_mul(bursts),
+                    octets: amount.octets.saturating_mul(bursts),
+                };
+            }
+            if all.packets >= packets {
+                break;
+            }
+            all = all.plus(amount);
+        }
+        all
+    }
+
+    /// The place before its next burst.
     #[must_use]
     pub const fn beginning(&self) -> Place {
         Place {
-            burst: 0,
+            burst: self.burst,
             at: self.start,
         }
     }
 }
 
 /// How far somebody has come in a [`Schedule`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Place {
     /// The number of the next burst.
     pub burst: u64,
@@ -306,7 +373,7 @@ impl Order {
             (2, rate, Random::Fixed(0)) => Size::Rate(rate),
             _ => return None,
         };
-        let schedule = Schedule {
+        let mut schedule = Schedule {
             stream: Stream {
                 every,
                 first,
@@ -320,12 +387,26 @@ impl Order {
             start: Duration::from_nanos(reader.number()?),
             until: Duration::from_nanos(reader.number()?),
             number: reader.number()?,
-            real: match reader.octet()? {
-                0 => false,
-                1 => true,
-                _ => return None,
-            },
+            real: false,
+            burst: 0,
+            revision: 0,
+            is_habit: false,
         };
+        (schedule.real, schedule.is_habit) = match reader.octet()? {
+            0 => (false, false),
+            1 => (true, false),
+            2 => (false, true),
+            3 => (true, true),
+            _ => return None,
+        };
+        if !reader.0.is_empty() {
+            schedule.burst = reader.number()?;
+            schedule.revision = reader.number()?;
+            if (schedule.burst, schedule.revision) == (0, 0) {
+                // There is only one way to write each order.
+                return None;
+            }
+        }
         (reader.0.is_empty() && Schedule::allows(every)).then_some(Self {
             source,
             destination,
@@ -347,8 +428,11 @@ impl Order {
             until,
             real,
             number,
+            burst,
+            revision,
+            is_habit,
         } = self.schedule;
-        let mut data = Vec::with_capacity(150);
+        let mut data = Vec::with_capacity(170);
         write_random(stream.every, &mut data);
         let (kind, nanos) = match stream.first {
             First::Every => (0, 0),
@@ -370,7 +454,10 @@ impl Order {
         let [start, until] =
             [start, until].map(|time| u64::try_from(time.as_nanos()).unwrap_or(u64::MAX));
         write([key.stream, key.turn, start, until, number], &mut data);
-        data.push(real.into());
+        data.push(u8::from(real) | u8::from(is_habit) << 1);
+        if (burst, revision) != (0, 0) {
+            write([burst, revision], &mut data);
+        }
         let packet = Datagram {
             source: self.source,
             destination: self.destination,
@@ -379,6 +466,7 @@ impl Order {
         IpPacket {
             octets: packet.encode().expect("an order is short"),
             stands_for: None,
+            departure: None,
         }
     }
 }
@@ -473,6 +561,9 @@ mod tests {
             until: Duration::from_secs(60),
             real: true,
             number: 0x1112_1314_1516,
+            burst: 0,
+            revision: 0,
+            is_habit: false,
         }
     }
 
@@ -516,9 +607,15 @@ mod tests {
                         uplink: None,
                         downlink: Some(size),
                     });
-                    let packet = order.encode();
-                    assert_eq!(Order::decode(&packet.octets), Some(order));
-                    assert_eq!(packet.octets.len(), 28 + 25 + 9 + 51 + 41);
+                    for (real, is_habit) in
+                        [(false, false), (true, false), (false, true), (true, true)]
+                    {
+                        let mut order = order;
+                        (order.schedule.real, order.schedule.is_habit) = (real, is_habit);
+                        let packet = order.encode();
+                        assert_eq!(Order::decode(&packet.octets), Some(order));
+                        assert_eq!(packet.octets.len(), 28 + 25 + 9 + 51 + 41);
+                    }
                 }
             }
         }

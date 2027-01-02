@@ -18,7 +18,7 @@ impl Simulation {
     /// connected to the core, a phone or data session that is not registered or open and
     /// should be, or the other way around, a phone that got more or fewer answers to its
     /// pings than it should, or one that did not get all the traffic that it asked for, except
-    /// what was lost while it went to another gNB or slept, or was at one that its UPF does not reach. If
+    /// what was lost while it went to another gNB, slept or had just opened its data session, or was at one that its UPF does not reach. If
     /// the list is empty, the run was a success.
     #[must_use]
     pub fn outcome(&self) -> (Totals, Vec<String>) {
@@ -113,6 +113,51 @@ fn missing_neighbors(simulation: &Simulation, id: NodeId, gnb: &Gnb) -> Option<S
     (!missing.is_empty()).then(|| missing.join(", "))
 }
 
+/// Whether it is clear if this phone should be registered. Nobody can say when the core gives up one that hears no gNB,
+/// also because that is off.
+fn is_predictable(simulation: &Simulation, (id, phone): (NodeId, &Phone)) -> bool {
+    let expected = simulation.expected();
+    let now = simulation.sim.now();
+    let may_still_register = !phone.is_registered() && expected.absences.was_away_lately(id, now);
+    phone.is_in_reach() && !may_still_register && !expected.unpredictable.contains(&id)
+}
+
+/// What is wrong if a phone is registered although it should not be, or the other way round.
+fn wrong_registration(
+    simulation: &Simulation,
+    (id, phone): (NodeId, &Phone),
+    (is_registered, is_predictable): (bool, bool),
+) -> Option<String> {
+    let expected = simulation.expected();
+    let problem = match (is_registered, expected.registered.contains(&id)) {
+        // That is certain, whatever else it was told, and also if its gNB is off.
+        _ if !phone.is_in_reach() && expected.is_awaited(id) => {
+            "never had a network, because it heard no gNB that it may use"
+        }
+        _ if !is_predictable => return None,
+        (false, true) if phone.is_registered() => "is not registered in the core any more",
+        (false, true) => "is not registered",
+        (true, false) => "is registered",
+        (true, true) | (false, false) => return None,
+    };
+    Some(format!("{} {problem}", name(&simulation.names, id)))
+}
+
+/// What is wrong if a phone has more or fewer answers to its pings than it should.
+fn wrong_answers(simulation: &Simulation, (id, phone): (NodeId, &Phone)) -> Option<String> {
+    let expected = simulation.expected();
+    let answers = phone.answered_pings();
+    let wanted = expected.answered_pings.get(&id).copied().unwrap_or(0);
+    let waiting = phone.waiting_pings();
+    let excused = (expected.absences).excused_pings(id, waiting, simulation.sim.now());
+    let is_right = (wanted.saturating_sub(excused)..=wanted).contains(&answers);
+    let is_wrong = !is_right && !expected.uncounted_pings.contains(&id);
+    is_wrong.then(|| {
+        let name = name(&simulation.names, id);
+        format!("{name} has {answers} of {wanted} answers to its pings")
+    })
+}
+
 fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
     let Simulation { sim, names, .. } = simulation;
     let expected = simulation.expected();
@@ -139,20 +184,9 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                 totals.registered += u32::from(is_registered);
                 let is_settled = !expected.is_unsettled(id, now);
                 let is_counted = is_settled && !exchanging.contains(&id) && !expected.has_dropped;
-                // Nobody can say when the core gives up a phone that hears no gNB.
-                let own_gnb = phone.noticed_gnbs().next();
-                let has_cell = !own_gnb.is_some_and(|gnb| sim.is_off(gnb));
-                let is_predictable =
-                    has_cell && is_settled && !expected.unpredictable.contains(&id);
-                match (is_registered, expected.registered.contains(&id)) {
-                    _ if !is_predictable => {}
-                    (false, true) if phone.is_registered() => {
-                        failed.push(format!("{} is not registered in the core any more", name()));
-                    }
-                    (false, true) => failed.push(format!("{} is not registered", name())),
-                    (true, false) => failed.push(format!("{} is registered", name())),
-                    (true, true) | (false, false) => {}
-                }
+                let is_predictable = is_settled && is_predictable(simulation, (id, phone));
+                let state = (is_registered, is_predictable);
+                failed.extend(wrong_registration(simulation, (id, phone), state));
                 let open = phone.data_sessions().filter(|_| is_registered);
                 if !is_predictable {
                     sessions.extend(expected.sessions_of(id));
@@ -175,16 +209,14 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                         ));
                     }
                 }
-                let answers = phone.answered_pings();
-                totals.answers += answers;
-                let wanted = expected.answered_pings.get(&id).copied().unwrap_or(0);
+                totals.answers += phone.answered_pings();
+                totals.pings_not_sent += phone.pings_not_sent();
                 let may_lack_one = explained.between_gnbs.contains(&id);
-                let is_uncertain = may_lack_one || expected.uncounted_pings.contains(&id);
-                if is_counted && answers != wanted && !is_uncertain {
-                    let name = name();
-                    failed.push(format!(
-                        "{name} has {answers} of {wanted} answers to its pings"
-                    ));
+                if is_counted
+                    && !may_lack_one
+                    && let Some(problem) = wrong_answers(simulation, (id, phone))
+                {
+                    failed.push(problem);
                 }
                 let traffic = phone.traffic();
                 totals.add_traffic(&traffic);
@@ -209,6 +241,7 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
             | AnyNode::Nssf(_)
             | AnyNode::Pcf(_)
             | AnyNode::Eir(_)
+            | AnyNode::Nsacf(_)
             | AnyNode::Smf(_)
             | AnyNode::Upf(_)
             | AnyNode::DataNetwork(_) => {}
@@ -237,7 +270,7 @@ struct Explained {
     /// The phones that missed packets because they had just left for another gNB. These can be pings, but only with
     /// delays: without, none is on its way while a phone moves.
     between_gnbs: BTreeSet<NodeId>,
-    /// For phones that slept, by their address.
+    /// For phones that slept or had just opened their session, by their address.
     no_room: BTreeMap<Ipv4Addr, Amount>,
     /// The phones that were at a gNB that the UPF of their session does not reach.
     out_of_reach: BTreeSet<NodeId>,
@@ -387,13 +420,14 @@ pub struct Totals {
     lost: u64,
     /// Packets that waited at a gNB for phones that rested, or had no room there.
     lost_at_rest: u64,
-    /// Packets for phones that slept, when too many waited already.
+    /// Packets for phones that slept or had just opened their session, when too many waited already.
     no_room: u64,
     /// Phones that were at a gNB that the UPF of their session does not reach, and packets that they
     /// missed because of that.
     out_of_reach: u32,
     missed: u64,
     bursts_not_sent: u64,
+    pings_not_sent: u64,
 }
 
 impl Totals {
@@ -425,6 +459,7 @@ impl fmt::Display for Totals {
             out_of_reach,
             missed,
             bursts_not_sent,
+            pings_not_sent,
         } = self;
         write!(f, "{connected} of {gnbs} gNBs connected")?;
         if *phones > 0 {
@@ -460,7 +495,7 @@ impl fmt::Display for Totals {
         if *no_room > 0 {
             write!(
                 f,
-                ", {no_room} packets dropped because too many waited for phones that slept"
+                ", {no_room} packets dropped because too many waited for a phone in the UPF"
             )?;
         }
         if *out_of_reach > 0 {
@@ -474,6 +509,9 @@ impl fmt::Display for Totals {
         }
         if *bursts_not_sent > 0 {
             write!(f, ", {bursts_not_sent} bursts not sent")?;
+        }
+        if *pings_not_sent > 0 {
+            write!(f, ", {pings_not_sent} pings not sent")?;
         }
         Ok(())
     }

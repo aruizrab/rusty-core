@@ -4,6 +4,7 @@
 //! - [`namf`]: what the SMF asks the AMF (TS 29.518).
 //! - [`nausf`]: what the AMF asks the AUSF (TS 29.509).
 //! - [`neir`]: what the AMF asks the equipment identity register (TS 29.511).
+//! - [`nnsacf`]: what the AMF and the SMF ask the NSACF about slices with limits (TS 29.536).
 //! - [`nnssf`]: what the AMF asks the NSSF, and what the NSSF tells the AMF about the slices of
 //!   an area (TS 29.531).
 //! - [`npcf`]: what the SMF asks the PCF, and what the PCF tells the SMF when the policy for a
@@ -23,20 +24,52 @@
 //!
 //! [`HideKeys`]: rusty_core_node::HideKeys
 
+/// Lets a [`Message`](nudm::Message) carry [`OverloadControl`] if it is an answer.
+macro_rules! tells_overload {
+    (answers: $($answer:ident)*; others: $($other:ident)*;) => {
+        impl Message {
+            /// What the function that sent this says about how much it has to do.
+            #[must_use]
+            pub const fn overload(&self) -> Option<$crate::sbi::OverloadControl> {
+                match self {
+                    $(Self::$answer(response) => response.overload,)*
+                    $(Self::$other(_) => None,)*
+                }
+            }
+
+            /// Lets an answer say how much its sender has to do. Requests say nothing about it here.
+            #[must_use]
+            pub const fn telling(
+                mut self,
+                overload: Option<$crate::sbi::OverloadControl>,
+            ) -> Self {
+                match &mut self {
+                    $(Self::$answer(response) => response.overload = overload,)*
+                    $(Self::$other(_) => {})*
+                }
+                self
+            }
+        }
+    };
+}
+
 mod answered;
 pub mod namf;
 pub mod nausf;
 pub mod neir;
+pub mod nnsacf;
 pub mod nnssf;
 pub mod npcf;
 pub mod nsmf;
 pub mod nudm;
+mod overload;
 mod recovery;
 mod slices;
 
 use core::fmt;
 
 pub use answered::{AnsweredRequests, Arrival};
+pub use overload::{OverloadControl, OwnOverload, PeerOverload, REDUCTIONS, TELL_OTHERS, VALIDITY};
 pub use recovery::{Life, Peers, RecoveryTime};
 use rusty_core_types::{Suci, Supi};
 use serde::{Deserialize, Serialize};
@@ -71,10 +104,7 @@ impl<O: Operation> Request<O> {
     /// The response to this request.
     #[must_use]
     pub fn respond(&self, result: Result<O::Output, O::Error>) -> ResponseTo<O> {
-        Response {
-            id: self.id,
-            result,
-        }
+        Response::to(self.id, result)
     }
 }
 
@@ -83,8 +113,22 @@ impl<O: Operation> Request<O> {
 pub struct Response<T, E> {
     /// The request that this answers.
     pub id: RequestId,
+    /// That the function has too much to do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overload: Option<OverloadControl>,
     /// The outcome.
     pub result: Result<T, E>,
+}
+
+impl<T, E> Response<T, E> {
+    /// Answers the request with this number.
+    pub const fn to(id: RequestId, result: Result<T, E>) -> Self {
+        Self {
+            id,
+            overload: None,
+            result,
+        }
+    }
 }
 
 /// The response to a request for the operation `O`.
@@ -138,4 +182,12 @@ impl fmt::Debug for Challenge {
         let [rand, autn] = [self.rand, self.autn].map(u128::from_be_bytes);
         write!(f, "Challenge {{ rand: {rand:032x}, autn: {autn:032x} }}")
     }
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes a reference"
+)]
+const fn is_false(it: &bool) -> bool {
+    !*it
 }

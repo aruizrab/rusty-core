@@ -5,7 +5,7 @@
 //! ([`Config::checks_senders`](crate::Config::checks_senders)) cannot tell such a gNB from a
 //! stranger yet. This way to solve it is our own.
 
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use core::time::Duration;
 
 use rusty_core_codec::{
@@ -76,6 +76,7 @@ impl Upf {
             packet: IpPacket {
                 octets: packet.octets.to_vec(),
                 stands_for: packet.stands_for.map(Example::at_once),
+                departure: packet.departure.copied().map(Box::new),
             },
         });
         let amount = packet.amount();

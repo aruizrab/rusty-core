@@ -18,6 +18,7 @@ rusty-core-gnb = { path = "../../pure/gnb" }
 rusty-core-limits = { path = "../../pure/limits" }
 rusty-core-node.workspace = true
 rusty-core-eir = { path = "../../pure/eir" }
+rusty-core-nsacf = { path = "../../pure/nsacf" }
 rusty-core-nssf = { path = "../../pure/nssf" }
 rusty-core-pcf = { path = "../../pure/pcf" }
 rusty-core-radio = { path = "../../pure/radio" }

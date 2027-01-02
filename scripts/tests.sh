@@ -89,7 +89,7 @@ milestones() { # text below the heading
 expect "milestones end at the next chapter" $'One: Text\nTwo: More' "$(milestones 'Intro\n\n### One\n\nText\n\n### Two\n\nMore\n')"
 expect "a relative link in a milestone is refused" refused "$(milestones '\n### One\n\n[here](x.md)\n')"
 expect "a file without milestones is refused" refused "$(milestones 'Intro\n')"
-expect "the milestones in the goals can be copied" 28 "$(scripts/sync-milestones.sh --print | wc -l)"
+expect "the milestones in the goals can be copied" 29 "$(scripts/sync-milestones.sh --print | wc -l)"
 # shellcheck disable=SC2317,SC2329 # The script under test calls it.
 gh() { # stands in for GitHub, which has the first milestone and one that is not in the file
   if [[ $* == *per_page* ]]; then
@@ -104,7 +104,7 @@ export calls
 export -f gh
 synced=$(GH_REPO=a/b scripts/sync-milestones.sh)
 unset -f gh
-expect "a milestone is updated if it exists and created if not" "1 -X PATCH repos/a/b/milestones/7,27 -X POST repos/a/b/milestones" \
+expect "a milestone is updated if it exists and created if not" "1 -X PATCH repos/a/b/milestones/7,28 -X POST repos/a/b/milestones" \
   "$(sort "$calls" | uniq -c | sed 's/^ *//' | paste -sd ,)"
 expect "a milestone that is not in the file is reported" "::warning::Old is not in docs/goals.md. Was it renamed there?" "$(grep :: <<<"$synced")"
 rm "$goals" "$calls"
@@ -183,12 +183,12 @@ expect "and one that it sets, once it is set" "wrote;checked" "$(tracked set sta
 expect "but not a closed issue" "" "$(tracked clear "")"
 expect "a check that fails does not fail tracking" "wrote;checked" "$(broken=1 tracked set status:in-review)"
 
-# scripts/prepare-release.sh changes it in all of them.
+# scripts/set-version.sh changes it in all of them.
 named() { grep --only-matching --with-filename --extended-regexp '(tag=|rusty-core:|rusty-core/blob/)v[0-9.]+' "$@" | sed -E 's/:.*v/ v/' | sort -u; }
 version=$(sed -nE 's/^tag=(v[0-9.]+).*/\1/p' docs/quick-start.md)
 expect "the pages that say how to get a release name the same one" "deploy/batch/job.yaml $version,docs/README.md $version,docs/container.md $version,docs/quick-start.md $version,site/index.html $version" \
   "$(named deploy/batch/job.yaml docs/README.md docs/quick-start.md docs/container.md site/index.html | paste -sd ,)"
-# prepare-release.sh changes the address of such a link, but not its text.
+# set-version.sh changes the address of such a link, but not its text.
 expect "no link to the documentation of a release has the version in its text" "" \
   "$(grep -nE '(\[[^]]*v[0-9][^]]*\]\([^)]*|href="[^"]*)/blob/v[^)"]*/docs/[^)"]*(\)|"[^>]*>[^<]*v[0-9])' README.md docs/README.md docs/quick-start.md docs/container.md site/index.html || true)"
 expect "so does the readme" "$version" "$(sed -nE 's/^tag=(v[0-9.]+).*/\1/p' README.md | sort -u)"
@@ -210,7 +210,7 @@ expect "one that only uses a release is not" "" "$(builds "$page")"
 rm "$page"
 mapfile -t pages < <(sed -n '/^## Use it$/,/^## Understand it$/ s,^- \[[^]]*\](\([a-z-]*\.md\)).*,docs/\1,p' docs/README.md)
 expect "the guides for users build nothing, except in these sections" \
-  "docs/ai-agents.md: Build it from a clone,docs/browser.md: Build it,docs/performance.md: Repeat it,docs/performance.md: Phones that move,docs/performance.md: Packets of phones in real networks,docs/container.md: Build it yourself" \
+  "docs/ai-agents.md: Build it from a clone,docs/browser.md: Build it,docs/performance.md: Repeat it,docs/performance.md: Phones that move,docs/performance.md: With limits,docs/performance.md: Packets of phones in real networks,docs/container.md: Build it yourself" \
   "$(builds README.md "${pages[@]}")"
 
 guide=$(mktemp)
@@ -309,17 +309,57 @@ notes() { # version
   echo refused
 }
 printf '%s\n' '# Changelog' '## [Unreleased]' '- Later' '' '## [1.1.0] - 2027-02-01' '' 'Text that' 'wraps.' '' \
-  '### Added' '' '- One [file](docs/a.md)' '  and [more](docs/b.md#c), [web](https://example.com/x).' '- Two' '' \
-  '## [1.0.0]' '- No date' '## [0.9.0] - 2027-01-01' '### Added' '[1.1.0]: https://example.com' >"$specs/changelog.md"
+  '### Added' '' '- One [file](docs/a.md)' '  and [more](docs/b.md#c), [web](https://example.com/x).' '- Two' \
+  '  that runs' '' '  ```sh' '  one' '    two' '' '  # three' \
+  '  [0-9](\.[0-9])' '  ```` ' '  and goes' '  on.' '' \
+  '- ```sh' '  one' '  two' '      ```' "  \` \` \`" '  [0-9](a)' '  ```' '- One [file](docs/a.md)' '  more' '' \
+  '~~~~' a '~~~' b b '~~~~' '- Three' '````' '```' c c '````' '~~~' d '~~~' \
+  '## [1.0.0]' '- No date' '## [0.9.1] - 2027-01-02' '- One' '  ```sh' '  two' '## [0.9.0] - 2027-01-01' '### Added' '[1.1.0]: https://example.com' >"$specs/changelog.md"
 files=https://github.com/aruizrab/rusty-core/blob/v1.1.0
+space=' '
 expect "release notes are unwrapped, with links that work" "Text that wraps.
 
 ### Added
 
 - One [file]($files/docs/a.md) and [more]($files/docs/b.md#c), [web](https://example.com/x).
-- Two" "$(notes 1.1.0)"
+- Two that runs
+
+  \`\`\`sh
+  one
+    two
+
+  # three
+  [0-9](\.[0-9])
+  \`\`\`\`$space
+  and goes on.
+
+- \`\`\`sh
+  one
+  two
+      \`\`\`
+  \` \` \`
+  [0-9](a)
+  \`\`\`
+- One [file]($files/docs/a.md) more
+
+~~~~
+a
+~~~
+b
+b
+~~~~
+- Three
+\`\`\`\`
+\`\`\`
+c
+c
+\`\`\`\`
+~~~
+d
+~~~" "$(notes 1.1.0)"
 expect "a release without a date is refused" refused "$(notes 1.0.0)"
 expect "a release without changes is refused" refused "$(notes 0.9.0)"
+expect "a release with a block of code that does not end is refused" refused "$(notes 0.9.1)"
 expect "a release that the changelog does not have is refused" refused "$(notes 1.1)"
 
 expect "the entries for the next release can go into the changelog" "" "$(scripts/changelog-entries.sh 2>&1 >/dev/null)"
@@ -524,7 +564,7 @@ esac
 EOF
 git init --quiet --initial-branch=main due
 mkdir due/scripts
-cp "$root/scripts/release-due.sh" "$root/scripts/track-issue.sh" due/scripts/
+cp "$root/scripts/release-due.sh" "$root/scripts/commits-since.sh" "$root/scripts/track-issue.sh" due/scripts/
 landed() { # title, days ago
   local date
   date="$(date --utc --date="$2 days ago 1 minute ago" +%FT%TZ)"
@@ -533,6 +573,7 @@ landed() { # title, days ago
 due() { # open issues
   echo "$1" >issues
   : >calls
+  git -C due update-ref refs/remotes/origin/main main
   PATH=$repo/bin:$PATH ANSWERS=$repo GH_REPO=o/r due/scripts/release-due.sh >log 2>&1 || echo failed
   head -n 1 calls
 }
@@ -563,6 +604,16 @@ expect "it lists what waits" "refactor(sim)!: change a file,feat!: change more,f
   "$(written .body | sed -n 's/^- [0-9-]*: //p' | paste -sd ,)"
 expect "it has the labels of a complete issue" "type:chore status:ready priority:high area:ci" "$(written '.labels | join(" ")')"
 expect "an issue that is open is kept current" "api --silent -X PATCH repos/o/r/issues/7 --input -" "$(due "$due_issue")"
+git -C due reset --quiet --hard v0.1.0
+git -C due switch --quiet --create release
+landed 'feat: picked (#5) (#6)' 3
+git -C due tag --force v0.1.0 >/dev/null # The release came from a branch.
+git -C due switch --quiet main
+landed 'feat: picked (#5)' 4
+expect "a feature that was picked into the release does not wait for one" "$close_due" "$(due "$due_issue" >/dev/null; tail -n 1 calls)"
+landed 'feat: too late for it (#7)' 3
+due "$due_issue" >/dev/null
+expect "what landed beside it does" "feat: too late for it (#7)" "$(written .body | sed -n 's/^- [0-9-]*: //p')"
 git -C due tag --delete v0.1.0 >/dev/null
 expect "without the tag of the release, it fails and closes nothing" failed "$(due "$due_issue")"
 

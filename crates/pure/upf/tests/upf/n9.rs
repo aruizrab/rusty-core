@@ -12,9 +12,9 @@ use rusty_core_codec::{
         OuterHeaderCreation, PdrId, Seid, SessionDeletionRequest, SessionEstablishmentRequest,
         SourceInterface, Tunnel, delivery::Datagram,
     },
-    traffic::TunnelDatagram,
+    traffic::{Departure, TunnelDatagram},
 };
-use rusty_core_node::{Input, NodeId};
+use rusty_core_node::{Input, NodeId, Time};
 use rusty_core_types::Teid;
 use rusty_core_upf::{DropReason, Event, Message, Role, Timer};
 
@@ -265,7 +265,13 @@ fn a_packet_that_comes_early_goes_on_in_its_flow() {
         bench,
     };
     let packet = data(upf.tunnel, uplink_flow(9), &from_phone());
-    assert_eq!(upf.n3(packet), []);
+    // When it left the phone goes on with it.
+    let datagram = |octets| TunnelDatagram {
+        departure: Some(Box::new(noted(GNB))),
+        ..TunnelDatagram::new(octets)
+    };
+    let message = Message::N3(datagram(packet));
+    assert_eq!(upf.bench.input(Input::Message { from: GNB, message }), []);
     upf.has_kept(from_phone().len());
 
     let there = with(new_forwarding(), |it| {
@@ -280,7 +286,10 @@ fn a_packet_that_comes_early_goes_on_in_its_flow() {
     let message = Message::N4(Datagram(octets));
     let sent = upf.bench.input(Input::Message { from: SMF, message });
     let on = data(Teid(AT_ANCHOR), uplink_flow(9), &from_phone());
-    assert!(sent.contains(&(ANCHOR, n9(on))), "{sent:?}");
+    assert!(
+        sent.contains(&(ANCHOR, Message::N9(datagram(on)))),
+        "{sent:?}"
+    );
 }
 
 /// What a packet says about the other direction means nothing.
@@ -425,4 +434,55 @@ fn asked(upf: &Running) -> u16 {
 
 fn delete(upf: &mut Running, id: Seid) {
     upf.bench.ask(SMF, Some(id), SessionDeletionRequest {});
+}
+
+fn noted(from: NodeId) -> Departure {
+    Departure::new(from, None, Time::from_nanos(7), None)
+}
+
+/// A simulation notes when a packet left the phone or the anchor. That holds until it arrives, also after it waited here.
+#[test]
+fn a_packet_under_way_keeps_its_departure() {
+    let (mut upf, for_phone) = passing();
+    let departures = |sent: Vec<(NodeId, Message)>| {
+        let sent = sent.into_iter().filter_map(|(_, message)| match message {
+            Message::N3(datagram) | Message::N9(datagram) => Some(datagram.departure),
+            _ => None,
+        });
+        sent.collect::<Vec<_>>()
+    };
+    let datagram = |octets, from| TunnelDatagram {
+        departure: Some(Box::new(noted(from))),
+        ..TunnelDatagram::new(octets)
+    };
+
+    let message = Message::N3(datagram(
+        data(upf.tunnel, uplink_flow(9), &from_phone()),
+        GNB,
+    ));
+    let sent = upf.bench.input(Input::Message { from: GNB, message });
+    assert_eq!(departures(sent), [Some(Box::new(noted(GNB)))]);
+
+    let container = PduSessionContainer::Downlink(Downlink::new(qfi(9)));
+    let back = data(for_phone, container, &to_phone());
+    let back = || Input::Message {
+        from: ANCHOR,
+        message: Message::N9(datagram(back.clone(), ANCHOR)),
+    };
+    let sent = upf.bench.input(back());
+    assert_eq!(departures(sent), [Some(Box::new(noted(ANCHOR)))]);
+    let change = |action, header| {
+        with(modification(), |request| {
+            let update = update_far(DOWNLINK.into(), header);
+            request.update_fars = vec![with(update, |far| far.action = Some(action))];
+        })
+    };
+    upf.bench.modify(upf.id, change(ApplyAction::BUFF, None));
+    assert_eq!(departures(upf.bench.input(back())), []);
+    let there = with(new_forwarding(), |it| it.outer_header = Some(to_gnb(5)));
+    let request = change(ApplyAction::FORW, Some(there));
+    let octets = upf.bench.encoded(Some(upf.id), request);
+    let message = Message::N4(Datagram(octets));
+    let sent = upf.bench.input(Input::Message { from: SMF, message });
+    assert_eq!(departures(sent), [Some(Box::new(noted(ANCHOR)))]);
 }

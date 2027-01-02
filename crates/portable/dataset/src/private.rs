@@ -57,6 +57,7 @@ impl Privacy {
             }
             // N4 and XnAP have no identities and no packets. Those of the other messages are text.
             Message::N2Lost
+            | Message::Overloaded(_)
             | Message::N3(_)
             | Message::N9(_)
             | Message::Xn(_)
@@ -66,6 +67,7 @@ impl Privacy {
             | Message::Namf(_)
             | Message::Nausf(_)
             | Message::Neir(_)
+            | Message::Nnsacf(_)
             | Message::Nnssf(_)
             | Message::Npcf(_)
             | Message::Nsmf(_)
@@ -313,6 +315,7 @@ mod tests {
         let packet = IpPacket {
             octets: vec![0xFF; 3],
             stands_for: None,
+            departure: None,
         };
         for message in [
             Message::N3(datagram()),

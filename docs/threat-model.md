@@ -191,7 +191,7 @@ missing.
 | An agent merges a mistake or a hidden weakness | Medium | **High** | An agent with no part in the work [reviews each change](review.md), but for the core, security and design usually on the author's model, so it may share its blind spots. GitHub demands that CI passes, which includes short fuzzing. The review and CodeQL are rules that agents follow | |
 | Someone takes over the maintainer's account | Low | **High** | Nobody can push to `main` without a pull request and passing checks. Published releases cannot be changed. An owner of the account can still switch both off | |
 | A pull request steals a secret or poisons a release | Medium | **High** | The repository has no stored secrets. Forks get a token that can only read, and a release uses no cache | |
-| Something unreviewed gets into a release | Low | **High** | A release commit changes only the version, also in the pages that say how to get it, the changelog and the skill made from the documentation, and a check with the scripts of `main` makes it again and compares. If a person or an agent pushes to it, a workflow of `main` closes it. CI must have passed on the code. The job that makes it has the token of its run, no stored secret. Only a run of the release workflow on `main` makes files that pass the check in the readme. It refuses a tag whose commit does not come from `main`, before anything of that commit runs. Agents may publish `0.x` after [a tested candidate](../GOVERNANCE.md#merging) and the same comparison before they approve its checks, and nobody else looks at the release then. What is in it was reviewed when it landed. An agent could also break these rules, because its access is the maintainer's | |
+| Something unreviewed gets into a release | Low | **High** | A release commit changes only the version, also in the pages that say how to get it, the changelog and the skill made from the documentation, and a check with the scripts of `main` makes it again and compares. If a person or an agent pushes to it, a workflow of `main` closes it. A release comes only from [a branch of its own](releasing.md#make-a-release), which can have only exact picks of commits that landed on `main`, each through a merged pull request, which scripts of `main` check before anything of it runs and before it is signed. The pull request that brings it back to `main` is made again and compared too. CI must have passed on the code. The job that makes it has the token of its run, no stored secret. Only a run of the release workflow on `main` makes files that pass the check in the readme. It refuses a tag whose commit does not come from such a branch, or for a candidate from `main`, before anything of that commit runs. Agents may publish `0.x` after [a tested candidate](../GOVERNANCE.md#merging) and the same comparison before they approve its checks, and nobody else looks at the release then. What is in it was reviewed when it landed. An agent could also break these rules, because its access is the maintainer's | |
 | A download was replaced | Low | **High** | Each file has signed provenance, which [the readme](../README.md#download-and-verify) shows how to check. The [container image](container.md#verify) has it too. Nobody is forced to. The [install script](install.md#what-is-checked) checks it by itself where the GitHub CLI is signed in, and says so where it cannot | |
 
 ## What remains
@@ -201,14 +201,18 @@ Nothing is planned against these, so far:
 - **A workflow on another branch.** Someone with write access can add a workflow that pushes to the release pull
   request. The workflow that closes it does not start for such a push. Its checks still wait for an approval, and
   the changed files show in it.
+- **A release branch that we did not make.** Someone with write access can create `release/<version>` with any commits and
+  workflows, as with any other branch. It can hold back every release until somebody deletes it. Nothing of it is signed,
+  because the scripts of `main` look at each of its commits.
 - **A release that we did not make.** Someone with write access can push a version tag with a workflow of its own, and
   publish other files on the releases page, or another container image under our name. They fail the checks that the
   readme and [container.md](container.md#verify) show, but files do not fail the one that the readme of v0.2.0 shows,
   and not everybody checks.
 - **An old release under a new name.** The check in the readme says that a file was made from `main`, not which release it
   is, so older files with known holes pass under a new name. `rusty-core --version` shows what they are. Someone with
-  write access can also tag a candidate on an old commit of `main`, and choose its number with other version tags.
-  Its code was reviewed and passed CI, but lacks later fixes, and it is signed as a candidate.
+  write access can also tag a candidate on any commit of `main` since the last release, and choose the number after
+  `-rc.`. Its code was reviewed and passed CI, but lacks later fixes, and it is signed as a candidate. An older
+  commit is refused. A made-up tag of an official version stops every release until somebody deletes it.
 - **One person and one account.** No second person approves anything, and agents share the account. The
   account should have two-factor authentication with a passkey or hardware key.
 - **Reviewers of the same kind.** Agents can share a blind spot. No outside audit is planned.

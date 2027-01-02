@@ -10,7 +10,7 @@ use std::fmt::Write;
 use std::time::Duration;
 
 use rusty_core_gnb as gnb;
-use rusty_core_node::{EventId, EventKind, FaultEffect, NodeId, Observer, RunEvent, Time};
+use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{
     AnyNode, Between, Event, LimitEvent, Message, Simulation, StepEvent, Timer,
@@ -77,6 +77,11 @@ impl Observer<AnyNode> for Log {
             )) => Some("called"),
             EventKind::Reported(Event::Step(StepEvent::Undone(_))) => Some("undone"),
             EventKind::Reported(Event::Limit(LimitEvent::SentAgain { .. })) => Some("sent again"),
+            EventKind::Input(Input::Message { message, .. })
+                if matches!(message.with_keys(), Message::Command(ue::Command::Register)) =>
+            {
+                Some("told to register")
+            }
             _ => None,
         };
         let what = what.map(str::to_owned);
@@ -165,6 +170,253 @@ fn associations(simulation: &Simulation) -> usize {
     gnbs.count()
 }
 
+/// When phones sent something of their traffic, dropped it, or told a host to begin with it, in milliseconds.
+#[derive(Default)]
+struct Bursts {
+    sent: Vec<u128>,
+    dropped: Vec<u128>,
+    ordered: Vec<u128>,
+}
+
+impl Observer<AnyNode> for Bursts {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        let at = event.time.since(Time::ZERO).as_millis();
+        match &event.kind {
+            EventKind::Reported(Event::Phone(ue::Event::BurstSent { .. })) => self.sent.push(at),
+            EventKind::Reported(Event::Phone(ue::Event::TrafficOrdered { .. })) => {
+                self.ordered.push(at);
+            }
+            EventKind::Reported(Event::Phone(ue::Event::BurstNotSent { reason, .. })) => {
+                assert_eq!(*reason, ue::SendFailure::NoCell);
+                self.dropped.push(at);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Without any gNB, a phone keeps only what it wanted to send in the last 1.5 seconds.
+#[test]
+fn traffic_does_not_pile_up_while_all_gnbs_are_off() {
+    let run = |every: &str, off: &str| {
+        let yaml = format!(
+            r#"
+format: 2
+seed: 1
+network: {{plmn: 999-70, slices: ["1"]}}
+gnbs:
+  gnb-1: {{id: 000001/24, tracking_area: "000001"}}
+  gnb-2: {{id: 000002/24, tracking_area: "000001"}}
+phones: {{}}
+groups:
+  one: {{count: 1, first_supi: imsi-999700000000001, gnbs: [gnb-1], open_session_after: 1s, traffic: {{app: {{every: {every}, uplink: {{packets: 1, octets: 100}}}}}}}}
+capture: {{interfaces: []}}
+stop: {{at: 60s}}
+timeline:
+  join: {{at: 1500ms, who: one, do: register}}
+  gone: {{at: 10s, for: {off}, who: [gnb-1, gnb-2], do: fail}}
+  ping: {{at: 20s, who: one, do: ping}}
+  late: {{at: 39800ms, who: one, do: ping, every: 30ms, times: 5}}
+"#
+        );
+        let mut simulation = ready(&yaml);
+        let mut bursts = Bursts::default();
+        let end = Time::ZERO.after(Duration::from_secs(60));
+        simulation.sim.run_until(end, &mut bursts);
+        let (totals, failed) = simulation.outcome();
+        assert_eq!(failed, [""; 0]);
+        let is_long = off == "30s";
+        let totals = totals.to_string();
+        assert_eq!(totals.contains(", 1 pings not sent"), is_long);
+        // The late ones are among the newest, however much waits.
+        let answered = if is_long { 5 } else { 6 };
+        let answered = format!(", {answered} pings answered");
+        assert!(totals.contains(&answered), "{totals}");
+        bursts
+    };
+    let bursts = run("1s", "30s");
+    // The link fails at 11 s.
+    let while_off = bursts
+        .sent
+        .iter()
+        .filter(|at| (11_000..40_000).contains(*at));
+    assert_eq!(while_off.count(), 0);
+    let first = bursts.sent.iter().find(|at| **at >= 40_000).unwrap();
+    let at_once = bursts.sent.iter().filter(|at| *at == first).count();
+    assert!((1..=2).contains(&at_once), "{:?}", bursts.sent);
+    // Each is dropped at its own time.
+    let (dropped, _) = bursts.dropped.as_chunks::<2>();
+    assert!(bursts.dropped.len() >= 26, "{:?}", bursts.dropped);
+    assert!(dropped.iter().all(|[one, next]| next - one == 1000));
+
+    // Nothing gets lost if a gNB is soon back.
+    assert_eq!(run("1s", "2s").dropped, [0; 0]);
+
+    // Only 32 can wait, with the five pings. The newest ones do.
+    let bursts = run("10ms", "30s");
+    let first = bursts.sent.iter().find(|at| **at >= 40_000).unwrap();
+    let last = bursts.dropped.last().unwrap();
+    let at_once = bursts.sent.iter().filter(|at| *at == first).count();
+    assert!((27..=28).contains(&at_once), "{at_once}");
+    // One is dropped whenever a new one comes, until a gNB is back.
+    assert!((39_900..=40_000).contains(last), "{last}");
+}
+
+/// Once a gNB is back, what waited goes out, however long the core needs for the connection.
+#[test]
+fn a_phone_is_patient_again_once_it_hears_a_gnb() {
+    let yaml = r#"
+format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1"]}
+limits: {links: {n2: {delay: 600ms}}}
+gnbs:
+  gnb-1: {id: 000001/24, tracking_area: "000001"}
+phones: {}
+groups:
+  one: {count: 1, first_supi: imsi-999700000000001, gnbs: [gnb-1], open_session_after: 5s}
+capture: {interfaces: []}
+stop: {at: 60s}
+timeline:
+  join: {at: 12s, who: one, do: register}
+  gone: {at: 30s, for: 2s, who: gnb-1, do: fail}
+  ping: {at: 31800ms, who: one, do: ping}
+"#;
+    let mut simulation = Simulation::new(&Scenario::parse(yaml).unwrap()).unwrap();
+    let end = Time::ZERO.after(Duration::from_secs(60));
+    simulation.sim.run_until(end, &mut ());
+    let totals = simulation.outcome().0.to_string();
+    assert!(totals.contains("1 pings answered"), "{totals}");
+}
+
+/// The phone tells the host as soon as there is a gNB, and not only ten seconds after it first wanted to.
+#[test]
+fn what_tells_a_host_to_begin_waits_for_as_long_as_it_takes() {
+    let news = "news: {every: 1s, downlink: {packets: 1, octets: 300}}";
+    let fast = "fast: {every: 2ms, uplink: {packets: 1, octets: 100}}";
+    for (at, traffic) in [
+        ("15s", news.to_owned()),
+        // With more bursts than can wait.
+        ("15s", format!("{news}, {fast}")),
+        // Only the newest of many changes still counts, and the others take no place from the ping.
+        ("15s, every: 100ms, times: 40", news.to_owned()),
+    ] {
+        let yaml = format!(
+            r#"
+format: 2
+seed: 1
+network: {{plmn: 999-70, slices: ["1"]}}
+gnbs:
+  gnb-1: {{id: 000001/24, tracking_area: "000001"}}
+phones:
+  phone-1: {{supi: imsi-999700000000001, gnbs: [gnb-1]}}
+capture: {{interfaces: []}}
+stop: {{at: 30s}}
+timeline:
+  join: {{at: 1s, who: phone-1, do: register}}
+  open: {{at: 2s, who: phone-1, do: open_session}}
+  gone: {{at: 10s, for: 10s, who: gnb-1, do: fail}}
+  old: {{at: 18400ms, who: phone-1, do: ping}}
+  ping: {{at: 18950ms, who: phone-1, do: ping}}
+  change: {{at: {at}, who: phone-1, do: change_traffic, traffic: {{{traffic}}}}}
+"#
+        );
+        let mut simulation = ready(&yaml);
+        let mut bursts = Bursts::default();
+        let end = Time::ZERO.after(Duration::from_secs(30));
+        simulation.sim.run_until(end, &mut bursts);
+        assert_eq!(bursts.ordered, [20_000], "{at}");
+        let totals = simulation.outcome().0.to_string();
+        let is_answered = totals.contains("1 pings answered");
+        assert_eq!(is_answered, !traffic.contains("fast"), "{totals}");
+    }
+}
+
+/// What a change of traffic leaves waiting counts with the rest, and hosts take no place from it.
+#[test]
+fn only_the_newest_wait_whatever_changes() {
+    let head = r#"
+format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1"]}
+gnbs:
+  gnb-1: {id: 000001/24, tracking_area: "000001"}
+phones:
+  phone-1: {supi: imsi-999700000000001, gnbs: [gnb-1]}
+capture: {interfaces: []}
+stop: {at: 30s}
+timeline:
+  join: {at: 1s, who: phone-1, do: register}
+  open: {at: 2s, who: phone-1, do: open_session}
+  gone: {at: 10s, for: 10s, who: gnb-1, do: fail}
+"#;
+    let run = |steps: &str| {
+        let mut simulation = ready(&format!("{head}{steps}"));
+        let mut bursts = Bursts::default();
+        let end = Time::ZERO.after(Duration::from_secs(30));
+        // It asserts that each was dropped because there was no gNB.
+        simulation.sim.run_until(end, &mut bursts);
+        (bursts, simulation.outcome().0.to_string())
+    };
+    let change = |name: &str, at: &str| {
+        let traffic = format!("{{{name}: {{every: 10ms, uplink: {{packets: 1, octets: 100}}}}}}");
+        format!("  {name}: {{at: {at}, who: phone-1, do: change_traffic, traffic: {traffic}}}\n")
+    };
+    for last in ["19500ms", "19900ms"] {
+        let steps = [
+            change("one", "18s"),
+            change("two", "19s"),
+            change("three", last),
+        ];
+        let (bursts, _) = run(&steps.concat());
+        let first = *bursts.sent.first().unwrap();
+        assert_eq!(first, 20_000);
+        let at_once = bursts.sent.iter().filter(|at| **at == first).count();
+        // One more may begin at that moment.
+        assert!((32..=33).contains(&at_once), "{last}: {at_once}");
+        // Each new one takes the place of an older one, so this goes on until the end.
+        assert!(bursts.dropped.last().unwrap() >= &19_980);
+    }
+    let stream =
+        |number| format!("s{number}: {{every: 1s, downlink: {{packets: 1, octets: 100}}}}");
+    let streams: Vec<_> = (1..=32).map(stream).collect();
+    let steps = format!(
+        "  many: {{at: 15s, who: phone-1, do: change_traffic, traffic: {{{}}}}}
+  pings: {{at: 19500ms, who: phone-1, do: ping, every: 100ms, times: 5}}\n",
+        streams.join(", ")
+    );
+    let (bursts, totals) = run(&steps);
+    assert_eq!(bursts.ordered, [20_000; 32]);
+    assert!(totals.contains(", 5 pings answered"), "{totals}");
+}
+
+/// However much else waits, the host still hears that it need not send any more, as soon as there is a gNB.
+#[test]
+fn bursts_do_not_push_out_the_end_of_a_stream() {
+    let yaml = r#"
+format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1"]}
+gnbs:
+  gnb-1: {id: 000001/24, tracking_area: "000001"}
+phones: {}
+groups:
+  one: {count: 1, first_supi: imsi-999700000000001, gnbs: [gnb-1], open_session_after: 500ms, traffic: {video: {every: 500ms, downlink: {packets: 2, octets: 500}}}}
+capture: {interfaces: []}
+stop: {at: 24s}
+timeline:
+  join: {at: 1s, who: one, do: register}
+  gone: {at: 10s, for: 10s, who: gnb-1, do: fail}
+  other: {at: 19900ms, who: one, do: change_traffic, traffic: {fast: {every: 2ms, uplink: {packets: 1, octets: 100}}}}
+"#;
+    let mut simulation = ready(yaml);
+    let end = Time::ZERO.after(Duration::from_secs(24));
+    simulation.sim.run_until(end, &mut ());
+    // Two came every half second from 2 s to 9.5 s, and the two of 20 s get lost.
+    let totals = simulation.outcome().0.to_string();
+    assert!(totals.contains(" and 32 received"), "{totals}");
+}
+
 const FAIL: &str = "gone: {at: 10s, for: 30s, who: gnb-1, do: fail}";
 
 #[test]
@@ -197,6 +449,22 @@ fn a_gnb_fails_and_starts_again() {
         ("started", "cell found"),
     ] {
         assert!(log.all_follow(from, what), "{what}");
+    }
+}
+
+/// Such a step has nothing to tell the gNB when it ends.
+#[test]
+fn a_step_that_changes_only_the_delay_does_not_start_a_gnb() {
+    for change in ["delay: 20ms", "downlink: 50Mbps", "queue: 9kB"] {
+        let slow = format!("slow: {{at: 20s, for: 5s, who: gnb-1, do: change_limits, {change}}}");
+        let larger = "larger: {at: 21s, who: gnb-1, do: change_limits, downlink: 60Mbps}";
+        let (_, log) = run(&[FAIL, &slow, larger]);
+        assert_eq!(log.times("gnb-1", "started"), [40_000], "{change}");
+        // No step tells it to register, as it would tell a phone that comes back.
+        let (_, log) = run(&[&slow, larger]);
+        assert_eq!(log.times("gnb-1", "started"), [0; 0], "{change}");
+        assert_eq!(log.times("phone-1", "told to register"), [1000]);
+        assert_eq!(log.times("gnb-1", "told to register"), [0; 0], "{change}");
     }
 }
 
@@ -371,7 +639,7 @@ format: 2
 seed: 1
 network: {plmn: 999-70, slices: ["1"]}
 limits:
-  functions: {amf: {at_once: 1, time: 1ms}}
+  functions: {amf: {at_once: 1, time: 1ms, back_off: none, ask_gnbs: none}}
 gnbs:
   town: {id: 000001/24, tracking_area: "000001"}
   village: {id: 000002/24, tracking_area: "000001"}
@@ -593,12 +861,14 @@ fn a_phone_that_rests_waits_until_the_core_has_accepted_the_gnb() {
         "gone: {at: 20s, for: 10s, who: gnb-1, do: fail}",
         "cut: {at: 25s, for: 20s, who: gnb-1, do: disconnect}",
         "ping: {at: 35s, who: phone-1, do: ping}",
+        "young: {at: 44s, who: phone-1, do: ping}",
     ];
     let (_, log) = run_in(&resting, &steps);
     assert_eq!(log.times("phone-1", "no cell"), [20_000]);
     // Nobody answers, so T319 expires.
     assert_eq!(log.times("phone-1", "not resumed"), [37_000]);
     assert_eq!(log.times("phone-1", "cell found"), [45_000]);
+    // Only the second one, because the first one has waited for too long.
     assert_eq!(log.times("phone-1", "answered"), [45_000]);
     assert_eq!(log.times("phone-1", "unexpected"), [0; 0]);
 }
@@ -780,7 +1050,7 @@ timeline:
     assert_eq!(way("  gone: {at: 5s, who: a-far, do: fail}\n"), usual);
 }
 
-/// gNBs fail, start again and lose their link at any time, while phones move and other parts of the
+/// gNBs fail, start again, get weak and lose their link at any time, while phones move and other parts of the
 /// core restart. Long after the last of it, everybody is served, and all agree about it.
 #[test]
 fn everybody_recovers() {
@@ -795,11 +1065,15 @@ fn everybody_recovers() {
                 1 => "middle",
                 _ => "east",
             };
-            let what = match random.below(7) {
+            let what = match random.below(9) {
                 0..3 => format!("for: {lasts}ms, who: {gnb}, do: fail"),
                 3 => format!("for: {lasts}ms, who: {gnb}, do: disconnect"),
                 4 => format!("who: {gnb}, do: restart"),
                 5 => format!("who: {gnb}, do: disconnect"),
+                6 => format!("for: {lasts}ms, who: {gnb}, do: weaken, by: 70"),
+                7 => format!(
+                    "for: {lasts}ms, who: {gnb}, do: weaken, by: {{from: 20, to: 90}}, ramp: 5s"
+                ),
                 _ => "who: amf, do: restart".to_owned(),
             };
             writeln!(steps, "  z-{number}: {{at: {at}ms, {what}}}").unwrap();
@@ -813,7 +1087,8 @@ fn everybody_recovers() {
         let yaml = yaml.replacen("seed: 1", &format!("seed: {seed}"), 1);
         // The AMF is so slow that it handles much only after a gNB has failed or started, and phones rest.
         let yaml = if seed % 2 == 0 {
-            let slow = "limits:\n  functions: {amf: {at_once: 1, time: 15ms}}\nnetwork:\n";
+            // It turns nobody away. Phones that it turns away stay away for longer than this lasts.
+            let slow = "limits:\n  functions: {amf: {at_once: 1, time: 15ms, back_off: none, ask_gnbs: none}}\nnetwork:\n";
             let rests = "\n    rest_after: 2s\n    tracking_area:";
             let yaml = yaml.replacen("network:\n", slow, 1);
             yaml.replace("\n    tracking_area:", rests)

@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use rusty_core_scenario::{Growth, OpenScenario, Problem, Scenario, What};
+use rusty_core_scenario::{Growth, OpenScenario, Problem, Scenario, Source, What};
 use rusty_core_types::collections::BTreeMap;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/mixed-group.yaml");
@@ -394,7 +394,7 @@ fn a_key_in_the_wrong_place_has_one_problem() {
         "count: 9, profile: [plain], real_packets: \"50%\"",
         &[(
             "\"50%\"",
-            "`real_packets` needs a profile with the key `traffic` in this group",
+            "`real_packets` needs a profile in this group that has `traffic`, also in one of its `behaviors`",
         )],
     );
 }
@@ -801,7 +801,7 @@ fn what_a_phone_drew_for_its_traffic_is_there() {
         let every = phone.values["traffic/chat/every"].as_u64().unwrap();
         assert!((1_000_000_000..=9_000_000_000).contains(&every));
         // It is what the phone does.
-        let streams = traffic.of_phone(1, phone.supi);
+        let streams = traffic.of_phone(Source::Own, 1, phone.supi);
         let chat = streams
             .into_iter()
             .find(|(name, ..)| name.as_str() == "chat");

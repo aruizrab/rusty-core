@@ -60,7 +60,11 @@ impl Observer<DataNetwork> for Log {
 
 fn packet(octets: Vec<u8>, stands_for: Option<Amount>) -> IpPacket {
     let stands_for = stands_for.map(Into::into);
-    IpPacket { octets, stands_for }
+    IpPacket {
+        octets,
+        stands_for,
+        departure: None,
+    }
 }
 
 /// What the data network does with a packet from this node.
@@ -220,6 +224,9 @@ fn order(phone: Ipv4Addr) -> Order {
             until: Duration::from_secs(21),
             real: true,
             number: 100,
+            burst: 0,
+            revision: 0,
+            is_habit: false,
         },
     }
 }

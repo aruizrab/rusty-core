@@ -34,9 +34,17 @@ pub const RETRIES: u8 = 5;
 /// and 2 seconds, and three times the longest.
 pub const GIVE_UP_AFTER: Duration = Duration::from_millis(12_500);
 
-/// How long an answer is kept for copies of its request. Our choice: twice as long as
-/// we try to deliver a request, because a peer may be more patient and the network slow.
-pub const ANSWER_LIFETIME: Duration = GIVE_UP_AFTER.saturating_mul(2);
+/// How long to wait at most for an answer while the peer answers others, as long as it is never silent for
+/// [`GIVE_UP_AFTER`]. Then it is not gone but has much to do, and will come to this one too. It can be silent for some
+/// seconds while it works off messages that need no answer, such as our answers to it. It is not asked again meanwhile,
+/// because that would only be more to do. TS 29.244 §6.4 leaves both times to us.
+pub const BUSY_FOR: Duration = Duration::from_secs(60);
+
+/// How long an answer is kept for copies of its request. A peer waits for at most the first two of these times for
+/// an answer, so no copy that it still sent within the third comes later than this after the first.
+pub const ANSWER_LIFETIME: Duration = BUSY_FOR
+    .saturating_add(LONGEST_PAUSE)
+    .saturating_add(GIVE_UP_AFTER);
 
 /// How many octets of answers and their requests are kept for each peer. Our choice:
 /// enough for more than 10,000 common session requests. If a peer sends more, copies of
@@ -73,6 +81,9 @@ pub struct Delivery<P> {
     next_sequence: u32,
     /// Requests without an answer, by sequence number.
     requests: BTreeMap<u32, Request<P>>,
+    /// When each peer last answered any of them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    answered: BTreeMap<NodeId, Time>,
     /// Answers for copies of requests, by peer.
     answers: BTreeMap<NodeId, Answers>,
 }
@@ -93,6 +104,7 @@ struct Request<P> {
     message_type: u8,
     datagram: Datagram,
     purpose: P,
+    since: Time,
     retries: u8,
     timer: TimerId,
 }
@@ -157,6 +169,7 @@ impl<P> Default for Delivery<P> {
         Self {
             next_sequence: 0,
             requests: BTreeMap::new(),
+            answered: BTreeMap::new(),
             answers: BTreeMap::new(),
         }
     }
@@ -203,6 +216,7 @@ impl<P> Delivery<P> {
             message_type,
             datagram,
             purpose,
+            since: ctx.now(),
             retries: 0,
             timer: ctx.set_timer(ANSWER_TIMEOUT, Unanswered(sequence).into()),
         };
@@ -210,7 +224,8 @@ impl<P> Delivery<P> {
         Ok(())
     }
 
-    /// Sends a request again, or gives it up and returns who did not answer what.
+    /// Sends a request again, or gives it up and returns who did not answer what. After the last try, it only waits
+    /// as long as the peer answers others, see [`BUSY_FOR`].
     pub fn expired<N: Endpoint>(
         &mut self,
         timer: Unanswered,
@@ -224,6 +239,13 @@ impl<P> Delivery<P> {
             ctx.send(request.to, request.datagram.clone().into());
             let pause = LONGEST_PAUSE.min(ANSWER_TIMEOUT * (1 << request.retries));
             request.timer = ctx.set_timer(pause, timer.into());
+            return None;
+        }
+        let now = ctx.now();
+        let last = self.answered.get(&request.to);
+        let is_busy = last.is_some_and(|&last| now.since(last) < GIVE_UP_AFTER);
+        if is_busy && now.since(request.since) < BUSY_FOR {
+            request.timer = ctx.set_timer(LONGEST_PAUSE, timer.into());
             return None;
         }
         let request = self.requests.remove(&sequence)?;
@@ -305,6 +327,11 @@ impl<P> Delivery<P> {
             response.map_or(Arrival::Discarded, Arrival::Unasked)
         };
         let Some(request) = self.requests.get(&sequence) else {
+            // It may answer a copy of a request that it has answered already. That shows too that it works. A
+            // stranger has answered nothing before.
+            if let Some(last) = self.answered.get_mut(&from) {
+                *last = ctx.now();
+            }
             return unasked(response);
         };
         let expected = match &response {
@@ -321,6 +348,7 @@ impl<P> Delivery<P> {
         };
         // One that cannot be read ends the request too (TS 29.244 §7.6.1).
         ctx.cancel_timer(request.timer);
+        self.answered.insert(from, ctx.now());
         let result = match response.map(|received| received.message.body) {
             Ok(Body::VersionNotSupportedResponse(_)) => Err(Failure::Version),
             Ok(body) => Ok(body),

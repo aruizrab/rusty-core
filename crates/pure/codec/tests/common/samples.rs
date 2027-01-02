@@ -8,8 +8,9 @@ use rusty_core_codec::{
     ngap, rrc,
     sbi::Challenge,
     session::{
-        Ambr, Arp, ArpPriority, BitRate, CheckedRate, CheckedRates, FiveQi, FlowRates, Protected,
-        Protection, SecurityPolicy, SessionType, SscMode, TrafficProtection,
+        Ambr, Arp, ArpPriority, BitRate, CheckedRate, CheckedRates, FiveQi, FlowRates,
+        PriorityLevel, Protected, Protection, SecurityPolicy, SessionType, SliceRate, SliceRates,
+        SscMode, TrafficProtection,
     },
     xnap,
 };
@@ -30,6 +31,19 @@ fn tai(plmn: &str, code: u32) -> Tai {
         plmn: plmn.parse().unwrap(),
         tac: Tac::new(code).unwrap(),
     }
+}
+
+/// Slices for an extended list, with different times to wait.
+fn full_slices() -> Vec<nas::RefusedSlice> {
+    let full = |back_off| nas::SliceRefusal::TooManyPhones { back_off };
+    let seconds = |seconds| full(Some(nas::Timer::Seconds(seconds)));
+    let others = [seconds(40), seconds(40), seconds(62), full(None)];
+    let others = (1..).zip(others).map(|(sd, reason)| nas::RefusedSlice {
+        // Wireshark has a name for this type.
+        slice: Snssai::new(4, Some(rusty_core_types::Sd::new(sd).unwrap())),
+        reason,
+    });
+    refused_slices().into_iter().chain(others).collect()
 }
 
 /// One for each reason.
@@ -165,15 +179,19 @@ pub(crate) fn setup_request_transfer() -> ngap::SetupRequestTransfer {
         session_type: SessionType::Ipv4v6,
         flows: vec![
             ngap::QosFlow {
+                priority: None,
                 id: flow(1),
                 five_qi: five_qi(9),
                 rates: None,
+                notifies: false,
                 arp: arp(15, false, true),
             },
             ngap::QosFlow {
+                priority: PriorityLevel::new(127),
                 id: flow(63),
                 five_qi: five_qi(254),
                 rates: Some(flow_rates()),
+                notifies: true,
                 arp: arp(1, true, false),
             },
         ],
@@ -217,6 +235,13 @@ pub(crate) fn modify_response_transfer() -> ngap::ModifyResponseTransfer {
     ngap::ModifyResponseTransfer {
         flows: vec![flow(1), flow(2)],
         failed_flows: setup_response_transfer().failed_flows,
+    }
+}
+
+pub(crate) fn notify_transfer() -> ngap::NotifyTransfer {
+    ngap::NotifyTransfer {
+        kept: vec![(flow(1), false), (flow(2), true)],
+        released: setup_response_transfer().failed_flows,
     }
 }
 
@@ -478,6 +503,7 @@ fn handover(amf_ue_id: ngap::AmfUeNgapId, ran_ue_id: ngap::RanUeNgapId) -> Vec<n
             guami: "999-70-010041".parse().unwrap(),
             assistance: Some(assistance()),
             reports: Some(ngap::InactiveReports::OnceConnected),
+            slice_rates: Some(slice_rates()),
         }
         .into(),
         ngap::HandoverRequestAcknowledge {
@@ -655,6 +681,14 @@ pub(crate) fn ngap() -> Vec<ngap::Message> {
             location: Some(location()),
         }
         .into(),
+        ngap::OverloadStart {
+            response: Some(ngap::OverloadResponse(
+                ngap::OverloadAction::RejectSignalling,
+            )),
+            reduction: ngap::LoadReduction::new(75),
+        }
+        .into(),
+        ngap::OverloadStop {}.into(),
         ngap::NasNonDeliveryIndication {
             amf_ue_id,
             ran_ue_id,
@@ -679,6 +713,7 @@ pub(crate) fn ngap() -> Vec<ngap::Message> {
             nas: Some(nas.clone()),
             assistance: Some(assistance()),
             reports: Some(ngap::InactiveReports::Each),
+            slice_rates: Some(slice_rates()),
         }
         .into(),
         ngap::InitialContextSetupResponse {
@@ -829,6 +864,7 @@ pub(crate) fn ngap() -> Vec<ngap::Message> {
         ngap::PduSessionResourceNotify {
             amf_ue_id,
             ran_ue_id,
+            notified: Some(vec![item(6, notify_transfer().encode().unwrap())]),
             released: Some(vec![item(5, release_command_transfer().encode().unwrap())]),
             location: Some(location()),
         }
@@ -1059,6 +1095,7 @@ pub(crate) fn nas() -> Vec<nas::Message> {
             identity: suci("suci-0-999-70-0-0-0-0000000001"),
             security_capability: Some(capability()),
             requested_slices: Some(slices()),
+            reads_extended_refusals: false,
             sessions: None,
             container: None,
         }
@@ -1070,6 +1107,7 @@ pub(crate) fn nas() -> Vec<nas::Message> {
             identity: nas::MobileIdentity::Guti(guti),
             security_capability: Some(nas::UeSecurityCapability::nr(0xF0, 0x70)),
             requested_slices: None,
+            reads_extended_refusals: true,
             sessions: Some([1, 15].map(session).into()),
             container: Some(container.clone()),
         }
@@ -1080,6 +1118,7 @@ pub(crate) fn nas() -> Vec<nas::Message> {
             tracking_areas: Some(vec![tai("999-70", 1), tai("999-70", 0x01_0203)]),
             allowed_slices: Some(slices()),
             refused_slices: refused_slices(),
+            extended_refusals: false,
             sessions: Some([5].map(session).into()),
             periodic_update_timer: Some(nas::Timer::Seconds(540)),
         }
@@ -1090,6 +1129,7 @@ pub(crate) fn nas() -> Vec<nas::Message> {
             tracking_areas: Some(vec![tai("999-70", 1), tai("001-001", 2)]),
             allowed_slices: None,
             refused_slices: vec![],
+            extended_refusals: false,
             sessions: None,
             periodic_update_timer: Some(nas::Timer::Deactivated),
         }
@@ -1099,6 +1139,14 @@ pub(crate) fn nas() -> Vec<nas::Message> {
         nas::RegistrationReject {
             cause: nas::GmmCause::NoNetworkSlicesAvailable,
             refused_slices: refused_slices(),
+            extended_refusals: false,
+            wait: None,
+        }
+        .into(),
+        nas::RegistrationReject {
+            cause: nas::GmmCause::NoNetworkSlicesAvailable,
+            refused_slices: full_slices(),
+            extended_refusals: true,
             wait: None,
         }
         .into(),
@@ -1113,6 +1161,7 @@ pub(crate) fn nas() -> Vec<nas::Message> {
             tracking_areas: Some(vec![tai("999-70", 2)]),
             allowed_slices: Some(vec![Snssai::new(1, None)]),
             refused_slices: refused_slices(),
+            extended_refusals: false,
         }
         .into(),
         nas::ConfigurationUpdateCommand {
@@ -1274,6 +1323,15 @@ pub(crate) fn nas() -> Vec<nas::Message> {
     ]
 }
 
+/// For both slices.
+fn slice_rates() -> SliceRates {
+    let rates = slices().into_iter().map(|slice| SliceRate {
+        slice,
+        most: ambr(),
+    });
+    SliceRates::new(rates).unwrap()
+}
+
 fn xnap_handover_request() -> xnap::HandoverRequest {
     let ngap::SourceContainer {
         rrc,
@@ -1320,6 +1378,7 @@ fn xnap_handover_request() -> xnap::HandoverRequest {
             ambr: ambr(),
             sessions: vec![first, second],
             rrc: rrc.0.into(),
+            slice_rates: Some(slice_rates()),
         },
         history: Some(xnap::History(history)),
     }
@@ -1579,6 +1638,7 @@ fn xnap_modification() -> Vec<xnap::Message> {
                     ambr: setup_request_transfer().ambr,
                     uplink: Some(setup_request_transfer().uplink),
                     flows: setup_request_transfer().flows,
+                    released: vec![Qfi::new(9).unwrap(), Qfi::new(63).unwrap()],
                 }],
                 to_release: vec![refused(2, NO_RESOURCES), refused(3, None)],
             }),

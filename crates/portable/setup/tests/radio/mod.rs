@@ -50,6 +50,7 @@ pub(crate) fn radio(
         upfs: BTreeMap::from([(configuration.n3_address, UPF)]),
         inactivity_timer: None,
         most_phones: None,
+        capacity: gnb::Capacity::default(),
         neighbors: rusty_core_types::collections::BTreeMap::new(),
     });
     radio
@@ -86,9 +87,11 @@ pub(crate) fn add_phone(
         opc: keys.subscribers[&supi].opc.clone(),
         concealment_key,
         slices: vec![],
+        knows_full_slices: false,
         movement: None,
         enforces_rates: false,
         traffic: None,
+        habits: None,
     });
     let phone = AnyNode::Phone(Box::new(phone.unwrap()));
     radio.insert(id, phone, Time::ZERO).unwrap();

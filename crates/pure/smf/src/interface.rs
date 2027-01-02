@@ -12,11 +12,11 @@ use rusty_core_codec::{
         delivery::{Datagram, Failure, Unanswered},
     },
     sbi::{
-        RequestId, namf, npcf,
+        RequestId, namf, nnsacf, npcf,
         nsmf::{self, SmContextRef},
         nudm,
     },
-    session::{Ambr, FiveQi, FlowRates, Protected, TrafficProtection},
+    session::{Ambr, FiveQi, FlowRates, PriorityLevel, Protected, TrafficProtection},
 };
 use rusty_core_node::{HideKeys, NodeId};
 use rusty_core_types::{PduSessionId, Qfi, Supi};
@@ -45,6 +45,8 @@ pub enum Command {
 pub enum Message {
     /// To the SMF, from whoever operates it.
     Command(Command),
+    /// To the SMF, from whoever runs it: it gets more messages than it can handle, or not any more.
+    Overloaded(bool),
     /// One PFCP message, to or from a UPF.
     N4(Datagram),
     /// An AMF opens, changes or closes a data session, or the SMF says that one is gone.
@@ -55,6 +57,8 @@ pub enum Message {
     Npcf(npcf::Message),
     /// The SMF asks the UDM about a phone.
     Nudm(nudm::Message),
+    /// The SMF asks the NSACF whether a slice has room for a data session.
+    Nnsacf(nnsacf::Message),
 }
 
 impl HideKeys for Message {
@@ -65,12 +69,14 @@ impl HideKeys for Message {
                 supi: _,
                 session: _,
                 cause: _,
-            }) => self.clone(),
+            })
+            | Self::Overloaded(_) => self.clone(),
             Self::N4(datagram) => Self::N4(datagram.without_keys()),
             Self::Nsmf(message) => Self::Nsmf(message.without_keys()),
             Self::Namf(message) => Self::Namf(message.without_keys()),
             Self::Npcf(message) => Self::Npcf(message.without_keys()),
             Self::Nudm(message) => Self::Nudm(message.without_keys()),
+            Self::Nnsacf(message) => Self::Nnsacf(message.without_keys()),
         }
     }
 }
@@ -108,6 +114,12 @@ impl From<npcf::Message> for Message {
 impl From<nudm::Message> for Message {
     fn from(message: nudm::Message) -> Self {
         Self::Nudm(message)
+    }
+}
+
+impl From<nnsacf::Message> for Message {
+    fn from(message: nnsacf::Message) -> Self {
+        Self::Nnsacf(message)
     }
 }
 
@@ -228,6 +240,9 @@ pub struct OwnFlow {
     pub flow: Qfi,
     /// How it is treated.
     pub five_qi: FiveQi,
+    /// Which flow goes first in a full cell, if it is not what its 5QI says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub priority: Option<PriorityLevel>,
     /// What it may send, if it has a guaranteed rate.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rates: Option<FlowRates>,
@@ -262,6 +277,9 @@ pub enum Event {
         ambr: Ambr,
         /// How its ordinary flow is treated from now on.
         five_qi: FiveQi,
+        /// Whether its ordinary flow goes first in a full cell, if it is not what the 5QI says.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        priority: Option<PriorityLevel>,
         /// The address of the phone in the data network, if there are other flows.
         #[serde(skip_serializing_if = "Option::is_none")]
         address: Option<Ipv4Addr>,
@@ -277,6 +295,19 @@ pub enum Event {
         session: PduSessionId,
         /// Why.
         reason: ChangeFailure,
+    },
+    /// The gNB cannot keep the guaranteed rate of a flow any more, or it can again. The flow stays as it is.
+    GuaranteeChanged {
+        /// The phone.
+        supi: Supi,
+        /// The session, as the phone numbers it.
+        session: PduSessionId,
+        /// The name of the flow.
+        name: Arc<str>,
+        /// Its number.
+        flow: Qfi,
+        /// Whether the gNB keeps the rate.
+        is_kept: bool,
     },
     /// A data session that a phone asked for waits until a UPF that restarted can be used again.
     DataSessionWaits {
@@ -317,6 +348,13 @@ pub enum Event {
         session: PduSessionId,
         /// Why.
         reason: NoUpf,
+    },
+    /// The NSACF did not say whether the slice has room for a data session, so the phone gets it anyway.
+    DataSessionNotCounted {
+        /// The phone.
+        supi: Supi,
+        /// The session, as the phone numbers it.
+        session: PduSessionId,
     },
     /// The UPF counted what a data session used, since it did so last. Only if the PCF wants to know.
     DataUsed {

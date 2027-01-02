@@ -27,14 +27,15 @@ An agent may merge a pull request, its own included, when all of this is true:
 - once the repository is public, every CodeQL job ran on that commit and the
   pull request adds no code scanning alert that `main` does not have;
 - the latest [independent review](docs/review.md) is a `PASS` that covers that
-  commit and was posted by the maintainer's account, which agents use. Anyone can
+  commit, as is the other one if [two reviewed it](docs/review.md#two-reviewers-for-a-large-change) at the same time, and was
+  posted by the maintainer's account, which agents use. Anyone can
   post a review on a public repository, so one from another account never counts;
 - every review comment is resolved.
 
 The agent that merges checks each point on GitHub first and squash-merges with
-the head commit pinned, so nothing slips in after the review. It waits while the
-maintainer or another agent makes an official release, as [Releasing](docs/releasing.md#official-release) says.
-[Issue #938](https://github.com/aruizrab/rusty-core/issues/938) says when an agent makes one.
+the head commit pinned, so nothing slips in after the review. It waits while a release is
+[brought back to `main`](docs/releasing.md#5-bring-it-back-to-main).
+[Issue #938](https://github.com/aruizrab/rusty-core/issues/938) says when that is.
 
 These wait for the maintainer, who decides on the issue or pull request, except for what the
 standing permissions below allow:
@@ -61,18 +62,28 @@ question each time. They can be taken back at any time.
   maintainer a short video of each visible step. Its direction still waits.
 
 On 2026-12-30 the maintainer also let agents publish official releases of `0.x`, because small and frequent ones bring
-new things to users sooner. It can be taken back at any time too. An agent may approve the workflow runs of the release
-pull request from the branch `automation/release` when all of this is true:
+new things to users sooner. After the first release from [a branch of its own](docs/releasing.md#make-a-release), they
+decided on 2027-01-02 that this holds for all that are made that way
+([#1255](https://github.com/aruizrab/rusty-core/issues/1255)). It can be taken back at any time too. An agent may approve the
+workflow runs of the pull request from `automation/release-<version>` into `release/<version>` when all of this is true:
 
 - the version begins with `0.`;
 - a [release candidate](docs/releasing.md#release-candidate) of the same program has passed all jobs of its release,
   which use it on new machines with x86-64 and ARM64, and what the agent that releases tried itself. "The same" means
-  that nothing has landed since that changes what the release contains, except documentation;
+  that nothing has come to the release branch since that changes what the release contains, except documentation;
 - the pull request is what the scripts of the newest `main` make, which the agent
-  [checks itself](docs/releasing.md#official-release).
+  [checks itself](docs/releasing.md#4-publish-it) with those scripts, and not with the ones of the release branch.
 
-It may merge the pull request once all its checks have passed and `main` is still the same. The agent then
-tells the maintainer in a few lines what is new. No agent pushes to `automation/release` or pushes a version tag.
+It may merge the pull request, which publishes the release, once all its checks have passed and the release branch is still
+the same. The agent then tells the maintainer in a few lines what is new.
+
+After that, it may approve and merge the pull request from `automation/back-<version>` into `main` in the same way, if
+the scripts of the newest `main` [make it](docs/releasing.md#5-bring-it-back-to-main) too. Neither of the two needs a review,
+because a script makes each and a check makes it again. What is picked into a release branch gets a review and all checks,
+as on `main`.
+
+No agent pushes a version tag, or pushes to a release branch or to the branches of these pull requests, except to delete those of a
+release that is [given up](docs/releasing.md#give-a-branch-up), or to create a release branch again at the tag of its release.
 
 Two more decisions wait, which follows from delegating at all. Agents cannot extend their own
 authority, so a change that removes or weakens this section, the review rules or

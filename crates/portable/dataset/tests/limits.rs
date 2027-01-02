@@ -298,7 +298,23 @@ fn the_tables_name_the_steps_that_change_a_limit() {
 
     let turned_away = limit("Full", "Phones").next().unwrap();
     assert_eq!(turned_away.data["steps"], json!(["fewer"]));
-    assert_eq!(turned_away.label, Some(step("Began", "fewer").id));
+    let fewer = step("Began", "fewer").id;
+    assert_eq!(turned_away.label, Some(fewer));
+    // Each refusal says so too, and what the gNB does then has the label of the step.
+    let refused: BTreeSet<_> = limit("Refused", "Phones").map(|row| row.cause).collect();
+    let rows = || watch.said.iter();
+    let rejected = rows().filter(|row| row.name.as_deref() == Some("PhoneRejected"));
+    assert_eq!(
+        rejected.map(|row| row.cause).collect::<BTreeSet<_>>(),
+        refused
+    );
+    assert!(refused.len() > 1 && !refused.contains(&None));
+    for row in rows().filter(|row| row.node == "village" && refused.contains(&row.cause)) {
+        assert_eq!(row.label, Some(fewer), "{}", row.id);
+        if row.kind == "limit" {
+            assert_eq!(row.data, json!({"limit": "Phones", "steps": ["fewer"]}));
+        }
+    }
 
     // The cell of the village gets full by itself.
     let full = limit("Full", "Downlink").next().unwrap();
@@ -315,6 +331,48 @@ fn the_tables_name_the_steps_that_change_a_limit() {
         waited.find(|row| row.node == "town" && digger.contains(&(row.time_ns - 100_000_000)));
     let row = row.unwrap();
     assert_eq!(row.data["steps"], json!(["busy", "digger"]));
+}
+
+/// A function hears that it has too much to do, and does something about it. All that goes back to the step.
+#[test]
+fn what_a_full_function_does_has_the_label_of_the_step_that_filled_it() {
+    let yaml = "format: 2
+seed: 1
+network: {plmn: 999-70, slices: [\"1\"]}
+gnbs: {g: {id: 000001/24, tracking_area: \"000001\"}}
+phones: {}
+groups: {crowd: {count: 30, first_supi: imsi-999700000000001, gnbs: [g]}}
+timeline:
+  join: {at: 1s, who: crowd, do: register}
+  slow: {at: 4s, for: 2s, who: smf, do: change_limits, time: 100ms, fault: true}
+  open: {at: 5s, who: crowd, do: open_session, over: 1s}
+capture: {interfaces: []}
+stop: {at: 20s}";
+    let scenario = Scenario::parse(yaml).unwrap();
+    let mut simulation = Simulation::new(&scenario).unwrap();
+    let mut watch = Watch {
+        rows: Rows::new(scenario.named_steps(), Places::default()),
+        names: simulation.names.clone(),
+        said: Vec::new(),
+    };
+    simulation
+        .sim
+        .run_until(Time::from_nanos(20_000_000_000), &mut watch);
+
+    let named = |name| {
+        let rows = watch.said.iter();
+        rows.filter(move |row| row.name.as_deref() == Some(name))
+    };
+    let began = named("Began").find(|row| row.data["step"] == "slow");
+    let began = began.unwrap().id;
+    let mut heard = named("Overloaded");
+    for (name, label) in [("Full", Some(began)), ("Free", None)] {
+        let said = named(name).next().unwrap();
+        assert_eq!((said.node.as_str(), said.label), ("smf", label), "{name}");
+        let row = heard.next().unwrap();
+        assert_eq!((row.cause, row.label), (Some(said.id), label), "{name}");
+    }
+    assert!(heard.next().is_none());
 }
 
 /// What a fault delays before it comes to a cell can leave it in many parts, and all go back to the fault.

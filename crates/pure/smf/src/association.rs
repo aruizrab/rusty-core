@@ -87,7 +87,7 @@ impl Smf {
             node: self.config.name.clone(),
             started: self.started,
             up_features: UpFeatures::default(),
-            cp_features: CpFeatures::default(),
+            cp_features: CpFeatures::OVRL,
         };
         if self.request(upf, request, Purpose::Associate, ctx) {
             let requested = Association::Requested { started };
@@ -170,6 +170,7 @@ impl Smf {
         // If it answered, it works again.
         if let Loss::Restarted | Loss::Forgotten = reason {
             self.returning.insert(upf);
+            self.peers.forget(upf);
         }
         self.lose_sessions(upf, ctx);
     }

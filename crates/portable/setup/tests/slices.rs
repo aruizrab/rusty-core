@@ -348,6 +348,94 @@ stop: {at: 20s}
     }
 }
 
+/// What the phone wants meanwhile waits for its next update, which comes after 12 minutes. Otherwise it would
+/// register anew while the slice is away, and never come back (#1291).
+#[test]
+fn a_phone_that_wants_something_while_its_only_slice_is_away_comes_back() {
+    const SCENARIO: &str = r#"format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1"], nssf: {}}
+gnbs: {west: {id: 000001/24, tracking_area: "000001"}}
+phones:
+  w-1: {supi: imsi-999700000000001, gnb: west, requested_slices: ["1"], open_session_after: 1s}
+timeline:
+  join: {at: 1s, who: w-1, do: register}
+  away: {at: 10s, for: 2s, who: nssf, do: withdraw_slice, slice: "1"}
+  wish: {at: 11s, who: w-1, do: ping}
+  later: {at: 13s, who: w-1, do: ping}
+capture: {interfaces: [], export_keys: false}
+stop: {at: 800s}
+"#;
+    let traffic = "open_session_after: 1s, traffic: {data: {every: 5s, uplink: {packets: 1, octets: 200}}}}\ntimeline";
+    for (from, to, sessions) in [
+        ("do: ping", "do: ping", 1),
+        (
+            "do: ping}\n  later",
+            "do: open_session, session: 2}\n  later",
+            2,
+        ),
+        ("do: ping}\n  later", "do: close_session}\n  later", 0),
+        ("open_session_after: 1s}\ntimeline", traffic, 1),
+    ] {
+        let yaml = SCENARIO.replace(from, to);
+        assert_eq!(at_the_end(&yaml), (true, sessions), "{to}");
+        assert_eq!(allowed_at_the_end(&yaml), ["1"], "{to}");
+    }
+}
+
+/// It tries again every 12 minutes, also if it registers for the first time while the slice is away, if the
+/// rejection of its update is lost, or if the slice is full when it is back (#1296).
+#[test]
+fn a_phone_comes_back_after_a_long_outage_of_its_only_slice() {
+    const SCENARIO: &str = r#"format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1"], nssf: {}}
+gnbs: {west: {id: 000001/24, tracking_area: "000001"}}
+phones:
+  other: {supi: imsi-999700000000002, gnb: west, requested_slices: ["1"]}
+  w-1: {supi: imsi-999700000000001, gnb: west, requested_slices: ["1"], open_session_after: 1s}
+timeline:
+  join: {at: 1s, who: w-1, do: register}
+  away: {at: 10s, for: 15min, who: nssf, do: withdraw_slice, slice: "1"}
+capture: {interfaces: [], export_keys: false}
+stop: {at: 27min}
+"#;
+    let lose = "  lose: {at: 10s, for: 1ms, who: {interface: n2, to: west}, do: drop, skip: 2, count: 1}\n  wish: {at: 11s, who: w-1, do: ping}\ncapture:";
+    let full = "nssf: {}, nsacf: {slices: {\"1\": {phones: 1}}}}\ngnbs";
+    let other = "  come: {at: 16min, who: other, do: register}\n  go: {at: 26min, who: other, do: deregister}\ncapture:";
+    for changes in [
+        vec![],
+        vec![("for: 15min", "for: 2h"), ("at: 27min", "at: 133min")],
+        vec![("join: {at: 1s", "join: {at: 11s")],
+        vec![("capture:", lose)],
+        vec![
+            ("nssf: {}}\ngnbs", full),
+            ("capture:", other),
+            ("at: 27min", "at: 28min"),
+        ],
+    ] {
+        let mut yaml = SCENARIO.to_owned();
+        for (from, to) in &changes {
+            assert!(yaml.contains(from), "{from}");
+            yaml = yaml.replace(from, to);
+        }
+        assert_eq!(at_the_end(&yaml), (true, 1), "{changes:?}");
+    }
+}
+
+/// Whether the phone `w-1` is registered at the end, and how many data sessions it has.
+fn at_the_end(yaml: &str) -> (bool, usize) {
+    let scenario = Scenario::parse(yaml).unwrap();
+    let mut simulation = Simulation::new(&scenario).unwrap();
+    let end = Time::ZERO.after(scenario.stop.at);
+    simulation.sim.run_until(end, &mut ());
+    let phone = simulation.names.iter().find(|(_, name)| *name == "w-1");
+    let Some(AnyNode::Phone(phone)) = simulation.sim.node(*phone.unwrap().0) else {
+        panic!("no phone");
+    };
+    (phone.is_registered(), phone.data_sessions().count())
+}
+
 /// The slices of the only phone at the end, as the AMF knows them.
 fn allowed_at_the_end(yaml: &str) -> Vec<String> {
     let scenario = Scenario::parse(yaml).unwrap();

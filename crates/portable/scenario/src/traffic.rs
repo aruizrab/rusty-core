@@ -2,12 +2,12 @@
 
 use rusty_core_codec::stream::{First, Key, Size, Stream};
 use rusty_core_types::{PduSessionId, Random, Supi, collections::BTreeMap};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{Name, Value, chance};
 
 /// The traffic of a group.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct GroupTraffic {
     /// What each phone exchanges at the same time, by name.
@@ -22,7 +22,7 @@ pub struct GroupTraffic {
 }
 
 /// Bursts of packets that a phone sends and gets, such as those of one app.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct GroupStream {
     /// Nanoseconds from one burst to the next.
@@ -40,25 +40,24 @@ pub struct GroupStream {
 }
 
 impl GroupStream {
-    /// The chance in percent of a phone to begin a burst within this time from the start of the stream.
-    pub(crate) fn begins_within(&self, nanos: u64) -> u8 {
+    /// Of 10,000 phones, how many begin a burst within this time from the start of the stream.
+    pub(crate) fn begins_within(&self, nanos: u64) -> u128 {
         let is_within = |start: u64| u128::from(start <= nanos);
         // Of 10,000 starts at a time within `every`, so many are early enough.
         let share = |every: u64| match u128::from(every) {
             0 => 10_000,
             every => (u128::from(nanos) * 10_000 / every).min(10_000),
         };
-        let chance = match &self.first {
+        match &self.first {
             FirstBurst::Every => self.every.average_of(|every| is_within(every) * 10_000),
             FirstBurst::After(first) => first.average_of(|first| is_within(first) * 10_000),
             FirstBurst::Random => self.every.average_of(share),
-        };
-        u8::try_from(chance / 100).unwrap_or(100)
+        }
     }
 }
 
 /// How long after the start of a stream its first burst comes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FirstBurst {
     /// As long as from one burst to the next.
@@ -70,7 +69,7 @@ pub enum FirstBurst {
 }
 
 /// How large the bursts are. All sizes count IP packets with their headers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BurstSize {
     /// So many packets of this length.
@@ -136,9 +135,40 @@ pub(crate) fn octets_until_next(rate: u64, nanos: u64) -> u64 {
     u64::try_from(octets).unwrap_or(u64::MAX)
 }
 
-/// What the hash is made for that decides a number of a phone.
-fn purpose(stream: &Name, key: &str) -> String {
-    format!("traffic/{stream}/{key}")
+/// Where the traffic of a phone is in the file, which decides its numbers.
+#[derive(Clone, Copy, Debug)]
+pub enum Source<'a> {
+    /// The phone always has it by itself.
+    Own,
+    /// It belongs to the behavior with this name.
+    Behavior(&'a str),
+    /// The step with this name brings it.
+    Step(&'a str),
+}
+
+impl Source<'_> {
+    /// What the hash is made for that decides a number of a phone, which is the way to it in the file.
+    fn purpose(self, stream: &Name, key: &str) -> String {
+        match self {
+            Self::Own => format!("traffic/{stream}/{key}"),
+            Self::Behavior(name) => format!("behaviors/{name}/traffic/{stream}/{key}"),
+            Self::Step(name) => format!("step/{name}/traffic/{stream}/{key}"),
+        }
+    }
+
+    /// What tells the random numbers of a stream from those of the others, also from those with the same
+    /// name that a phone has at another time.
+    #[must_use]
+    pub fn stream_key(self, name: &Name) -> u64 {
+        // This has nothing to do with chance, so the seed is always the same.
+        match self {
+            Self::Own => chance::bits("stream", 0, name),
+            Self::Behavior(behavior) => {
+                chance::bits(&format!("stream of behavior {behavior}"), 0, name)
+            }
+            Self::Step(step) => chance::bits(&format!("stream of {step}"), 0, name),
+        }
+    }
 }
 
 impl GroupTraffic {
@@ -150,13 +180,15 @@ impl GroupTraffic {
     }
 
     /// The streams of this phone, with the numbers that it keeps.
-    pub fn of_phone(
-        &self,
+    pub fn of_phone<'a>(
+        &'a self,
+        source: Source<'a>,
         seed: u64,
         phone: Supi,
-    ) -> impl Iterator<Item = (&Name, PduSessionId, Stream)> {
+    ) -> impl Iterator<Item = (&'a Name, PduSessionId, Stream)> {
         self.streams.iter().map(move |(name, stream)| {
-            let draw = |key: &str, value: &Value| value.of_phone(&purpose(name, key), seed, phone);
+            let draw =
+                |key: &str, value: &Value| value.of_phone(&source.purpose(name, key), seed, phone);
             let size = |way: &str, size: &Option<BurstSize>| {
                 let size = size.as_ref()?;
                 Some(size.of_phone(|key, value| draw(&format!("{way}/{key}"), value)))
@@ -180,10 +212,15 @@ impl GroupTraffic {
     /// The numbers that this phone drew once and keeps, by the way to each in the file, such as
     /// `traffic/video/downlink/rate`. Times are in nanoseconds, sizes in octets and rates in bits per
     /// second.
-    pub fn drawn(&self, seed: u64, phone: Supi) -> impl Iterator<Item = (String, u64)> {
-        let all = self.streams.iter().flat_map(|(name, stream)| {
+    pub fn drawn<'a>(
+        &'a self,
+        source: Source<'a>,
+        seed: u64,
+        phone: Supi,
+    ) -> impl Iterator<Item = (String, u64)> + 'a {
+        let all = self.streams.iter().flat_map(move |(name, stream)| {
             let values = stream.values();
-            values.map(move |(key, value)| (purpose(name, &key), value))
+            values.map(move |(key, value)| (source.purpose(name, &key), value))
         });
         let kept = all.filter(|(_, value)| value.is_drawn_once());
         let kept = kept.map(move |(way, value)| {
@@ -194,14 +231,14 @@ impl GroupTraffic {
             .streams
             .values()
             .any(|it| it.first == FirstBurst::Random);
-        let streams = random.then(|| self.of_phone(seed, phone));
+        let streams = random.then(|| self.of_phone(source, seed, phone));
         let streams = streams.into_iter().flatten().zip(self.streams.values());
         let streams = streams.filter(|(_, stream)| stream.first == FirstBurst::Random);
         let first = streams.map(move |((name, _, stream), _)| {
-            let key = Key::new(traffic_key(seed, phone), stream_key(name));
+            let key = Key::new(traffic_key(seed, phone), source.stream_key(name));
             let nanos = stream.wait(key, 0).as_nanos();
             (
-                purpose(name, "first"),
+                source.purpose(name, "first"),
                 u64::try_from(nanos).unwrap_or(u64::MAX),
             )
         });
@@ -213,11 +250,4 @@ impl GroupTraffic {
 #[must_use]
 pub fn traffic_key(seed: u64, phone: Supi) -> u64 {
     chance::bits("traffic", seed, &phone)
-}
-
-/// What tells the random numbers of a stream from those of the others.
-#[must_use]
-pub fn stream_key(name: &Name) -> u64 {
-    // This has nothing to do with chance, so the seed is always the same.
-    chance::bits("stream", 0, name)
 }

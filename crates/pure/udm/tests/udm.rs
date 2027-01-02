@@ -16,7 +16,7 @@ use rusty_core_codec::{
             SessionData, Vector,
         },
     },
-    session::{SessionType, SscMode},
+    session::{Ambr, BitRate, SessionType, SliceRate, SliceRates, SscMode},
 };
 use rusty_core_crypto::{
     Milenage, Profile,
@@ -59,6 +59,7 @@ fn subscriber(sqn: u64) -> Subscriber {
             "1".parse().unwrap(),
             SmallMap::from([("internet".parse().unwrap(), session_data())]),
         )]),
+        slice_rates: None,
     }
 }
 
@@ -165,7 +166,8 @@ impl Network {
             resynchronization,
         };
         let mut log = self.send(Message::GenerateAuthData(Request { id: ID, operation }));
-        let Some(Message::GenerateAuthDataResponse(Response { id: ID, result })) = log.sent.pop()
+        let Some(Message::GenerateAuthDataResponse(Response { id: ID, result, .. })) =
+            log.sent.pop()
         else {
             panic!("no answer");
         };
@@ -176,7 +178,7 @@ impl Network {
     fn confirm(&mut self, id: u64, event: &AuthEvent) -> (Result<(), Error>, Vec<Event>) {
         let (id, operation) = (RequestId(id), event.clone());
         let log = self.send(Message::ConfirmAuth(Request { id, operation }));
-        let [Message::ConfirmAuthResponse(Response { id: to, result })] = log.sent[..] else {
+        let [Message::ConfirmAuthResponse(Response { id: to, result, .. })] = log.sent[..] else {
             panic!("unexpected {:?}", log.sent);
         };
         assert_eq!(to, id);
@@ -384,12 +386,24 @@ fn keeps_the_last_result_for_each_phone_and_network() {
 
 #[test]
 fn tells_the_amf_what_a_phone_may_do_and_remembers_the_amf() {
-    let mut network = Network::new(subscriber(0));
+    let slice_rates = SliceRates::new([SliceRate {
+        slice: "1".parse().unwrap(),
+        most: Ambr {
+            downlink: BitRate::MAX,
+            uplink: BitRate::MAX,
+        },
+    }]);
+    assert!(slice_rates.is_some());
+    let mut network = Network::new(Subscriber {
+        slice_rates: slice_rates.clone(),
+        ..subscriber(0)
+    });
     let guami = "999-70-010041".parse().unwrap();
     let stranger = "imsi-999700000000002".parse().unwrap();
     let data = AccessData {
         slices: subscriber(0).slices,
         ue_ambr: subscriber(0).ue_ambr,
+        slice_rates,
     };
     for (id, supi, registered, known) in [
         (RequestId(1), supi(), Ok(()), Ok(data)),
@@ -413,7 +427,11 @@ fn tells_the_amf_what_a_phone_may_do_and_remembers_the_amf() {
         let result = registered;
         assert_eq!(
             log.sent,
-            [Message::RegisterAmfResponse(Response { id, result })]
+            [Message::RegisterAmfResponse(Response {
+                overload: None,
+                id,
+                result
+            })]
         );
         assert_eq!(log.reported, [event]);
         assert_eq!(
@@ -426,7 +444,11 @@ fn tells_the_amf_what_a_phone_may_do_and_remembers_the_amf() {
         let (id, result) = (ID, known);
         assert_eq!(
             log.sent,
-            [Message::GetAccessDataResponse(Response { id, result })]
+            [Message::GetAccessDataResponse(Response {
+                overload: None,
+                id,
+                result
+            })]
         );
     }
 }
@@ -728,7 +750,13 @@ fn remembers_which_smf_serves_a_session() {
         Message::RegisterSmf(Request { id: ID, operation })
     };
     let register = |supi| register_for(supi, "internet");
-    let registered = |result| Message::RegisterSmfResponse(Response { id: ID, result });
+    let registered = |result| {
+        Message::RegisterSmfResponse(Response {
+            overload: None,
+            id: ID,
+            result,
+        })
+    };
     let deregister = |supi, session: &str| {
         let session = session.parse().unwrap();
         let operation = DeregisterSmf {
@@ -738,7 +766,13 @@ fn remembers_which_smf_serves_a_session() {
         };
         Message::DeregisterSmf(Request { id: ID, operation })
     };
-    let deregistered = |result| Message::DeregisterSmfResponse(Response { id: ID, result });
+    let deregistered = |result| {
+        Message::DeregisterSmfResponse(Response {
+            overload: None,
+            id: ID,
+            result,
+        })
+    };
     let mut network = Network::new(subscriber(0));
 
     for smf in [first, second] {
@@ -818,6 +852,7 @@ fn tells_an_smf_which_sessions_a_phone_may_have() {
 fn drops_answers_to_questions_it_never_asked() {
     let mut network = Network::new(subscriber(0));
     let answer = Response {
+        overload: None,
         id: ID,
         result: Ok(()),
     };

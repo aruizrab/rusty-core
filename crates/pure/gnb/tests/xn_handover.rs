@@ -15,8 +15,8 @@ use common::{
         BETTER, CAPABILITIES, FIRST_KEY, FROM_GNB, HERE, NEXT_HOP, THERE, about, accept, after,
         arrive, arrived, arrived_at, command, connect_over_xn, connected, connected_with,
         done_there, for_phone, is_switched, not_connected, radio, ready, request_of_amf, restarted,
-        sent_away, sent_away_from, switch_request, switched, unexpected, with_key_at, with_session,
-        with_session_on, xn,
+        sent_away, sent_away_from, slice_rates, switch_request, switched, unexpected, with_key_at,
+        with_session, with_session_on, xn,
     },
 };
 use rusty_core_codec::{
@@ -115,6 +115,7 @@ fn a_phone_goes_to_a_gnb_that_is_connected() {
     assert_eq!(request.context.chaining_count, ChainingCount::default());
     assert_eq!(request.context.sessions, expected.context.sessions);
     assert_eq!(request.history.unwrap().0[0].seconds, 20);
+    assert_eq!(request.context.slice_rates, slice_rates());
     // It says so again and again.
     assert_eq!(bench.phone(PHONE, BETTER), []);
     bench.save_and_load();
@@ -1159,15 +1160,15 @@ fn a_full_gnb_takes_no_phone() {
     request.source_id = UeXnapId(10);
     request.context.amf_ue_id = amf_id(8);
     let done = xn(&mut bench, OTHER_GNB, request);
-    assert_eq!(done[0], Did::Reported(Event::Full));
-    let Did::ToGnb(_, xnap::Message::HandoverPreparationFailure(failure)) = &done[1] else {
+    assert_eq!(done[..2], [Event::Full, Event::Refused].map(Did::Reported));
+    let Did::ToGnb(_, xnap::Message::HandoverPreparationFailure(failure)) = &done[2] else {
         panic!("{done:?}");
     };
     let cause = radio(CauseRadioNetwork::NoRadioResourcesAvailableInTargetCell);
     assert_eq!(failure.cause, Some(cause));
     let did = bench.phone(OTHER_PHONE, connect());
     assert!(matches!(
-        did[0],
+        did[1],
         Did::ToPhone(_, Downlink::Reject { wait: Some(1..=16) })
     ));
 }

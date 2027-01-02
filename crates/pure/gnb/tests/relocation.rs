@@ -15,8 +15,8 @@ use common::{
     downlink_nas, good, handover_request, session, set_up,
     xn::{
         self, CAPABILITIES, FIRST_KEY, FROM_GNB, HERE, NEXT_HOP, after, connected, connected_as,
-        for_the_phone, from_phone, from_upf, not_connected, radio, switch_request, switched,
-        unexpected, unknown_tunnel, with_session,
+        for_the_phone, from_phone, from_upf, not_connected, radio, slice_rates, switch_request,
+        switched, unexpected, unknown_tunnel, with_session,
     },
 };
 use rusty_core_codec::{
@@ -193,6 +193,25 @@ fn a_phone_comes_from_another_gnb() {
     assert_eq!(did, [unexpected(OTHER_GNB)]);
 }
 
+/// The gNB keeps to the rates that the last one had for its slices (TS 38.423 §8.2.4.2), and passes them on.
+#[test]
+fn a_phone_brings_the_rates_of_its_slices() {
+    let mut bench = asking(ResumeCause::Data);
+    let mut answer = answer();
+    answer.context.0.slice_rates = slice_rates();
+    xn::xn(&mut bench, OTHER_GNB, answer);
+    bench.amf(switched());
+    let did = bench.phone(PHONE, xn::BETTER);
+    let request = did.iter().find_map(|did| match did {
+        Did::ToGnb(_, xnap::Message::HandoverRequest(request)) => Some(request),
+        _ => None,
+    });
+    assert_eq!(
+        request.expect("a handover").context.slice_rates,
+        slice_rates()
+    );
+}
+
 /// Then it connects anew.
 #[test]
 fn a_phone_whose_last_gnb_cannot_be_asked_does_not_come_back() {
@@ -225,8 +244,8 @@ fn a_phone_finds_no_room() {
     let mut bench = small();
     bench.phone(OTHER_PHONE, connect());
     let did = bench.phone(PHONE, come(ResumeCause::Data));
-    assert_eq!(did[0], Did::Reported(Event::Full));
-    assert_eq!(did[1..], cannot());
+    assert_eq!(did[..2], [Event::Full, Event::Refused].map(Did::Reported));
+    assert_eq!(did[2..], cannot());
     // The core or a packet waits for this one.
     let did = bench.phone(PHONE, come(ResumeCause::Called));
     assert_eq!(did, asks(UeXnapId(1)));
@@ -234,8 +253,8 @@ fn a_phone_finds_no_room() {
     // One that is on its way counts too.
     let mut bench = asking_from(small(), ResumeCause::Data);
     let did = bench.phone(OTHER_PHONE, connect());
-    assert_eq!(did[0], Did::Reported(Event::Full));
-    let rejected = matches!(did[1], Did::ToPhone(_, Downlink::Reject { .. }));
+    assert_eq!(did[..2], [Event::Full, Event::Refused].map(Did::Reported));
+    let rejected = matches!(did[2], Did::ToPhone(_, Downlink::Reject { .. }));
     assert!(rejected, "{did:?}");
 }
 
@@ -478,6 +497,7 @@ fn context(assistance: InactiveAssistance) -> InitialContextSetupRequest {
         nas: None,
         assistance: Some(assistance),
         reports: None,
+        slice_rates: slice_rates(),
     }
 }
 
@@ -616,6 +636,7 @@ fn a_phone_that_rests_goes_to_another_gnb() {
     assert_eq!(context.key.as_bytes(), key.as_bytes());
     assert_eq!(context.amf_ue_id, amf_id(7));
     assert_eq!(context.sessions.len(), 1);
+    assert_eq!(context.slice_rates, slice_rates());
     bench.save_and_load();
     // Until the other gNB says where it wants them, packets wait.
     assert_eq!(bench.send(common::UPF, from_upf(1)), []);

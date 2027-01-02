@@ -1,0 +1,31 @@
+kind: profile
+about: Reports what it does while it drives, about an hour a day, and rarely when parked
+values:
+  open_session_after: 1s
+  mobility: {model: random_waypoint, speed: 50km/h, pause: 0s}
+  behaviors:
+    parked:
+      lasts: 4h
+      traffic:
+        state: {every: {each_time: {average: 25min}}, first: every, uplink: {size: 1kB}, downlink: {size: 1kB}, session: 1}
+    drive:
+      lasts: 25min
+      traffic:
+        telemetry: {every: {each_time: {average: 1min}}, first: every, uplink: {size: 220kB}, session: 1}
+        navigation: {every: {each_time: {average: 1min}}, first: 1s, uplink: {size: 1kB}, downlink: {size: 90kB}, session: 1}
+  habits:
+    night: {from: "22:00", spend: {parked: "99%", drive: "1%"}}
+    day: {from: "06:00", spend: {parked: "95%", drive: "5%"}}
+  early_or_late: 1h
+sources:
+  open_session_after: {kind: assumption}
+  mobility: {kind: assumption, note: "it always moves, also while it is parked, because movement does not follow habits"}
+  behaviors.parked: {kind: assumption}
+  behaviors.parked.traffic.state.every: {kind: measured, from: "https://arxiv.org/abs/2212.13248 §3.2", note: "as often as cars came there by night, 2.4 times an hour. The few drives by night come on top, so it is 3 to 4 times here"}
+  behaviors.drive.lasts: {kind: maker, from: "Cisco, 2018, https://blogs.cisco.com/gcs/ciscoblogs/1/5ca718932290f.pdf, figure 4", note: "about 26 minutes for one way to work"}
+  behaviors.drive.traffic.telemetry: {kind: assumption}
+  behaviors.drive.traffic.telemetry.uplink: {kind: maker, from: "Cisco, 2018, https://blogs.cisco.com/gcs/ciscoblogs/1/5ca718932290f.pdf, figure 4", note: "12 MB in 54 minutes"}
+  behaviors.drive.traffic.navigation: {kind: assumption}
+  behaviors.drive.traffic.navigation.downlink: {kind: maker, from: "Cisco, 2018, https://blogs.cisco.com/gcs/ciscoblogs/1/5ca718932290f.pdf, figure 4", note: "5 MB in 54 minutes"}
+  habits: {kind: maker, from: "Cisco, 2018, https://blogs.cisco.com/gcs/ciscoblogs/1/5ca718932290f.pdf, figure 4", note: "54 minutes a day. The hours are our own assumption"}
+  early_or_late: {kind: assumption}

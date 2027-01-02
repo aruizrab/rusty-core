@@ -8,6 +8,7 @@
 
 use std::borrow::Borrow;
 use std::fmt::{self, Write as _};
+use std::num::NonZeroU32;
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -26,6 +27,7 @@ mod events;
 mod faults;
 mod file;
 mod groups;
+mod habits;
 mod limits;
 mod live;
 mod presets;
@@ -50,10 +52,12 @@ pub use events::{
 };
 pub use faults::{FaultInterface, MessageEffect, MessageFault};
 pub use file::{Added, Growth, OpenScenario, duration};
-pub use groups::{Group, Member};
+pub use groups::{Group, Member, traffic_end};
+pub use habits::{DayPart, GroupBehavior, GroupHabits};
 pub use limits::{
-    CellChange, CellLimits, FunctionChange, FunctionLimits, LimitChange, Limited, LinkChange,
-    LinkLimits, NetworkLimits, NewLimit, Quantity, UserPlaneChange, UserPlaneLimits,
+    ASK_GNBS, BACK_OFF, CellChange, CellLimits, FunctionChange, FunctionLimits, LimitChange,
+    Limited, LinkChange, LinkLimits, MIN_QUEUE, NetworkLimits, NewLimit, Quantity, Scale,
+    TELL_OTHERS, UserPlaneChange, UserPlaneLimits,
 };
 pub use live::{
     Access, Block, Configuration, HomeNetworkKeySection, InvalidBlock, KeyFile, Limits,
@@ -66,11 +70,11 @@ pub use radio::{Movement, Neighbors, Radio, Site};
 pub use server::{RecordingsConfiguration, RunLimitsConfiguration, ServerConfiguration, TlsFiles};
 pub use start::{Anchor, Span, Start, When};
 pub use timeline::{
-    FlowChange, NamedStep, Part, PhoneRate, PolicyChange, RateChange, Repeat, Spread, Stage, Step,
-    What, Who, Withdrawal,
+    Decibels, FlowChange, NamedStep, Part, PhoneRate, PolicyChange, RateChange, Repeat, Spread,
+    Stage, Step, What, Who, Withdrawal,
 };
-pub use traffic::{BurstSize, FirstBurst, GroupStream, GroupTraffic, stream_key, traffic_key};
-pub use user_plane::{Upf, UpfChoice};
+pub use traffic::{BurstSize, FirstBurst, GroupStream, GroupTraffic, Source, traffic_key};
+pub use user_plane::{Upf, UpfChoice, UpfLimits};
 pub use value::Value;
 
 /// A validated experiment. Together with the version of the program, it
@@ -113,6 +117,13 @@ pub struct Scenario {
     pub timeline: BTreeMap<Name, Step>,
     /// What to record.
     pub capture: Capture,
+    /// The time of day at the start of the run, if the file says it. The habits of phones need it if they
+    /// change during the day.
+    #[serde(
+        serialize_with = "as_nanos_if_there",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub starts_at: Option<Duration>,
     /// When the run ends.
     pub stop: Stop,
 }
@@ -147,6 +158,10 @@ pub struct Network {
     /// no phone is asked which device it is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub eir: Option<Eir>,
+    /// The function that keeps phones and data sessions out of slices that are full. Without it, slices
+    /// take any number.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nsacf: Option<Nsacf>,
     /// The functions that forward packets, by name. If empty, there is one called `upf`, which
     /// reaches every gNB and server.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -168,6 +183,26 @@ pub struct Eir {
     /// The phones and groups whose devices are not allowed, such as stolen ones.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub prohibited: BTreeSet<Name>,
+}
+
+/// The network slice admission control function (NSACF).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct Nsacf {
+    /// The slices that can be full, each once, in order.
+    pub slices: Vec<(Snssai, SliceLimits)>,
+}
+
+/// How many may use a slice at the same time.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct SliceLimits {
+    /// Phones that are registered in it. Any number if absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phones: Option<NonZeroU32>,
+    /// Data sessions. Any number if absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sessions: Option<NonZeroU32>,
 }
 
 /// The network slice selection function (NSSF). Steps make slices go away.
@@ -407,6 +442,12 @@ pub enum Action {
     Ping(Ping),
     /// The phone moves like this from now on.
     Move(Mobility),
+    /// The phone has this traffic in place of what it had, or none.
+    ChangeTraffic(Option<GroupTraffic>),
+    /// The phone has this behavior in place of what it had, which is one of its own.
+    Behave(Name),
+    /// The phone goes on with its own traffic, whatever steps had changed.
+    ResumeHabits,
     /// The phone may use this many more octets before its included data counts as used up.
     AddData(u64),
     /// This many octets of its data are gone, or all that is left.
@@ -424,7 +465,7 @@ pub enum Action {
 pub struct Misbehavior {
     /// What it does.
     pub how: MisbehaviorKind,
-    /// How many messages it sends. Until the end of the run if absent.
+    /// How many messages it sends. If absent, until the end of the run, or of the turn if it is a habit.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub times: Option<u32>,
     /// The time between two messages.

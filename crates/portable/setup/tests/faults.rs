@@ -136,6 +136,7 @@ impl Observer<AnyNode> for Log {
                     FaultEffect::Restarted => "restart",
                     FaultEffect::Failed => "fail",
                     FaultEffect::Started => "start",
+                    FaultEffect::Weakened { .. } => "weaken",
                     FaultEffect::Disconnected { .. } => "disconnect",
                     // Part of that.
                     FaultEffect::LostUnderWay { .. } => return,
@@ -642,6 +643,7 @@ fn struck_by_z(others: &str) -> [BTreeSet<u32>; 2] {
             octets: vec![1; 40],
             marking: None,
             stands_for: None,
+            departure: None,
         });
         let interferences = faults.sending(&Sending {
             now: Time::ZERO,

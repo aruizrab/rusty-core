@@ -168,6 +168,7 @@ impl Core {
         let packet = IpPacket {
             octets: echo(length, SERVER, phone),
             stands_for: stands_for.map(Example::from),
+            departure: None,
         };
         (self.network).arrive_at_upf(INTERNET, upf::Message::N6(packet));
     }
@@ -310,6 +311,7 @@ impl Core {
             query: None,
         };
         let request = SessionReportRequest {
+            overload: None,
             kind: ReportType::USAR,
             downlink_data: None,
             usage: vec![usage],

@@ -10,7 +10,7 @@ use rusty_core_codec::{
     sbi::{
         RequestId, SubscribedSlices, SupiOrSuci,
         nausf::{self, AuthCtxId, Authentication},
-        neir, nnssf, nudm,
+        neir, nnsacf, nnssf, nudm,
     },
     session::Ambr,
 };
@@ -24,7 +24,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Message,
+    admission::Admission,
     configuration::{Entitlement, SliceChange},
+    congestion::Urgency,
     handover::Handover,
     path_switch::PathSwitch,
     sessions::{Activation, Delivery, radio::RadioSessions},
@@ -69,6 +71,9 @@ pub struct OnN2 {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Phone {
     connection: Connection,
+    /// How urgent it was when it connected.
+    #[serde(default)]
+    urgency: Urgency,
     step: Step,
     /// Why the gNB was told to let it go, if it was. Nothing else happens with it then.
     released: Option<Cause>,
@@ -178,6 +183,8 @@ impl Phone {
 pub(crate) struct Profile {
     /// The algorithms that the phone supports.
     pub capability: UeSecurityCapability,
+    /// See [`Request::reads_extended_refusals`].
+    pub reads_extended_refusals: bool,
     pub registration: Registration,
 }
 
@@ -188,8 +195,10 @@ impl Profile {
             Step::Accepted { registration, .. } => registration,
             other => other.registration()?,
         };
+        let request = step.request()?;
         Some(Self {
-            capability: step.request()?.capability.clone(),
+            capability: request.capability.clone(),
+            reads_extended_refusals: request.reads_extended_refusals,
             registration: registration.clone(),
         })
     }
@@ -257,6 +266,7 @@ pub(crate) struct Question {
 pub(crate) enum Asked {
     Nausf(nausf::Message),
     Neir(neir::Message),
+    Nnsacf(nnsacf::Message),
     Nnssf(nnssf::Message),
     Nudm(nudm::Message),
 }
@@ -266,6 +276,7 @@ impl From<Asked> for Message {
         match asked {
             Asked::Nausf(message) => Self::Nausf(message),
             Asked::Neir(message) => Self::Neir(message),
+            Asked::Nnsacf(message) => Self::Nnsacf(message),
             Asked::Nnssf(message) => Self::Nnssf(message),
             Asked::Nudm(message) => Self::Nudm(message),
         }
@@ -377,6 +388,12 @@ pub(crate) enum Step {
         /// Whether the NSSF knew the area when it was asked.
         is_known: bool,
     },
+    /// The NSACF was asked whether the slices of the phone have room for it.
+    Admission {
+        admission: Admission,
+        #[serde(with = "exposed")]
+        k_gnb: KGnb,
+    },
     /// The phone was accepted, and has to say that it got its temporary identity.
     Accepted {
         request: Request,
@@ -406,6 +423,10 @@ impl Step {
             | Self::UdmRegistration { request, .. }
             | Self::AccessData { request, .. }
             | Self::SliceSelection { request, .. }
+            | Self::Admission {
+                admission: Admission { request, .. },
+                ..
+            }
             | Self::Accepted { request, .. }
             | Self::Registered { request, .. } => Some(request),
             Self::Removal(_) | Self::Release => None,
@@ -434,6 +455,10 @@ impl Step {
             | Self::UdmRegistration { request, .. }
             | Self::AccessData { request, .. }
             | Self::SliceSelection { request, .. }
+            | Self::Admission {
+                admission: Admission { request, .. },
+                ..
+            }
             | Self::Accepted { request, .. } => request.registered.as_mut(),
             Self::Removal(_) | Self::Release => None,
         }
@@ -549,6 +574,8 @@ pub(crate) struct Request {
     pub slices: Vec<Snssai>,
     /// Those of them that it may not use, once that is decided.
     pub refused_slices: Vec<RefusedSlice>,
+    /// Whether the phone can learn that a slice is full (ER-NSSAI, TS 24.501 §9.11.3.1).
+    pub reads_extended_refusals: bool,
     /// Whether it has to send the request again, because this one was protected with
     /// keys that the AMF does not have.
     pub resend: bool,
@@ -744,6 +771,7 @@ impl Phones {
     fn add(&mut self, id: AmfUeNgapId, connection: Connection, step: Step) {
         let phone = Phone {
             connection,
+            urgency: Urgency::None,
             step,
             released: None,
             has_context: false,
@@ -924,6 +952,23 @@ impl Phones {
         first
             .into_iter()
             .chain(second.filter(|id| first != Some(*id)))
+    }
+
+    /// Notes how urgent what the phone connected for is.
+    pub(crate) fn comes_for(&mut self, id: AmfUeNgapId, urgency: Urgency) {
+        if let Some(phone) = self.by_id.get_mut(&id) {
+            phone.urgency = urgency;
+        }
+    }
+
+    pub(crate) fn urgency(&self, id: AmfUeNgapId) -> Urgency {
+        self.by_id
+            .get(&id)
+            .map_or(Urgency::None, |phone| phone.urgency)
+    }
+
+    pub(crate) fn has_priority(&self, id: AmfUeNgapId) -> bool {
+        self.urgency(id) == Urgency::Priority
     }
 
     pub(crate) fn connection(&self, id: AmfUeNgapId) -> Option<Connection> {
@@ -1274,6 +1319,7 @@ impl Phones {
             left.retain(|session| !sessions.contains(session));
             new.radio = RadioSessions::with(sessions);
             new.connection.tracking_area = area.unwrap_or(new.connection.tracking_area);
+            new.urgency = old.urgency;
             new.step = core::mem::replace(&mut old.step, Step::Release);
             new.supi = old.supi.take();
             new.numbers = core::mem::take(&mut old.numbers);
@@ -1583,6 +1629,12 @@ impl Phones {
             _ if phone.handover.is_some() || phone.path_switch.is_some() => Reach::HandingOver(id),
             _ => Reach::Registered(id),
         }
+    }
+
+    /// Whether the NSACF is asked about a phone that registers or updates its registration.
+    pub(crate) fn is_being_admitted(&self, id: AmfUeNgapId) -> bool {
+        let phone = self.by_id.get(&id);
+        phone.is_some_and(|phone| matches!(phone.step, Step::Admission { .. }))
     }
 
     /// How to call a phone without a connection: the temporary numbers that it may have, and the

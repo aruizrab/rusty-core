@@ -294,6 +294,7 @@ impl Core {
             slices: SubscribedSlices::new(["1".parse().unwrap()], []).unwrap(),
             ue_ambr: None,
             data_networks: SmallMap::new(),
+            slice_rates: None,
         };
         let key = HomeNetworkKey {
             profile: Profile::A,
@@ -377,7 +378,7 @@ impl Core {
         });
         let expected = request.id;
         let log = self.send(AMF, nausf::Message::Authenticate(request));
-        let [nausf::Message::AuthenticateResponse(Response { id, result })] = &log.received[..]
+        let [nausf::Message::AuthenticateResponse(Response { id, result, .. })] = &log.received[..]
         else {
             panic!("unexpected {:?}", log.received);
         };
@@ -389,7 +390,8 @@ impl Core {
         let request = self.request(Confirm { context, answer });
         let expected = request.id;
         let log = self.send(AMF, nausf::Message::Confirm(request));
-        let [nausf::Message::ConfirmResponse(Response { id, result })] = &log.received[..] else {
+        let [nausf::Message::ConfirmResponse(Response { id, result, .. })] = &log.received[..]
+        else {
             panic!("unexpected {:?}", log.received);
         };
         assert_eq!(*id, expected);
@@ -400,7 +402,7 @@ impl Core {
         let request = self.request(ContinueEap { context, packet });
         let expected = request.id;
         let log = self.send(AMF, nausf::Message::ContinueEap(request));
-        let [nausf::Message::ContinueEapResponse(Response { id, result })] = &log.received[..]
+        let [nausf::Message::ContinueEapResponse(Response { id, result, .. })] = &log.received[..]
         else {
             panic!("unexpected {:?}", log.received);
         };
@@ -603,7 +605,11 @@ fn gives_up_on_a_udm_that_does_not_answer() {
     assert_eq!(log.received, []);
     let log = core.wait(Duration::from_millis(1));
     let result = Err(Error::UpstreamServerError);
-    let expected = nausf::Message::AuthenticateResponse(Response { id, result });
+    let expected = nausf::Message::AuthenticateResponse(Response {
+        overload: None,
+        id,
+        result,
+    });
     assert_eq!(log.received, [expected]);
     assert_eq!(log.reported, [Event::Refused(Error::UpstreamServerError)]);
     assert!(core.ausf().is_idle());
@@ -611,7 +617,11 @@ fn gives_up_on_a_udm_that_does_not_answer() {
     // The AUSF numbers its requests from 0. This answer is of no use any more.
     let result = Err(nudm::Error::UserNotFound);
     let id = RequestId(0);
-    let late = nudm::Message::GenerateAuthDataResponse(Response { id, result });
+    let late = nudm::Message::GenerateAuthDataResponse(Response {
+        overload: None,
+        id,
+        result,
+    });
     let log = core.send(UDM, late);
     assert_eq!(log.received, []);
     assert_eq!(log.reported, [Event::Ignored]);
@@ -730,7 +740,11 @@ fn only_the_udm_can_answer_for_the_udm() {
     core.send(AMF, nausf::Message::Authenticate(request));
     let result = Err(nudm::Error::UserNotFound);
     let id = RequestId(0);
-    let forged = nudm::Message::GenerateAuthDataResponse(Response { id, result });
+    let forged = nudm::Message::GenerateAuthDataResponse(Response {
+        overload: None,
+        id,
+        result,
+    });
     let log = core.send(AMF, forged);
     assert_eq!(log.received, []);
     assert_eq!(log.reported, [Event::Ignored]);
@@ -803,7 +817,11 @@ fn a_saved_run_continues_like_the_original() {
 fn drops_what_it_did_not_ask_for() {
     let mut core = Core::new();
     let (id, result) = (RequestId(0), Err(Error::ContextNotFound));
-    let answer = nausf::Message::ConfirmResponse(Response { id, result });
+    let answer = nausf::Message::ConfirmResponse(Response {
+        overload: None,
+        id,
+        result,
+    });
     let log = core.send(AMF, answer);
     assert_eq!(log.received, []);
     assert_eq!(log.reported, [Event::Ignored]);
@@ -1102,7 +1120,11 @@ fn gives_up_on_a_udm_that_does_not_correct_the_number() {
     assert_eq!(log.received, []);
     let log = core.wait(Duration::from_secs(5));
     let result = Err(Error::UpstreamServerError);
-    let expected = nausf::Message::ContinueEapResponse(Response { id, result });
+    let expected = nausf::Message::ContinueEapResponse(Response {
+        overload: None,
+        id,
+        result,
+    });
     assert_eq!(log.received, [expected]);
     assert!(core.ausf().is_idle());
 }

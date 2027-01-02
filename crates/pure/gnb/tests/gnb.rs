@@ -63,6 +63,7 @@ fn context_request(amf: u64, ran: u32) -> ngap::InitialContextSetupRequest {
         },
         key: ngap::KGnb::from_bytes([0xAB; 32]),
         nas: Some(nas(0x42)),
+        slice_rates: None,
     }
 }
 
@@ -937,6 +938,15 @@ fn tells_the_amf_which_elements_it_ignored() {
         did,
         [Did::ToPhone(PHONE, Downlink::Nas(nas(0x56))), to_amf(told)]
     );
+
+    let start = ngap::OverloadStart {
+        response: None,
+        reduction: None,
+    };
+    let did = bench.send(AMF, with_ignored_element(start));
+    let mut told = error(None, None, notify);
+    told.diagnostics = ignored(22, part, ngap::Criticality::Ignore);
+    assert_eq!(did[1..], [to_amf(told)]);
 
     // In the answer, if there is one.
     let did = bench.send(AMF, with_ignored_element(context_request(7, 0)));

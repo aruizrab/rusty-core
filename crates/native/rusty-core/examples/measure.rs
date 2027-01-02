@@ -382,6 +382,7 @@ const fn kind(message: &Message) -> Option<&'static str> {
         Message::Namf(_) => "Namf",
         Message::Nausf(_) => "Nausf",
         Message::Neir(_) => "Neir",
+        Message::Nnsacf(_) => "Nnsacf",
         Message::Nnssf(_) => "Nnssf",
         Message::Npcf(_) => "Npcf",
         Message::Nsmf(_) => "Nsmf",
@@ -397,6 +398,7 @@ const fn kind(message: &Message) -> Option<&'static str> {
         | Message::UplinkNotSent(_)
         | Message::DownlinkNotSent(_)
         | Message::Command(_)
+        | Message::Overloaded(_)
         | Message::AmfCommand(_)
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)

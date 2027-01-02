@@ -4,7 +4,7 @@ members = ["crates/pure/*", "crates/portable/*", "crates/native/*"]
 resolver = "3"
 
 [workspace.package]
-version = "0.7.0"
+version = "0.11.0"
 edition = "2024"
 rust-version = "1.100"
 license = "Apache-2.0"
@@ -30,6 +30,18 @@ debug = "line-tables-only"
 # tests, because the first build takes longer, also for those who just try the program.
 [profile.test.package."*"]
 opt-level = 1
+
+# These are busy in every simulation, so they take a third off the time that all tests need. They are built once, and the
+# tests of the others over two hundred times, which would make the build more than twice as long.
+[profile.test.package]
+rusty-core-codec.opt-level = 1
+rusty-core-crypto.opt-level = 1
+rusty-core-data-network.opt-level = 1
+rusty-core-dataset.opt-level = 1
+rusty-core-node.opt-level = 1
+rusty-core-radio.opt-level = 1
+rusty-core-sim.opt-level = 1
+rusty-core-types.opt-level = 1
 
 # Runs take a tenth less time than with the defaults, and the build takes longer.
 [profile.release]

@@ -192,6 +192,10 @@ impl Seen {
     }
 
     fn phone(&mut self, event: &RunEvent<'_, Message, Timer, Event>, report: &ue::Event) {
+        // It may do that by habit, which nobody tells it.
+        if matches!(report, ue::Event::Misbehaves(_)) {
+            self.misbehaved.insert(event.node);
+        }
         if let Some(undone) = Undone::of(report) {
             let phone = event.node;
             let excuses = Excuses {
@@ -339,16 +343,18 @@ impl Seen {
             }
         }
         let expected = end.expected();
-        // Nobody can say what a phone can do once it has misbehaved, or its slice has gone. That it has nothing to
-        // replay is about the step itself. Nobody is told to send a burst, so it is no step that a phone does not
-        // send one.
+        // Nobody can say what a phone can do once it has misbehaved, or its slice has gone or was full. That it has
+        // nothing to replay is about the step itself. Nobody is told to send a burst, so it is no step that a phone
+        // does not send one.
         let is_excused = |node, undone, excuses: Excuses| {
             let gone = self.gone.get(..excuses.gone).unwrap_or_default();
             let slice = expected.slice_that_goes_away(node);
             undone == Undone::Burst
                 || excuses.struck
                 || excuses.has_met
-                || (excuses.misbehaved && undone != Undone::Replay)
+                || expected.was_turned_away(node)
+                || ((excuses.misbehaved || expected.misbehaves_by_itself(node))
+                    && undone != Undone::Replay)
                 || slice.is_some_and(|slice| gone.contains(&slice))
         };
         for (&(node, undone, excuses), &(first, times)) in &self.undone {

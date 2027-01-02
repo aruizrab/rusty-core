@@ -17,7 +17,9 @@ use rusty_core_codec::{
         AssociationUpdateFlags, AssociationUpdateRequest, Body, Cause, FailedRuleId, FarId,
         HeartbeatRequest, LocalTunnel, Message, NodeId as Name, PdrId, ReleaseRequest, RemoveFar,
         ReportType, Seid, SessionReportRequest, Timer, Timestamp,
-        delivery::{ANSWER_LIFETIME, Datagram, Failure, GIVE_UP_AFTER, RETRIES},
+        delivery::{
+            ANSWER_LIFETIME, BUSY_FOR, Datagram, Failure, GIVE_UP_AFTER, LONGEST_PAUSE, RETRIES,
+        },
     },
     traffic::{IpPacket, TunnelDatagram},
 };
@@ -25,6 +27,7 @@ use rusty_core_node::NodeId;
 use rusty_core_smf::{self as smf, Loss, NotSent, Operation};
 use rusty_core_upf::{self as upf, End};
 
+const SECOND: Duration = Duration::from_secs(1);
 const MINUTE: Duration = Duration::from_secs(60);
 /// Longer than a request is tried, and than the SMF waits for a new association.
 const LONG: Duration = Duration::from_secs(20);
@@ -180,7 +183,8 @@ fn lost_messages_are_repeated_without_a_second_effect() {
 #[test]
 fn a_late_copy_gets_the_same_answer_and_changes_nothing() {
     let (mut network, session) = with_session();
-    let late = ANSWER_LIFETIME.saturating_sub(Duration::from_secs(1));
+    // As long as the SMF waits for a busy UPF, and some seconds more.
+    let late = Duration::from_secs(75);
     network.fate = Box::new(move |_, octets| match octets[1] {
         MODIFICATION => vec![Duration::ZERO, late],
         _ => vec![Duration::ZERO],
@@ -347,6 +351,126 @@ fn a_request_is_repeated_less_and_less_often() {
         .collect();
     assert_eq!(times, [None, Some(0), Some(2), Some(6), Some(12), Some(18)]);
     assert_eq!(tries.last(), Some(&6));
+}
+
+/// Requests to create a session arrive this late, or never. Everything else takes no time.
+fn slow_to_create(delay: Option<Duration>) -> Fate {
+    Box::new(move |_, octets| match octets[1] {
+        ESTABLISHMENT => delay.into_iter().collect(),
+        _ => vec![Duration::ZERO],
+    })
+}
+
+/// Changes the session every second, which the UPF answers, for as long as the association lasts. Returns how long
+/// that was, and what the SMF reported except for these changes.
+fn keep_changing(
+    network: &mut Network,
+    session: Seid,
+    most: Duration,
+) -> (Duration, Vec<smf::Event>) {
+    let mut events = Vec::new();
+    let mut time = Duration::ZERO;
+    while time < most && modify(network, session, 77).is_ok() {
+        events.extend(network.after(SECOND).0);
+        time += SECOND;
+    }
+    // Copies of an answer that came before are ignored.
+    events.retain(|event| {
+        !matches!(
+            event,
+            smf::Event::SessionModified { .. } | smf::Event::Ignored
+        )
+    });
+    (time, events)
+}
+
+/// Its answer comes long after the last try (issue #1104).
+#[test]
+fn a_upf_that_answers_others_is_busy_and_not_given_up() {
+    let (mut network, session) = with_session();
+    network.fate = slow_to_create(Some(BUSY_FOR / 2));
+    let late = network.establish(new_session()).unwrap();
+    let (time, events) = keep_changing(&mut network, session, BUSY_FOR);
+    assert_eq!(time, BUSY_FOR);
+    let [
+        smf::Event::SessionEstablished {
+            session: created, ..
+        },
+    ] = events[..]
+    else {
+        panic!("{events:?}");
+    };
+    assert_eq!(created, late);
+    assert_eq!(network.sessions_of_upf(), [session, late]);
+    // It was not asked more often than one that is silent.
+    let tries = 1 + usize::from(RETRIES);
+    assert_eq!(count(&network, ESTABLISHMENT), 1 + tries);
+}
+
+/// It is so busy that it still answers copies of a request that the SMF has an answer to (issue #1104).
+#[test]
+fn a_upf_that_answers_copies_is_busy_too() {
+    let (mut network, session) = with_session();
+    // The change is answered after 9.6 seconds, and its five copies after 10, 14, 18, 22 and 26. So without them, the UPF
+    // would be silent for too long.
+    let mut delays = [9600, 9500, 12_500, 14_500, 15_500, 16_500].into_iter();
+    network.fate = Box::new(move |_, octets| match octets[1] {
+        ESTABLISHMENT => vec![SECOND * 28],
+        MODIFICATION => delays
+            .next()
+            .map(Duration::from_millis)
+            .into_iter()
+            .collect(),
+        _ => vec![Duration::ZERO],
+    });
+    let late = network.establish(new_session()).unwrap();
+    modify(&mut network, session, 77).unwrap();
+    let (events, _) = network.after(SECOND * 29);
+    let lost = |event: &smf::Event| matches!(event, smf::Event::AssociationLost { .. });
+    assert!(!events.iter().any(lost), "{events:?}");
+    assert_eq!(network.sessions_of_upf(), [session, late]);
+}
+
+/// It cannot be busy for ever, and once it answers nobody any more, it is gone.
+#[test]
+fn a_request_without_an_answer_is_given_up_in_the_end() {
+    let lost = smf::Event::AssociationLost {
+        upf: UPF,
+        reason: Loss::Failed(Failure::Silence),
+    };
+    let (mut network, session) = with_session();
+    network.fate = slow_to_create(None);
+    network.establish(new_session()).unwrap();
+    let (time, events) = keep_changing(&mut network, session, 2 * BUSY_FOR);
+    assert_eq!(events[0], lost);
+    assert!(
+        (BUSY_FOR..=BUSY_FOR + LONGEST_PAUSE).contains(&time),
+        "{time:?}"
+    );
+
+    let (mut network, session) = with_session();
+    network.fate = slow_to_create(None);
+    network.establish(new_session()).unwrap();
+    let (_, events) = keep_changing(&mut network, session, BUSY_FOR / 2);
+    assert_eq!(events, []);
+    network.fate = Box::new(|_, _| Vec::new());
+    let (smf, _) = network.after(GIVE_UP_AFTER + LONGEST_PAUSE);
+    assert_eq!(smf[0], lost);
+}
+
+/// For some seconds, it has only messages to work off that need no answer.
+#[test]
+fn a_busy_upf_can_be_silent_for_a_while() {
+    let (mut network, session) = with_session();
+    network.fate = slow_to_create(Some(SECOND * 20));
+    let late = network.establish(new_session()).unwrap();
+    // It answers this one, and then nothing for 12 seconds.
+    network.after(SECOND * 8);
+    modify(&mut network, session, 77).unwrap();
+    let (events, _) = network.after(SECOND * 12);
+    let lost = |event: &smf::Event| matches!(event, smf::Event::AssociationLost { .. });
+    assert!(!events.iter().any(lost), "{events:?}");
+    assert_eq!(network.sessions_of_upf(), [session, late]);
 }
 
 #[test]
@@ -569,6 +693,7 @@ fn reports_reach_the_right_session_only() {
             }],
         }),
         more_reports: None,
+        overload: None,
     };
     let message = |id| Message::session(id, 1, report.clone());
     let stranger = NodeId::new(9, 9);
@@ -629,12 +754,17 @@ fn answers_of_others_do_not_count() {
     other.0[1] = DELETION + 1;
     network.arrive_at_smf(UPF, other);
     assert_eq!(network.settle().0, [smf::Event::Ignored]);
-    network.arrive_at_smf(UPF, answer);
+    network.arrive_at_smf(UPF, answer.clone());
     let (smf, _) = network.settle();
     assert!(
         matches!(&smf[..], [smf::Event::SessionEstablished { session: id, .. }] if *id == session),
         "{smf:?}"
     );
+    // Nobody waits for it now, and nothing about a stranger is kept.
+    let before = network.smf.clone();
+    network.arrive_at_smf(NodeId::new(9, 9), answer);
+    assert_eq!(network.settle().0, [smf::Event::Ignored]);
+    assert_eq!(network.smf, before);
 }
 
 /// The request ended, but nobody knows how.
@@ -836,7 +966,11 @@ fn the_rules_carry_traffic() {
     network.arrive_at_upf(GNB, upf::Message::N3(datagram));
     let on_n6 = |octets| {
         let stands_for = None;
-        upf::Message::N6(IpPacket { octets, stands_for })
+        upf::Message::N6(IpPacket {
+            octets,
+            stands_for,
+            departure: None,
+        })
     };
     let sent = std::mem::take(&mut network.user_traffic);
     assert_eq!(sent, [(INTERNET, on_n6(request))]);

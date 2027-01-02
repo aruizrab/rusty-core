@@ -95,6 +95,7 @@ impl Upf {
             let packet = IpPacket {
                 octets: packet.octets.to_vec(),
                 stands_for: packet.stands_for.map(Example::at_once),
+                departure: packet.departure.copied().map(Box::new),
             };
             buffer.waiting.push(Waiting { pdr, flow, packet });
             self.waiting = memory;
@@ -129,6 +130,7 @@ impl Upf {
             usage: Vec::new(),
             error_indication: None,
             more_reports: None,
+            overload: None,
         };
         self.send_report(id, request, Purpose::Report(id, data, number), ctx);
     }
@@ -144,6 +146,7 @@ impl Upf {
             return;
         };
         let (smf, remote) = (session.smf(), session.remote());
+        let request = self.telling(smf, request, ctx.now());
         if let Err(error) = (self.delivery).request(smf, Some(remote), request, purpose, ctx) {
             ctx.emit(|| Event::NotSent(error));
         }

@@ -79,6 +79,7 @@ fn addresses_in(first: [u8; 4], last: [u8; 4]) -> smf::DataNetwork {
         }],
         choice: smf::UpfChoice::Nearest,
         default_qos: DefaultQos {
+            priority: None,
             five_qi: FiveQi::new(9).unwrap(),
             arp: Arp {
                 priority: ArpPriority::new(8).unwrap(),
@@ -155,6 +156,7 @@ impl Network {
             waypoints: Vec::new(),
             udm,
             pcf: None,
+            nsacf: None,
             networks: BTreeMap::from([(
                 slice,
                 BTreeMap::from([
@@ -163,6 +165,7 @@ impl Network {
                 ]),
             )]),
             inactivity_timer: None,
+            back_off: None,
             epoch: EPOCH,
         })
         .unwrap();
@@ -543,8 +546,9 @@ fn opening_and_closing_over_and_over_leaves_nothing_behind() {
             network.send_all(messages);
 
             network.assert_sessions(&[]);
-            // Long enough for everything that is still remembered for a while.
-            network.run(Duration::from_secs(120));
+            // Long enough for everything that is still remembered for a while: a UPF keeps an answer for 75 seconds, and
+            // forgets it with the next heartbeat.
+            network.run(Duration::from_secs(140));
             states.push(network.state());
         }
     }

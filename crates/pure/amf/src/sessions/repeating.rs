@@ -6,29 +6,35 @@
 
 use core::time::Duration;
 
-use rusty_core_codec::sbi::{
-    RequestId, Response,
-    nsmf::{self, UpdateError},
+use rusty_core_codec::{
+    pfcp::delivery::BUSY_FOR,
+    sbi::{
+        RequestId, Response,
+        nsmf::{self, UpdateError},
+    },
 };
 use rusty_core_node::{Ctx, NodeId};
 use rusty_core_types::{PduSessionId, Supi};
 
 use super::contexts::{Owner, Question, State, Topic};
+use super::uplink::NOT_FORWARDED;
 use crate::{Amf, Event, Message, Timer};
 
 /// How long an SMF may take before it is asked again. Each pause after that is twice as long as the
 /// one before. Our choice.
 pub(crate) const FIRST_PAUSE: Duration = Duration::from_secs(2);
-/// The longest pause while a session waits for the answer.
-const LONGEST_PAUSE: Duration = Duration::from_secs(10);
-/// At this expiry the AMF gives up, after 24 seconds in all. Our choice: longer than our SMF waits
-/// for the UDM or the UPF before it answers, so that it is not taken for silent. The last copy comes
-/// after 14 seconds, while an SMF still knows the request (`AnsweredRequests`).
+/// At this expiry the AMF gives up. The last copy comes after 14 seconds, while an SMF still knows the
+/// request (`AnsweredRequests`).
 const LAST_EXPIRY: u8 = 4;
+/// How long the AMF waits after the last copy while a session waits for the answer, so 75 seconds in
+/// all. Our choice: longer than our SMF waits for a busy UPF before it answers, so that it is not
+/// taken for silent. A phone gives up after 80 seconds (TS 24.501 §6.4.1.6 a, T3580).
+const LAST_PAUSE: Duration = Duration::from_secs(61);
+const _: () = assert!(LAST_PAUSE.as_secs() > BUSY_FOR.as_secs());
 /// The same for the end of a session, for which nobody waits. Our choice: the pauses go on to grow,
 /// so that an SMF that is out of reach for up to four minutes still hears of it. An SMF that does
 /// not know the request any more does not have the session either.
-const LAST_EXPIRY_OF_RELEASE: u8 = 8;
+pub(crate) const LAST_EXPIRY_OF_RELEASE: u8 = 8;
 
 impl Amf {
     /// Asks an SMF something, and waits for the answer.
@@ -74,15 +80,18 @@ impl Amf {
             return;
         };
         question.expiries += 1;
-        let (last_expiry, longest_pause) = match question.topic {
-            Topic::Creation(..) | Topic::Update(..) => (LAST_EXPIRY, LONGEST_PAUSE),
-            Topic::Release => (LAST_EXPIRY_OF_RELEASE, Duration::MAX),
+        let (last_expiry, last_pause) = match question.topic {
+            Topic::Creation(..) | Topic::Update(..) => (LAST_EXPIRY, Some(LAST_PAUSE)),
+            Topic::Release => (LAST_EXPIRY_OF_RELEASE, None),
         };
         if question.expiries < last_expiry {
-            let pause = longest_pause.min(FIRST_PAUSE * (1 << question.expiries));
+            let is_last = question.expiries + 1 == last_expiry;
+            let growing = FIRST_PAUSE * (1 << question.expiries);
+            let pause = last_pause.filter(|_| is_last).unwrap_or(growing);
             question.timer = ctx.set_timer(pause, Timer::Smf(id));
             let message = question.message.clone();
-            return ctx.send(question.smf, Message::Nsmf(message));
+            ctx.send(question.smf, Message::Nsmf(message));
+            return;
         }
         let Question {
             smf,
@@ -116,7 +125,7 @@ impl Amf {
                     gnb: None,
                     recovery_time: self.recovery_time,
                 });
-                self.update_answered(smf, Response { id, result }, ctx);
+                self.update_answered(smf, Response::to(id, result), ctx);
             }
             // There is nothing left that the AMF could do.
             Topic::Release => {
@@ -139,7 +148,7 @@ impl Amf {
             _ => None,
         };
         if let (Some(nas), Some(id)) = (nas, self.phones.id_of(supi)) {
-            self.send_back(id, supi, session, nas, ctx);
+            self.send_back(id, supi, session, nas, NOT_FORWARDED, ctx);
         }
     }
 }

@@ -12,16 +12,17 @@ use rusty_core_types::{Guami, STmsi, Snssai};
 use super::{
     AmfUeNgapId, BearerStatus, Cause, ConnectionIds, Criticality, CriticalityDiagnostics,
     DecodeError, EncodeError, Fault, GlobalGnbId, HandoverTarget, HandoverType, InactiveAssistance,
-    InactiveReports, KGnb, ListedSession, NasPdu, NodeName, PagingAreas, PagingDrx, PagingIdentity,
-    PlmnSupport, RanUeNgapId, ResetType, RrcEstablishmentCause, RrcState, SecurityContext,
-    ServedGuami, SessionItem, SessionToModify, SessionToSetUp, SessionToTakeOver, SupportedTa,
-    TimeToWait, Transfer, TriggeringMessage, UeNgapIds, UeSecurityCapabilities, UserLocation,
+    InactiveReports, KGnb, ListedSession, LoadReduction, NasPdu, NodeName, OverloadResponse,
+    PagingAreas, PagingDrx, PagingIdentity, PlmnSupport, RanUeNgapId, ResetType,
+    RrcEstablishmentCause, RrcState, SecurityContext, ServedGuami, SessionItem, SessionToModify,
+    SessionToSetUp, SessionToTakeOver, SupportedTa, TimeToWait, Transfer, TriggeringMessage,
+    UeNgapIds, UeSecurityCapabilities, UserLocation,
     elements::Requested,
     error::{Flaw, Header},
     ies::{self, Presence, Sending},
     table::messages,
 };
-use crate::session::Ambr;
+use crate::session::{Ambr, SliceRates};
 
 /// A message that was decoded.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,6 +147,8 @@ messages! {
         38 Ignore Optional nas: NasPdu,
         /// Whether the gNB says when the phone starts and stops to rest.
         91 Ignore Optional reports: InactiveReports,
+        /// The most that it may use in some slices.
+        335 Ignore Optional slice_rates: SliceRates,
     }
 
     /// The gNB is ready to serve the phone (TS 38.413 §9.2.2.2).
@@ -381,14 +384,17 @@ messages! {
         19 Ignore Optional diagnostics: CriticalityDiagnostics,
     }
 
-    /// The gNB let sessions go by itself (TS 38.413 §9.2.1.7). The list of flows that it released or
-    /// cannot serve as promised is not supported (issue #946). A message with it is refused.
+    /// The gNB let sessions or flows go by itself, or cannot serve flows as promised (TS 38.413
+    /// §9.2.1.7).
     PduSessionResourceNotify = 30 Initiating Ignore {
         /// The number that the AMF gave the phone.
         10 Reject Required amf_ue_id: AmfUeNgapId,
         /// The number that the gNB gave the phone.
         85 Reject Required ran_ue_id: RanUeNgapId,
-        /// The sessions, 1 to 256, each with a
+        /// The sessions that go on without some flows or promises, 1 to 256, each with a
+        /// [`NotifyTransfer`](super::NotifyTransfer).
+        66 Reject Optional notified: Vec<SessionItem>,
+        /// The sessions that it let go, 1 to 256, each with a
         /// [`ReleaseCommandTransfer`](super::ReleaseCommandTransfer).
         67 Ignore Optional released: Vec<SessionItem>,
         /// Where the phone is.
@@ -509,6 +515,8 @@ messages! {
         91 Ignore Optional reports: InactiveReports,
         /// The identity of the AMF.
         28 Reject Required guami: Guami,
+        /// The most that it may use in some slices.
+        335 Ignore Optional slice_rates: SliceRates,
     }
 
     /// The new gNB waits for the phone (TS 38.413 §9.2.3.5).
@@ -665,6 +673,17 @@ messages! {
         /// The temporary identity of the phone.
         26 Ignore Optional s_tmsi: STmsi,
     }
+
+    /// The AMF has too much to do and wants fewer phones (TS 38.413 §9.2.6.14). Lists of slices are not implemented.
+    OverloadStart = 22 Initiating Ignore {
+        /// Which phones it is about.
+        2 Reject Optional response: OverloadResponse,
+        /// How many of them are turned away. All if absent.
+        9 Ignore Optional reduction: LoadReduction,
+    }
+
+    /// The AMF takes all phones again (TS 38.413 §9.2.6.15).
+    OverloadStop = 23 Initiating Reject {}
 }
 
 impl Message {
@@ -679,7 +698,9 @@ impl Message {
             | Self::NgReset(_)
             | Self::NgResetAcknowledge(_)
             // It has no connection yet (TS 38.413 §8.5.1.1).
-            | Self::Paging(_) => false,
+            | Self::Paging(_)
+            | Self::OverloadStart(_)
+            | Self::OverloadStop(_) => false,
             Self::InitialUeMessage(_)
             | Self::DownlinkNasTransport(_)
             | Self::UplinkNasTransport(_)

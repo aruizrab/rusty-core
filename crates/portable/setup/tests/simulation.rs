@@ -159,12 +159,15 @@ fn a_gnb_of_another_network_is_refused_and_stays_down() {
         slices: vec!["1".parse().unwrap()],
         gnbs: None,
         limits: None,
+        back_off: None,
+        ask_gnbs: None,
         ciphering: NasAlgorithm::Aes,
         periodic_update: amf::PERIODIC_UPDATE,
         ausf: node(&original, "ausf"),
         udm: node(&original, "udm"),
         nssf: None,
         eir: None,
+        nsacf: None,
         pcf: None,
         smfs: [].into(),
     });
@@ -270,6 +273,7 @@ fn nodes_drop_what_is_not_for_them() {
     let command = Message::Command(Command::Register);
     let radio = Message::Downlink(Downlink::Release);
     let from_ausf = Message::Nausf(Box::new(nausf::Message::ConfirmResponse(Response {
+        overload: None,
         id: RequestId(0),
         result: Err(nausf::Error::ContextNotFound),
     })));
@@ -363,6 +367,7 @@ fn the_key_of_a_phone_stays_out_of_what_is_shown_or_stored() {
         },
         key: KGnb::from_bytes([0xAB; 32]),
         nas: None,
+        slice_rates: None,
     };
     let octets = ngap::Message::from(request).encode().unwrap();
     let mut log = Log::default();

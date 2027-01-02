@@ -153,6 +153,7 @@ impl Lab {
                         let answer = IpPacket {
                             octets: ping.reply().encode().unwrap(),
                             stands_for: None,
+                            departure: None,
                         };
                         let sim = &mut self.core.sim;
                         sim.send(INTERNET, UPF, Message::N6(answer), &mut self.measured);
@@ -260,6 +261,9 @@ fn the_host_begins_no_traffic_for_phones_outside() {
             until: Duration::from_secs(60),
             real: true,
             number: 0,
+            burst: 0,
+            revision: 0,
+            is_habit: false,
         },
     };
     let packet = order.encode();

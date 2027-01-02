@@ -17,7 +17,10 @@ extern crate alloc;
 
 use core::fmt;
 
-use rusty_core_codec::sbi::neir::{self, EquipmentStatus};
+use rusty_core_codec::sbi::{
+    OwnOverload,
+    neir::{self, EquipmentStatus},
+};
 use rusty_core_node::{Ctx, HideKeys, Input, Node};
 use rusty_core_types::{Imei, Supi, collections::BTreeSet};
 use serde::{Deserialize, Serialize};
@@ -75,13 +78,25 @@ pub enum Event {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Eir {
     config: Config,
+    /// What it tells others while it gets more messages than it can handle.
+    overload: OwnOverload,
 }
 
 impl Eir {
     /// Creates a register.
     #[must_use]
     pub const fn new(config: Config) -> Self {
-        Self { config }
+        Self {
+            config,
+            overload: OwnOverload::new(None),
+        }
+    }
+
+    /// What it adds to its answers while it gets more messages than it can handle (TS 29.500 §6.4.3). Whoever runs it
+    /// says whether it does, because it cannot know that by itself. Usually it says nothing.
+    #[must_use]
+    pub const fn overload(&mut self) -> &mut OwnOverload {
+        &mut self.overload
     }
 
     /// Whether a device may use the network.
@@ -112,6 +127,7 @@ impl Node for Eir {
                 ctx.emit(|| Event::Checked { supi, status });
                 let response = request.respond(Ok(status));
                 let answer = neir::Message::CheckEquipmentIdentityResponse(response);
+                let answer = answer.telling(self.overload.tell(ctx.now()));
                 ctx.send(from, Message::Neir(answer));
             }
             Input::Message {

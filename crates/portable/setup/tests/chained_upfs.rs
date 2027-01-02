@@ -610,7 +610,7 @@ impl Observer<AnyNode> for Calls {
 
 /// The example with calls through UPFs that stand one behind the other. Only the last one has the
 /// server.
-fn calls_through(upfs: usize, limits: &str) -> Calls {
+fn calls_yaml(upfs: usize, limits: &str) -> String {
     let chain = (1..=upfs).map(|upf| match (upf, upf == upfs) {
         (1, true) => String::new(),
         (1, false) => "    u1: {servers: [], upfs: [u2]}\n".to_owned(),
@@ -626,7 +626,11 @@ fn calls_through(upfs: usize, limits: &str) -> Calls {
     } else {
         format!("  upfs:\n{chain}")
     };
-    let yaml = CALLS.replace("\ngnbs:", &format!("{upfs}{limits}\ngnbs:"));
+    CALLS.replace("\ngnbs:", &format!("{upfs}{limits}\ngnbs:"))
+}
+
+fn calls_through(upfs: usize, limits: &str) -> Calls {
+    let yaml = calls_yaml(upfs, limits);
     let scenario = Scenario::parse(&yaml).unwrap_or_else(|problems| panic!("{problems:?}"));
     let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
     let mut calls = Calls::default();
@@ -760,5 +764,48 @@ impl Observer<AnyNode> for FullN9 {
             })) => self.began.push((event.time, *cause)),
             _ => {}
         }
+    }
+}
+
+/// The delays between UPFs and phones, by UPF and direction, in tenths of a millisecond.
+#[derive(Default)]
+struct DelaysToUpfs(BTreeMap<(NodeId, &'static str), BTreeSet<u64>>);
+
+impl Observer<AnyNode> for DelaysToUpfs {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if let EventKind::Reported(Event::Measured(measured)) = event.kind
+            && measured.what.name().contains("PsaUpfUe")
+        {
+            let at = (event.node, measured.what.name());
+            self.0.entry(at).or_default().insert(measured.value);
+        }
+    }
+}
+
+/// It counts from the UPF at the server to the phone, with everything between them (TS 28.552 §5.4.9).
+#[test]
+fn the_delay_between_phones_and_the_last_upf_has_all_links() {
+    for upfs in 1..=3 {
+        let slow = "limits: {links: {n9: {delay: 10ms}, n3: {delay: 2ms}}}\n";
+        let n3 = "limits: {links: {n3: {delay: 2ms}}}\n";
+        let yaml = calls_yaml(upfs, if upfs == 1 { n3 } else { slow });
+        let scenario = Scenario::parse(&yaml).unwrap_or_else(|problems| panic!("{problems:?}"));
+        let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
+        let mut delays = DelaysToUpfs::default();
+        let end = Time::ZERO.after(scenario.stop.at);
+        simulation.sim.run_until(end, &mut delays);
+        let found = delays.0.iter().map(|((upf, name), values)| {
+            let upf = simulation.names[upf].as_str();
+            (upf, *name, values.iter().copied().collect::<Vec<_>>())
+        });
+        let last = if upfs == 1 {
+            "upf".to_owned()
+        } else {
+            format!("u{upfs}")
+        };
+        let way = vec![20 + 100 * (upfs as u64 - 1)];
+        let expected = ["GTP.DelayDlPsaUpfUeMean", "GTP.DelayUlPsaUpfUeMean"];
+        let expected = expected.map(|name| (last.as_str(), name, way.clone()));
+        assert_eq!(found.collect::<Vec<_>>(), expected);
     }
 }

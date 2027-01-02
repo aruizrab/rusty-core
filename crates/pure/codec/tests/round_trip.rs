@@ -53,7 +53,7 @@ fn read_transfer(octets: &[u8]) {
     }
     read_as! {
         SetupRequestTransfer SetupResponseTransfer SetupFailureTransfer
-        ModifyRequestTransfer ModifyResponseTransfer ModifyIndicationTransfer ModifyConfirmTransfer
+        ModifyRequestTransfer ModifyResponseTransfer NotifyTransfer ModifyIndicationTransfer ModifyConfirmTransfer
         ReleaseCommandTransfer ReleaseResponseTransfer HandoverRequiredTransfer HandoverAcceptedTransfer
         HandoverCommandTransfer HandoverRefusedTransfer SourceContainer TargetContainer
         PathSwitchTransfer PathSwitchedTransfer PathNotSwitchedTransfer
@@ -68,6 +68,7 @@ fn transfers() -> Vec<Vec<u8>> {
         common::samples::setup_failure_transfer().encode(),
         common::samples::modify_request_transfer().encode(),
         common::samples::modify_response_transfer().encode(),
+        common::samples::notify_transfer().encode(),
         common::samples::release_command_transfer().encode(),
         ngap::ReleaseResponseTransfer.encode(),
         common::samples::handover_required_transfer().encode(),
@@ -114,7 +115,9 @@ fn messages_about_one_phone() {
         .collect();
     // A page names a phone, but not a connection.
     let whole_node = |name: &&str| {
-        name.starts_with("NgSetup") || name.starts_with("NgReset") || *name == "Paging"
+        ["NgSetup", "NgReset", "Overload", "Paging"]
+            .iter()
+            .any(|start| name.starts_with(start))
     };
     assert!(about_none.iter().all(whole_node), "{about_none:?}");
     assert!(about_none.len() >= 5, "{about_none:?}");
@@ -154,6 +157,8 @@ fn sample_transfers() {
         ModifyResponseTransfer,
         ngap::ModifyResponseTransfer::default()
     );
+    survives!(NotifyTransfer, samples::notify_transfer());
+    survives!(NotifyTransfer, ngap::NotifyTransfer::default());
     survives!(ReleaseCommandTransfer, samples::release_command_transfer());
     survives!(ReleaseResponseTransfer, ngap::ReleaseResponseTransfer);
     survives!(
@@ -222,6 +227,25 @@ fn damaged_samples() {
     for octets in transfers() {
         damage(&octets, read_transfer);
     }
+}
+
+/// Found by fuzzing. An extended list whose only slice has an unknown cause says nothing, so the other list counts
+/// (TS 24.501 §9.11.3.75).
+#[test]
+fn an_extended_list_without_a_known_cause_counts_as_absent() {
+    let extended = [0x68, 0x03, 0x00, 0x1f, 0x01];
+    let plain = [0x11, 0x02, 0x10, 0x01];
+    let refused = |octets: &[u8]| match nas::Message::decode(octets).unwrap() {
+        nas::Message::RegistrationAccept(it) => (it.refused_slices.len(), it.extended_refusals),
+        other => panic!("{other:?}"),
+    };
+    let accept = [0x7e, 0x00, 0x42, 0x01, 0x01];
+    let only_extended = [&accept[..], &extended].concat();
+    let both = [&accept[..], &plain, &extended].concat();
+    read(&only_extended);
+    read(&both);
+    assert_eq!(refused(&only_extended), (0, false));
+    assert_eq!(refused(&both), (1, false));
 }
 
 /// Otherwise the tests with any message would not try the new one.
@@ -298,6 +322,12 @@ proptest! {
     fn modify_response_transfers(transfer in common::any::modify_response_transfer()) {
         let ngap::Transfer(octets) = transfer.encode().unwrap();
         prop_assert_eq!(ngap::ModifyResponseTransfer::decode(&octets), Ok(transfer));
+    }
+
+    #[test]
+    fn notify_transfers(transfer in common::any::notify_transfer()) {
+        let ngap::Transfer(octets) = transfer.encode().unwrap();
+        prop_assert_eq!(ngap::NotifyTransfer::decode(&octets), Ok(transfer));
     }
 
     #[test]

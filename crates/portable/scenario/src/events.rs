@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Name,
-    faults::{EIR, NSSF, PCF},
+    faults::{EIR, NSACF, NSSF, PCF},
 };
 
 /// An event, in the words of the event tables. What is absent can be anything.
@@ -81,6 +81,8 @@ pub enum EventLimit {
     PhoneRate,
     /// The highest rate of a flow of its own.
     FlowRate,
+    /// The rate of all data sessions of a phone in a slice together.
+    SliceRate,
     /// The data that the contract of a phone includes, if the phone is stopped once it is used up.
     IncludedData,
 }
@@ -111,6 +113,8 @@ pub enum EventInterface {
     Nausf,
     /// With the service of the equipment identity register.
     Neir,
+    /// With the service of the NSACF.
+    Nnsacf,
     /// With the service of the NSSF.
     Nnssf,
     /// With the service of the PCF.
@@ -139,6 +143,7 @@ impl EventInterface {
             Self::Namf => "namf",
             Self::Nausf => "nausf",
             Self::Neir => "neir",
+            Self::Nnsacf => "nnsacf",
             Self::Nnssf => "nnssf",
             Self::Npcf => "npcf",
             Self::Nsmf => "nsmf",
@@ -250,8 +255,12 @@ pub fn limit_rows() -> impl Iterator<Item = LimitRows> {
             way.into_iter().chain(inside.into_iter().flatten())
         })
         .chain(
-            [EventLimit::Downlink, EventLimit::Uplink, EventLimit::Phones]
-                .map(|limit| rows(limit, Kind::Gnb, None, CHANGES)),
+            [
+                (EventLimit::Downlink, CHANGES),
+                (EventLimit::Uplink, CHANGES),
+                (EventLimit::Phones, &["Refused", "Full", "Free"]),
+            ]
+            .map(|(limit, names)| rows(limit, Kind::Gnb, None, names)),
         )
         .chain(RATES)
 }
@@ -260,7 +269,7 @@ const LOSES: &[&str] = &["Dropped", "Full", "Free"];
 const CHANGES: &[&str] = &["Full", "Free"];
 
 /// Only a gNB knows whose packets they are.
-const RATES: [LimitRows; 7] = [
+const RATES: [LimitRows; 8] = [
     rows(EventLimit::SessionRate, Kind::Phone, None, &["Dropped"]),
     rows(EventLimit::SessionRate, Kind::Upf, None, &["Dropped"]),
     rows(EventLimit::IncludedData, Kind::Upf, None, &["Dropped"]),
@@ -272,6 +281,12 @@ const RATES: [LimitRows; 7] = [
     ),
     rows(
         EventLimit::PhoneRate,
+        Kind::Gnb,
+        Some(Kind::Phone),
+        &["Dropped"],
+    ),
+    rows(
+        EventLimit::SliceRate,
         Kind::Gnb,
         Some(Kind::Phone),
         &["Dropped"],
@@ -299,13 +314,14 @@ const fn rows(
     }
 }
 
-const AMF: Kind = Kind::Other("amf");
+pub(crate) const AMF: Kind = Kind::Other("amf");
 const AUSF: Kind = Kind::Other("ausf");
 const UDM: Kind = Kind::Other("udm");
-const SMF: Kind = Kind::Other("smf");
+pub(crate) const SMF: Kind = Kind::Other("smf");
 const THE_NSSF: Kind = Kind::Other(NSSF);
 const THE_PCF: Kind = Kind::Other(PCF);
 const THE_EIR: Kind = Kind::Other(EIR);
+const THE_NSACF: Kind = Kind::Other(NSACF);
 
 /// What the recording calls the one who tells the others what to do.
 pub(crate) const TIMELINE: &str = "timeline";
@@ -487,6 +503,8 @@ pub const EXCHANGES: &[Exchange] = &[
             "NgResetAcknowledge",
             "NgSetupFailure",
             "NgSetupResponse",
+            "OverloadStart",
+            "OverloadStop",
             "Paging",
             "PathSwitchRequestAcknowledge",
             "PathSwitchRequestFailure",
@@ -655,6 +673,20 @@ pub const EXCHANGES: &[Exchange] = &[
         &["CheckEquipmentIdentityResponse"],
     ),
     exchange(EventInterface::Nnssf, AMF, THE_NSSF, &["NotifyResponse"]),
+    exchange(EventInterface::Nnsacf, AMF, THE_NSACF, &["UpdatePhones"]),
+    exchange(
+        EventInterface::Nnsacf,
+        THE_NSACF,
+        AMF,
+        &["UpdatePhonesResponse"],
+    ),
+    exchange(EventInterface::Nnsacf, SMF, THE_NSACF, &["UpdateSessions"]),
+    exchange(
+        EventInterface::Nnsacf,
+        THE_NSACF,
+        SMF,
+        &["UpdateSessionsResponse"],
+    ),
     exchange(
         EventInterface::Npcf,
         SMF,
@@ -769,8 +801,10 @@ pub const EXCHANGES: &[Exchange] = &[
         THE_TIMELINE,
         Kind::Phone,
         &[
+            "ChangeTraffic",
             "CloseSession",
             "Deregister",
+            "EndTraffic",
             "Misbehave",
             "Move",
             "OpenSession",
@@ -817,6 +851,7 @@ pub const EXCHANGES: &[Exchange] = &[
         &[
             "AddNeighbor",
             "AddSecond",
+            "Carry",
             "HandOver",
             "MoveSessions",
             "ReleaseSecond",
@@ -880,7 +915,9 @@ pub const REPORTS: &[Reports] = &[
             "SessionReleased",
             "SlicesAvailable",
             "SlicesChanged",
+            "SlicesFull",
             "SlicesNotConfirmed",
+            "SlicesNotCounted",
             "SmfSilent",
             "StillRegistered",
             "TransferRefused",
@@ -928,12 +965,14 @@ pub const REPORTS: &[Reports] = &[
             "CannotProtect",
             "DataSessionChanged",
             "DataSessionNotChanged",
+            "DataSessionNotCounted",
             "DataSessionOpened",
             "DataSessionQuiet",
             "DataSessionRefused",
             "DataSessionReleased",
             "DataSessionWaits",
             "DataUsed",
+            "GuaranteeChanged",
             "Ignored",
             "LessProtected",
             "NoUpf",
@@ -992,6 +1031,10 @@ pub const REPORTS: &[Reports] = &[
         names: &["Checked", "Ignored"],
     },
     Reports {
+        node: THE_NSACF,
+        names: &["Admitted", "Full", "Ignored", "Left", "PeerRestarted"],
+    },
+    Reports {
         node: THE_PCF,
         names: &[
             "AmfRefused",
@@ -1018,6 +1061,7 @@ pub const REPORTS: &[Reports] = &[
         names: &[
             "Dropped",
             "PingAnswered",
+            "TrafficEnded",
             "TrafficOrdered",
             "TrafficReceived",
             "TrafficSent",
@@ -1028,8 +1072,12 @@ pub const REPORTS: &[Reports] = &[
         node: Kind::Gnb,
         names: &[
             "AmfLost",
+            "AmfOverloaded",
+            "AmfRecovered",
             "ArrivalRefused",
             "CommandIgnored",
+            "FlowEnded",
+            "FlowRefused",
             "GuestArrived",
             "GuestChanged",
             "GuestExpected",
@@ -1059,6 +1107,8 @@ pub const REPORTS: &[Reports] = &[
             "PhoneSentAway",
             "PhoneStillRests",
             "ProtectionChanged",
+            "RateKeptAgain",
+            "RateNotKept",
             "ReleaseNotAnswered",
             "ReportedByAmf",
             "ReportedByGnb",
@@ -1099,6 +1149,7 @@ pub const REPORTS: &[Reports] = &[
     Reports {
         node: Kind::Phone,
         names: &[
+            "Behaves",
             "BurstNotSent",
             "BurstSent",
             "CameBack",
@@ -1149,6 +1200,7 @@ pub const REPORTS: &[Reports] = &[
             "SessionOpened",
             "SlicesChanged",
             "SlicesRefused",
+            "TrafficChanged",
             "TrafficOrdered",
             "TrafficReceived",
             "TrafficRepeated",

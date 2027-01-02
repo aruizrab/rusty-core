@@ -149,6 +149,10 @@ fn accepts_events_that_can_happen() {
             "east, do: change_limits, phones: 3",
         ),
         (
+            "limit: phones, node: east, name: Refused",
+            "east, do: change_limits, phones: 3",
+        ),
+        (
             "limit: n2, peer: west, name: SentAgain",
             "{interface: n2}, do: change_limits, rate: 1Mbps",
         ),
@@ -243,7 +247,7 @@ fn rejects_events_that_cannot_happen() {
             "kind: reported, node: internet, name: Registered",
             "Registered",
             "nothing here is called Registered, expected one of Dropped, PingAnswered, \
-             TrafficOrdered, TrafficReceived, TrafficSent, Unexpected",
+             TrafficEnded, TrafficOrdered, TrafficReceived, TrafficSent, Unexpected",
         ),
         (
             "kind: received, name: RegistrationAccept",
@@ -292,6 +296,10 @@ fn only_connected_upfs_send_packets_to_each_other() {
     let unset = "nothing sets this limit, neither `limits` nor a step";
     let n3 = "links: {n3: {rate: 1Mbps}}";
     assert_eq!(waits(link, n3, chain).expect_err("only N3"), unset);
+    waits("limit: n9, peer: upf", slow, chain).expect_err("nothing is called upf");
+    waits("limit: n9, peer: regional", slow, chain).expect("from near-west and central");
+    let apart = "limit: n9, node: near-east, peer: near-west";
+    assert_eq!(waits(apart, slow, chain).expect_err("no link"), unset);
     let later = "\ntimeline:\n  narrow: {at: 2s, who: {interface: n9, to: central}, do: change_limits, \
                  rate: 1Mbps}\n";
     let narrowed = chain.replacen("\ntimeline:\n", later, 1);
@@ -447,6 +455,23 @@ fn a_rate_is_a_limit_too() {
     for event in events {
         let yaml = written(&[&step(event)]).replacen("\nradio:\n", contracts, 1);
         Scenario::parse(&yaml).unwrap_or_else(|problems| panic!("{event}: {problems:?}"));
+    }
+}
+
+#[test]
+fn the_rate_of_a_slice_is_a_limit_if_a_contract_has_one() {
+    let step = "b: {when: {kind: limit, limit: slice_rate, node: west}, who: amf, do: restart}";
+    for (rate, unset) in [
+        ("slice_rate: {\"1\": {downlink: 1Mbps}}", None),
+        (
+            "phone_rate: {downlink: 1Mbps}",
+            Some("no contract here has a `slice_rate`"),
+        ),
+    ] {
+        let contracts = format!("\ncontracts: {{basic: {{{rate}}}}}\nradio:\n");
+        let yaml = written(&[step]).replacen("\nradio:\n", &contracts, 1);
+        let message = Scenario::parse(&yaml).map_err(|problems| problems[0].message.clone());
+        assert_eq!(message.err().as_deref(), unset);
     }
 }
 

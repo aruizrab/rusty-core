@@ -77,8 +77,10 @@ pub(crate) fn smf_config() -> smf::Config {
         waypoints: Vec::new(),
         udm: UDM,
         pcf: None,
+        nsacf: None,
         networks: BTreeMap::new(),
         inactivity_timer: None,
+        back_off: None,
         epoch: EPOCH,
     }
 }
@@ -218,7 +220,7 @@ impl Network {
                         self.outbox.push((to, message));
                     }
                 }
-                Effect::SetTimer { id, timer } => {
+                Effect::SetTimer { id, timer, .. } => {
                     let due = Due::SmfTimer(self.restarts[0], timer);
                     self.queue.insert((id.at(), id.event()), due);
                 }
@@ -243,7 +245,7 @@ impl Network {
                     upf::Message::N4(datagram) => self.send(id, UPF, to, &datagram),
                     message => self.user_traffic.push((to, message)),
                 },
-                Effect::SetTimer { id, timer } => {
+                Effect::SetTimer { id, timer, .. } => {
                     let due = Due::UpfTimer(self.restarts[1], timer);
                     self.queue.insert((id.at(), id.event()), due);
                 }
