@@ -20,7 +20,7 @@ network around it, and the addresses at which clouds tell their machines secrets
   The phone is connected only once the host is, and what happens to one connection happens to the other.
   [smoltcp](https://github.com/smoltcp-rs/smoltcp) does it. It is maintained, needs no `unsafe` of ours, and has a switch to
   wait with the answer to the phone. Each connection has an instance of its own, so that a full or broken one cannot
-  hold up others. The maintainer accepted its license, 0BSD, for it and for `managed`, on which it is built ([#29](https://github.com/aruizrab/rusty-core/issues/29)), and later for [every library](https://github.com/aruizrab/rusty-core/blob/v0.9.0/GOVERNANCE.md#merging).
+  hold up others. The maintainer accepted its license, 0BSD, for it and for `managed`, on which it is built ([#29](https://github.com/aruizrab/rusty-core/issues/29)), and later for [every library](https://github.com/aruizrab/rusty-core/blob/v0.10.0-rc.1/GOVERNANCE.md#merging).
   After a loss, it often waits a whole second before it sends a packet again. So the program watches the answers of the phone
   and has it send again after about two round trips, as IETF RFC 8985 suggests.
 - **Only public addresses are open.** Closed are the special ranges of IETF RFC 6890, multicast, the address where Azure

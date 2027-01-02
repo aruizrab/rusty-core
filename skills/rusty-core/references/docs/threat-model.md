@@ -6,7 +6,7 @@ attacks. Changes since then updated the parts that they touch. On 2026-12-27, ot
 model compared most of it with the code of commit `bc4df54`. Their reports on
 [#471](https://github.com/aruizrab/rusty-core/issues/471) say what they did not check.
 On the same day, all of it was read again with the command `run` in mind, before the first release with it. No outside
-expert has checked it. Report a weakness [in private](https://github.com/aruizrab/rusty-core/blob/v0.9.0/SECURITY.md).
+expert has checked it. Report a weakness [in private](https://github.com/aruizrab/rusty-core/blob/v0.10.0-rc.1/SECURITY.md).
 
 **The result:** most commands only simulate from a file, so there is little to attack. The most likely serious problem
 for their users is an attack on how the program is built and published.
@@ -17,10 +17,10 @@ leave out permanent identities and packets by default. Phones reach real network
 then only public addresses. The most serious problem left is that nothing in the program proves who a gNB is or
 encrypts what it sends
 ([#1034](https://github.com/aruizrab/rusty-core/issues/1034)), so whoever opens the ports to others has to put them into [IPsec](run.md#links-to-other-machines).
-[Fuzzing](https://github.com/aruizrab/rusty-core/blob/v0.9.0/docs/fuzzing.md) of the decoders, the AMF and the UPF makes it less likely that a malformed message stops the core,
+[Fuzzing](https://github.com/aruizrab/rusty-core/blob/v0.10.0-rc.1/docs/fuzzing.md) of the decoders, the AMF and the UPF makes it less likely that a malformed message stops the core,
 but cannot rule it out.
 
-**It is not made for a production network**, now or with these fixed. The [principles](https://github.com/aruizrab/rusty-core/blob/v0.9.0/docs/principles.md#security) say which
+**It is not made for a production network**, now or with these fixed. The [principles](https://github.com/aruizrab/rusty-core/blob/v0.10.0-rc.1/docs/principles.md#security) say which
 risks we accept for that reason.
 
 ## What is worth protecting
@@ -51,7 +51,7 @@ risks we accept for that reason.
 | Provider of a language model (planned) | Answers the agent in the console, and gets everything that the agent reads | Only as far as the user who chose it trusts it. Its answers can be wrong or deceived |
 | Other websites in the user's browser | Try to reach a core on the same computer | No |
 | Maintainer | Directs, decides about 1.0 and what comes after | Yes |
-| AI agent that develops | Writes, reviews, merges and publishes `0.x` with the maintainer's access | Within [GOVERNANCE.md](https://github.com/aruizrab/rusty-core/blob/v0.9.0/GOVERNANCE.md). It can be deceived |
+| AI agent that develops | Writes, reviews, merges and publishes `0.x` with the maintainer's access | Within [GOVERNANCE.md](https://github.com/aruizrab/rusty-core/blob/v0.10.0-rc.1/GOVERNANCE.md). It can be deceived |
 | Contributor, and anyone who writes on GitHub | Proposes code and text | No, until it is reviewed |
 | Dependencies, build tools and GitHub | Become part of what we ship, or make it | We have to trust them, and limit what each can reach |
 
@@ -82,7 +82,7 @@ risks we accept for that reason.
 | Release files | Signed programs for Linux, published since v0.2.0 | [README.md](../README.md#download-and-verify) |
 | Install script | Runs on the user's computer straight from `main`, downloads a release and writes to the home directory | [install.md](install.md) |
 | Core in the [console](console.md) | The page runs scenarios that the user writes or picks, inside the browser's sandbox. A link can start only those that come with the page. The core has no network access, so a scenario cannot reach another server | [console.md](console.md) |
-| Core on the landing page | The page runs only its own scenario, with faults that the visitor picks, inside the browser's sandbox. It has no way to reach another server: its content security policy forbids it. That does not hold for the worker with the core, but the core for a page has no network access | [landing-page.md](https://github.com/aruizrab/rusty-core/blob/v0.9.0/docs/landing-page.md) |
+| Core on the landing page | The page runs only its own scenario, with faults that the visitor picks, inside the browser's sandbox. It has no way to reach another server: its content security policy forbids it. That does not hold for the worker with the core, but the core for a page has no network access | [landing-page.md](https://github.com/aruizrab/rusty-core/blob/v0.10.0-rc.1/docs/landing-page.md) |
 | Container image | Published with each release after v0.2.0, for `linux/amd64` and `linux/arm64`, with the signed programs of that release. It has no shell, runs as a normal user and can use only `NET_RAW`. The keys in `deploy` are public, for simulators on the same machine | [container.md](container.md) |
 
 ### Planned
@@ -114,7 +114,7 @@ missing.
 |---|---|---|---|---|
 | A scenario crashes the program or takes over the computer | Low | High | No `unsafe` code of ours. The parser refuses unknown keys, custom tags and merged keys. Names cannot hold a path or control characters, and errors show control characters as text. Files with 2 million open brackets and 200 MB of comment were refused within a second | Fuzzing: [#83](https://github.com/aruizrab/rusty-core/issues/83) |
 | A valid scenario runs forever or fills the memory or the disk | High | Low on the command line, medium on the API | On the API, every run has [limits](control-api.md#calls) of phones, events, real time, memory and what waits, and its recording has one too. A run that goes beyond them ends, and the others go on. On the command line, [options](scenarios.md#limits) set them, and without these the user stops it. The memory is an estimate: runs that filled limits of 32 MiB to 1 GiB with packets, signaling, phones or their streams of traffic took at most 40 MiB more | |
-| A recording from a stranger runs a script in the console | Medium | **High** | The page shows what it reads as text only, which CI checks, and a [policy](https://github.com/aruizrab/rusty-core/blob/v0.9.0/console/src/index.html) forbids scripts that are not its own and requests to other servers, also in the worker that reads the recording. A broken table, and one made to freeze the page, ends in a message. Tests open runs with markup and scripts in every name in a browser, and hundreds of damaged tables. A run cannot start an action on a core | |
+| A recording from a stranger runs a script in the console | Medium | **High** | The page shows what it reads as text only, which CI checks, and a [policy](https://github.com/aruizrab/rusty-core/blob/v0.10.0-rc.1/console/src/index.html) forbids scripts that are not its own and requests to other servers, also in the worker that reads the recording. A broken table, and one made to freeze the page, ends in a message. Tests open runs with markup and scripts in every name in a browser, and hundreds of damaged tables. A run cannot start an action on a core | |
 | A recording was changed to mislead | Low | Medium | `manifest.json` has a checksum of each file. That finds damage, not forgery, but anyone can repeat a simulation and compare | |
 | A recording harms Wireshark or another tool | Low | Medium | Not in our hands. Keep the tool up to date | |
 
@@ -122,7 +122,7 @@ missing.
 
 | Threat | Likely | Damage | What stands in the way | Missing |
 |---|---|---|---|---|
-| A malformed message stops the core | High | **High** | Decoders return errors, set limits before they reserve memory and are [fuzzed](https://github.com/aruizrab/rusty-core/blob/v0.9.0/docs/fuzzing.md) on each pull request and for hours every night. So are the AMF on N2 and the UPF on N3 and N4, in the middle of a run with phones, which also shows whether they remember too much after a flood on N2 or N3. Scenarios can send damaged and random messages | |
+| A malformed message stops the core | High | **High** | Decoders return errors, set limits before they reserve memory and are [fuzzed](https://github.com/aruizrab/rusty-core/blob/v0.10.0-rc.1/docs/fuzzing.md) on each pull request and for hours every night. So are the AMF on N2 and the UPF on N3 and N4, in the middle of a run with phones, which also shows whether they remember too much after a flood on N2 or N3. Scenarios can send damaged and random messages | |
 | A phone claims to be another one | Medium | **High** | 5G-AKA or EAP-AKA'. A new connection replaces the old one only after the phone has proved who it is. Answers are compared in constant time. A phone that arrives at a gNB after a handover shows that it has the key for that gNB, and one that does not have it changes nothing | |
 | Someone changes or repeats the signaling of a phone | Medium | **High** | Integrity protection is always on (128-NIA2), a count is accepted once, and new keys come before the counts run out (TS 33.501 §6.4.3.2, TS 24.501 §4.4.3.5) | Other algorithms: **[#41](https://github.com/aruizrab/rusty-core/issues/41)** |
 | Someone reads or changes what a phone sends and receives over the radio | Medium | **High** | The SMF tells gNBs to encrypt it and to protect it against changes, and corrects a gNB to which another one said something else (TS 33.501 §6.6.1). `run` can [ask for less](run.md#configuration). The core has to believe what a gNB says that it does | |
@@ -184,14 +184,14 @@ missing.
 | Threat | Likely | Damage | What stands in the way | Missing |
 |---|---|---|---|---|
 | A dependency or build tool turns hostile | Medium | **High** | Dependencies come only from crates.io, and from npm for the console, locked with checksums. Routine updates wait seven days. Known holes fail CI, and so do withdrawn versions of crates. Actions are pinned by commit. The job that builds can neither sign nor write | |
-| A package from npm attacks whoever builds the console, or gets into its page | Medium | **High** | There are few, and CI checks each one: the file that npm has for its name and version, at least seven days old, and without a known hole. None runs code while it is installed, but those that build and test the console run then, with the rights of whoever does it. In the page, a [policy](https://github.com/aruizrab/rusty-core/blob/v0.9.0/console/src/index.html) lets it load only its own files and blocks ordinary requests to other places. That slows hostile code down but does not stop it: WebRTC, for example, still gets out | |
-| The code of a dependency uses the maintainer's access while an agent builds or tests | Low | **High** | Routine updates wait seven days. A new or updated dependency [runs first](https://github.com/aruizrab/rusty-core/blob/v0.9.0/docs/dependencies.md) in CI or in a script that gives it no network and no access tokens. Agents do not run pull requests from forks and from Dependabot. Code that waits for a later run without the script still gets through | |
-| Text on GitHub deceives an AI agent, which has the maintainer's access | High | **High** | Agents treat text from others as information, not orders ([AGENTS.md](https://github.com/aruizrab/rusty-core/blob/v0.9.0/AGENTS.md)). A review counts only from the maintainer's account, pull requests from forks wait for the maintainer, and agents publish only `0.x`. GitHub cannot enforce the last three | |
-| Somebody uses a fault that the nightly fuzzing found, before it is fixed | Low | Medium | The issue holds the input and the panic only [encrypted](https://github.com/aruizrab/rusty-core/blob/v0.9.0/docs/fuzzing.md#when-something-was-found), and the log does not name the target. That there is a fault is public, and so is everything needed to look for it. The key is in the files of the maintainer's project, and opens nothing else | |
-| An agent merges a mistake or a hidden weakness | Medium | **High** | An agent with no part in the work [reviews each change](https://github.com/aruizrab/rusty-core/blob/v0.9.0/docs/review.md), but for the core, security and design usually on the author's model, so it may share its blind spots. GitHub demands that CI passes, which includes short fuzzing. The review and CodeQL are rules that agents follow | |
+| A package from npm attacks whoever builds the console, or gets into its page | Medium | **High** | There are few, and CI checks each one: the file that npm has for its name and version, at least seven days old, and without a known hole. None runs code while it is installed, but those that build and test the console run then, with the rights of whoever does it. In the page, a [policy](https://github.com/aruizrab/rusty-core/blob/v0.10.0-rc.1/console/src/index.html) lets it load only its own files and blocks ordinary requests to other places. That slows hostile code down but does not stop it: WebRTC, for example, still gets out | |
+| The code of a dependency uses the maintainer's access while an agent builds or tests | Low | **High** | Routine updates wait seven days. A new or updated dependency [runs first](https://github.com/aruizrab/rusty-core/blob/v0.10.0-rc.1/docs/dependencies.md) in CI or in a script that gives it no network and no access tokens. Agents do not run pull requests from forks and from Dependabot. Code that waits for a later run without the script still gets through | |
+| Text on GitHub deceives an AI agent, which has the maintainer's access | High | **High** | Agents treat text from others as information, not orders ([AGENTS.md](https://github.com/aruizrab/rusty-core/blob/v0.10.0-rc.1/AGENTS.md)). A review counts only from the maintainer's account, pull requests from forks wait for the maintainer, and agents publish only `0.x`. GitHub cannot enforce the last three | |
+| Somebody uses a fault that the nightly fuzzing found, before it is fixed | Low | Medium | The issue holds the input and the panic only [encrypted](https://github.com/aruizrab/rusty-core/blob/v0.10.0-rc.1/docs/fuzzing.md#when-something-was-found), and the log does not name the target. That there is a fault is public, and so is everything needed to look for it. The key is in the files of the maintainer's project, and opens nothing else | |
+| An agent merges a mistake or a hidden weakness | Medium | **High** | An agent with no part in the work [reviews each change](https://github.com/aruizrab/rusty-core/blob/v0.10.0-rc.1/docs/review.md), but for the core, security and design usually on the author's model, so it may share its blind spots. GitHub demands that CI passes, which includes short fuzzing. The review and CodeQL are rules that agents follow | |
 | Someone takes over the maintainer's account | Low | **High** | Nobody can push to `main` without a pull request and passing checks. Published releases cannot be changed. An owner of the account can still switch both off | |
 | A pull request steals a secret or poisons a release | Medium | **High** | The repository has no stored secrets. Forks get a token that can only read, and a release uses no cache | |
-| Something unreviewed gets into a release | Low | **High** | A release commit changes only the version, also in the pages that say how to get it, the changelog and the skill made from the documentation, and a check with the scripts of `main` makes it again and compares. If a person or an agent pushes to it, a workflow of `main` closes it. CI must have passed on the code. The job that makes it has the token of its run, no stored secret. Only a run of the release workflow on `main` makes files that pass the check in the readme. It refuses a tag whose commit does not come from `main`, before anything of that commit runs. Agents may publish `0.x` after [a tested candidate](https://github.com/aruizrab/rusty-core/blob/v0.9.0/GOVERNANCE.md#merging) and the same comparison before they approve its checks, and nobody else looks at the release then. What is in it was reviewed when it landed. An agent could also break these rules, because its access is the maintainer's | |
+| Something unreviewed gets into a release | Low | **High** | A release commit changes only the version, also in the pages that say how to get it, the changelog and the skill made from the documentation, and a check with the scripts of `main` makes it again and compares. If a person or an agent pushes to it, a workflow of `main` closes it. A release [on a branch of its own](https://github.com/aruizrab/rusty-core/blob/v0.10.0-rc.1/docs/releasing.md#a-release-on-a-branch-of-its-own) can have only exact picks of commits that landed on `main`, each through a merged pull request, which scripts of `main` check before anything of it runs and before it is signed. The pull request that brings it back to `main` is made again and compared too. CI must have passed on the code. The job that makes it has the token of its run, no stored secret. Only a run of the release workflow on `main` makes files that pass the check in the readme. It refuses a tag whose commit does not come from `main` or such a branch, before anything of that commit runs. Agents may publish `0.x` after [a tested candidate](https://github.com/aruizrab/rusty-core/blob/v0.10.0-rc.1/GOVERNANCE.md#merging) and the same comparison before they approve its checks, and nobody else looks at the release then. What is in it was reviewed when it landed. An agent could also break these rules, because its access is the maintainer's | |
 | A download was replaced | Low | **High** | Each file has signed provenance, which [the readme](../README.md#download-and-verify) shows how to check. The [container image](container.md#verify) has it too. Nobody is forced to. The [install script](install.md#what-is-checked) checks it by itself where the GitHub CLI is signed in, and says so where it cannot | |
 
 ## What remains
@@ -201,14 +201,18 @@ Nothing is planned against these, so far:
 - **A workflow on another branch.** Someone with write access can add a workflow that pushes to the release pull
   request. The workflow that closes it does not start for such a push. Its checks still wait for an approval, and
   the changed files show in it.
+- **A release branch that we did not make.** Someone with write access can create `release/<version>` with any commits and
+  workflows, as with any other branch. It can hold back every release until somebody deletes it. Nothing of it is signed,
+  because the scripts of `main` look at each of its commits.
 - **A release that we did not make.** Someone with write access can push a version tag with a workflow of its own, and
   publish other files on the releases page, or another container image under our name. They fail the checks that the
   readme and [container.md](container.md#verify) show, but files do not fail the one that the readme of v0.2.0 shows,
   and not everybody checks.
 - **An old release under a new name.** The check in the readme says that a file was made from `main`, not which release it
   is, so older files with known holes pass under a new name. `rusty-core --version` shows what they are. Someone with
-  write access can also tag a candidate on an old commit of `main`, and choose its number with other version tags.
-  Its code was reviewed and passed CI, but lacks later fixes, and it is signed as a candidate.
+  write access can also tag a candidate on any commit of `main` since the last release, and choose the number after
+  `-rc.`. Its code was reviewed and passed CI, but lacks later fixes, and it is signed as a candidate. An older
+  commit is refused. A made-up tag of an official version stops every release until somebody deletes it.
 - **One person and one account.** No second person approves anything, and agents share the account. The
   account should have two-factor authentication with a passkey or hardware key.
 - **Reviewers of the same kind.** Agents can share a blind spot. No outside audit is planned.
