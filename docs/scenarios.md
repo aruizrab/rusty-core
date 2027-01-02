@@ -2299,7 +2299,7 @@ other numbers. The second number is without the [help of the AMF](#functions-tha
 | `10s` | 218, 318 | 218, 1,000 | 1,000, 1,000 |
 | `1min` | 198, 246 | 247, 1,000 | 1,000, 1,000 |
 | `30min`, as usual | 111, 12 | 111, 12 | 1,000, 1,000 |
-| `none` | 141, 126 | 141, 0 | 1,000, 451 |
+| `none` | 141, 126 | 141, 0 | 1,000, 0 |
 
 The AMF uses its own `back_off`, `30min` here, for the phones that it refuses. So with `1min` for the SMF alone, the help
 makes the others wait longer. Give both the same if you change it.
