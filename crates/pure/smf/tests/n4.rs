@@ -411,10 +411,11 @@ fn a_upf_that_answers_others_is_busy_and_not_given_up() {
 #[test]
 fn a_upf_that_answers_copies_is_busy_too() {
     let (mut network, session) = with_session();
-    // The change is answered after 9.6 seconds, and its five copies after 10, 12.4, 15, 17.5 and 20.
-    let mut delays = [9600, 9500, 10_900, 11_500, 11_000, 10_500].into_iter();
+    // The change is answered after 9.6 seconds, and its five copies after 10, 14, 18, 22 and 26. So without them, the UPF
+    // would be silent for too long.
+    let mut delays = [9600, 9500, 12_500, 14_500, 15_500, 16_500].into_iter();
     network.fate = Box::new(move |_, octets| match octets[1] {
-        ESTABLISHMENT => vec![SECOND * 20],
+        ESTABLISHMENT => vec![SECOND * 28],
         MODIFICATION => delays
             .next()
             .map(Duration::from_millis)
@@ -424,7 +425,7 @@ fn a_upf_that_answers_copies_is_busy_too() {
     });
     let late = network.establish(new_session()).unwrap();
     modify(&mut network, session, 77).unwrap();
-    let (events, _) = network.after(SECOND * 21);
+    let (events, _) = network.after(SECOND * 29);
     let lost = |event: &smf::Event| matches!(event, smf::Event::AssociationLost { .. });
     assert!(!events.iter().any(lost), "{events:?}");
     assert_eq!(network.sessions_of_upf(), [session, late]);
@@ -753,12 +754,17 @@ fn answers_of_others_do_not_count() {
     other.0[1] = DELETION + 1;
     network.arrive_at_smf(UPF, other);
     assert_eq!(network.settle().0, [smf::Event::Ignored]);
-    network.arrive_at_smf(UPF, answer);
+    network.arrive_at_smf(UPF, answer.clone());
     let (smf, _) = network.settle();
     assert!(
         matches!(&smf[..], [smf::Event::SessionEstablished { session: id, .. }] if *id == session),
         "{smf:?}"
     );
+    // Nobody waits for it now, and nothing about a stranger is kept.
+    let before = network.smf.clone();
+    network.arrive_at_smf(NodeId::new(9, 9), answer);
+    assert_eq!(network.settle().0, [smf::Event::Ignored]);
+    assert!(network.smf == before);
 }
 
 /// The request ended, but nobody knows how.
