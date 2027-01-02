@@ -15,7 +15,6 @@ did() { # script and its arguments. Prints what it changed on GitHub, or why it 
 went() { # script and its arguments. Notes in a file what it did, and what GitHub would answer after that.
   run "$@" >"$work/went"
   cat "$work/went" >>"$work/all"
-  ! grep -q '^pr close' "$work/went" || : >"$CALLS.number"
   sed -nE 's/^pr create --head ([^ ]+) .*/\1/p' "$work/went" | while read -r head; do echo 9 >"$CALLS.open.${head//\//-}"; done
   git fetch -q --prune origin
 }
@@ -67,7 +66,7 @@ try_requests() { # directory, name, script, its arguments
     done
     request=$((request + 4))
   done
-  expect "$name ($((request + n - 1)) requests)" true "$( ((request + n > 4)) && echo true)"
+  expect "$name ($((request + n - 1)) requests)" true "$( ((request + n > 3)) && echo true)"
 }
 change() { # file, title. Lands on main.
   echo "$2" >>"$1"
@@ -105,7 +104,6 @@ under_way() { scripts/release-under-way.sh | paste -sd ' '; }
 update_branch() { did update-release-branch.sh "$1" "$(of_branch "$1")"; }
 close_all() { rm -f "$CALLS".open.*; }
 
-touch "$CALLS.number"
 git add .
 land 'feat: add a (#1)'
 scripts/commit-release.sh 0.2.0
@@ -158,13 +156,11 @@ expect "and one that is not on main" "$beside is not on main" "$(did start-relea
 expect "a version that is not under way cannot go on" "no release 0.3.0 is under way, but none" "$(did start-release.sh --version 0.3.0)"
 expect "nothing of this made a branch or a candidate" "" "$(git ls-remote origin 'refs/heads/release/*' 'refs/tags/v0.3*')"
 
-# The start of a release. Main has an open release pull request. Runs for a pull request or of others do not count.
+# The start of a release. Runs for a pull request or of others do not count.
 printf '%s\n' "$cut security push success" "$cut cluster pull_request failure" "$cut nightly push failure" \
   "$insecure security push failure" >"$CALLS.runs"
-echo 7 >"$CALLS.number"
 survives "a start that fails anywhere is finished by the next run" start-release.sh --without-introduction
-expect "the newest commit that passed everything becomes a candidate" "pr close 7;build v0.3.0-rc.1" "$(did start-release.sh)"
-: >"$CALLS.number"
+expect "the newest commit that passed everything becomes a candidate" "build v0.3.0-rc.1" "$(did start-release.sh)"
 expect "its branch is cut there" "$cut" "$(of_branch 0.3.0)"
 expect "the candidate is on top of it" "$cut" "$(git rev-parse v0.3.0-rc.1^)"
 expect "it says that the introduction is missing" 1 "$(GITHUB_STEP_SUMMARY=$work/summary did start-release.sh --version 0.3.0 >/dev/null
@@ -174,17 +170,15 @@ expect "the release is under way" 0.3.0 "$(under_way)"
 expect "a second one cannot start" "the release 0.3.0 is under way. Give its version to go on with it" "$(did start-release.sh)"
 expect "nor go on" "no release 0.4.0 is under way, but 0.3.0" "$(did start-release.sh --version 0.4.0)"
 expect "main makes no candidate" "0.3.0 is under way on a branch of its own. Start its next candidate there" "$(did start-candidate.sh)"
-expect "and no release pull request" "" "$(did update-release.sh)"
-echo 8 >"$CALLS.number"
-expect "it closes an open one" "pr close 8" "$(did update-release.sh)"
-: >"$CALLS.number"
-of_old_way=$(scripts/commit-release.sh 0.3.0; git rev-parse HEAD; git checkout -q main)
-expect "and pr-policy refuses it" "A release is under way on a branch of its own, so main makes none." "$(policy "$of_old_way" 'github-actions[bot]' automation/release)"
+expect "and it does nothing for it yet" "" "$(did update-release.sh)"
+by_hand=$(scripts/commit-release.sh 0.3.0; git rev-parse HEAD; git checkout -q main)
+expect "pr-policy refuses a release on main, also from our workflows" "$(only_ours automation/release)" \
+  "$(policy "$by_hand" 'github-actions[bot]' automation/release)"
 
-without_tag='main has 0.3.0 without a tag, while a release is under way on a branch of its own. Revert what brought it to main'
-git push -q origin "$of_old_way:refs/heads/main"
-git merge -q --ff-only "$of_old_way"
-expect "if it is merged all the same, main makes nothing of it" \
+without_tag='main has 0.3.0 without a tag, and releases come only from a branch of their own. Revert what brought it to main'
+git push -q origin "$by_hand:refs/heads/main"
+git merge -q --ff-only "$by_hand"
+expect "if one lands all the same, main makes nothing of it" \
   "$without_tag; 0.3.0 and no tag" \
   "$(did update-release.sh); $(git fetch -q origin; under_way) and $(git ls-remote origin refs/tags/v0.3.0 | grep . || echo no tag)"
 git reset -q --hard HEAD^
@@ -261,7 +255,7 @@ expect "it needs no issue" pass "$(by_policy "$proposed" "$bot" automation/relea
 expect "but not with an older version" "$(only_by propose-release.sh)" "$(by_policy "$proposed" "$bot" automation/release-0.2.0 release/0.2.0)"
 expect "but only for its own branch" "$(only_ours automation/release-0.3.0)" "$(by_policy "$proposed" "$bot" automation/release-0.3.0 main)"
 expect "and with its own version" "$(only_by propose-release.sh)" "$(by_policy "$proposed" "$bot" automation/release-0.4.0 release/0.4.0)"
-expect "the one of main only for main" "$(only_ours automation/release)" "$(by_policy "$proposed" "$bot" automation/release release/0.3.0)"
+expect "and only with a version" "$(only_ours automation/release)" "$(by_policy "$proposed" "$bot" automation/release release/0.3.0)"
 expect "and from our workflows" "$(only_ours automation/release-0.3.0)" "$(by_policy "$proposed" somebody automation/release-0.3.0 release/0.3.0)"
 alter() { # commit. Prints one that also changes a file.
   git checkout -q --detach "$1"
@@ -274,7 +268,7 @@ changed=$(alter "$proposed")
 expect "and with nothing else" "$(only_by propose-release.sh)" "$(by_policy "$changed" "$bot" automation/release-0.3.0 release/0.3.0)"
 expect "and on top of its branch" "$(only_by propose-release.sh)" "$(policy "$proposed" "$bot" automation/release-0.3.0 release/0.3.0 "$cut")"
 
-# Main has another version, from a release pull request that was merged all the same.
+# Main has another version, which somebody put there by hand.
 another=$(sed 's/^## \[0\.2\.0\] - /## [0.4.0] - 2026-01-01\n\n&/' CHANGELOG.md >"$work/changed"; cp "$work/changed" CHANGELOG.md
   git commit -q --all --message 'chore: release 0.4.0 (#47)'; git rev-parse HEAD)
 git push -q origin "$another:refs/heads/main"
@@ -357,13 +351,14 @@ chmod +x "$work/origin/hooks/update"
 did update-release.sh >/dev/null
 expect "its branch stays until all others are gone" "$release" "$(git ls-remote origin refs/heads/release/0.3.0 | cut -f 1)"
 rm "$work/origin/hooks/update"
-expect "main makes its own release pull request again" "pr create --head automation/release --base main" "$(did update-release.sh)"
+expect "main makes no release after that" "" "$(did update-release.sh)"
 expect "its branches are gone" "" "$(git ls-remote origin 'refs/heads/*0.3.0')"
 expect "the tag is not" "$release" "$(git ls-remote origin refs/tags/v0.3.0 | cut -f 1)"
-expect "what landed since the cut comes next" "add e" \
-  "$(git show origin/automation/release:CHANGELOG.md | sed -n '/^## \[0.4.0\]/,/^## \[0.3.0\]/p' | grep -oE '(add|mend) .' | paste -sd ' ')"
 expect "the release right after the fix of a vulnerability needs no introduction" \
   "build v0.4.0-rc.1;pr create --head automation/release-0.4.0 --base release/0.4.0" "$(did start-release.sh --without-introduction)"
+git fetch -q origin
+expect "it has what landed since the last one was cut" "add e" \
+  "$(git show origin/automation/release-0.4.0:CHANGELOG.md | sed -n '/^## \[0.4.0\]/,/^## \[0.3.0\]/p' | grep -oE '(add|mend) .' | paste -sd ' ')"
 echo 11 >"$CALLS.open.automation-release-0.4.0"
 change h 'fix: mend h (#10)'
 pick 0.4.0 "$(of_main)" 46

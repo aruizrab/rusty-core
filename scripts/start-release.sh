@@ -96,9 +96,6 @@ scripts/check-release.sh "v$next" "$candidate"
 if [[ -z $under_way ]]; then
   git push --quiet origin "$tip:refs/heads/release/$version"
   git fetch --quiet origin
-  old=$(gh pr list --head automation/release --base main --state open --json number,isCrossRepository \
-    --jq '[.[] | select(.isCrossRepository | not)][0].number // empty')
-  [[ -z $old ]] || gh pr close "$old" --comment "$version is made on the branch \`release/$version\` instead."
 fi
 if [[ -z $made ]]; then
   made=v$next
