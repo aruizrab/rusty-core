@@ -443,8 +443,9 @@ Without such a step, phones get the same slices as without an NSSF.
 The core says that a slice that went away is not available in the area of the phone, so the phone may ask again in
 another one. This is what happens to phones:
 
-- A phone that registers while a slice is away gets the slices that are left. If it finds none, it is not registered, and
-  does not try again by itself.
+- A phone that registers while a slice is away gets the slices that are left. If it finds none, it is not registered. With
+  `requested_slices`, it tries again every 12 minutes until it gets one (TS 24.501 §5.2.2.3.3), and without, it does not try
+  again by itself.
 - A registered phone with a connection learns at once that a slice goes away or comes back, and its data sessions in
   a slice that goes away end. It does not open them again by itself, also not when the slice is back. In the events of a run, this is `SlicesChanged`
   of the phone and the AMF. A slice that comes back can also end sessions: a phone that asks only for slice 2 gets its
@@ -454,7 +455,7 @@ another one. This is what happens to phones:
 - One without a connection learns it when it connects again, and one that is being handed over learns it after that.
   A handover into another tracking area can change its slices too.
 - A registered phone that loses all its slices also loses its connection. It registers again at once, and the core
-  rejects that as long as there is no slice for it. A phone with `requested_slices` tries again once, after 12 minutes, and
+  rejects that as long as there is no slice for it. A phone with `requested_slices` tries again every 12 minutes, and
   others wait until they are told to `register`. One that [moves](#movement) also tries again as soon as it uses a
   gNB in another tracking area. With `requested_slices`, it can come back to the area without its slices and be rejected
   there again, and without, it [keeps away](#quiet-phones).
