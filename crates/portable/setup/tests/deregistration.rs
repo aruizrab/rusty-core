@@ -201,10 +201,10 @@ fn a_phone_that_comes_and_goes_leaves_nothing_behind() {
     let expected = network.simulation.expected();
     assert_eq!(expected.registered, [].into());
     assert_eq!(expected.sessions, [].into());
-    // The first two rounds are different: nobody has registered before, and the core remembers
-    // the requests of a minute.
+    // The first three rounds are different: nobody has registered before, and the core remembers
+    // the requests of the last 75 seconds.
     for states in &mut states {
-        states.drain(..2);
+        states.drain(..3);
         states.dedup();
         assert_eq!(states.len(), 1);
     }

@@ -362,7 +362,8 @@ A server has no keys, so write `{}`. A network has at most 256 UPFs and 253 serv
 - **If that UPF has just lost its state, or does not answer, the core chooses again**, but not later than 15 seconds after
   the first time. The phone asks anew after 16 seconds, which replaces what the core is still trying. If the only ones
   left have lost their state, the data session waits until one works again, which the SMF reports as `DataSessionWaits`.
-  Until the core has noticed after 12.5 seconds that a UPF does not answer, other data sessions can still go there
+  Until the core has noticed that a UPF does not answer, other data sessions can still go there. That takes 12.5 seconds, or
+  up to 16 if the UPF fell silent in the middle of its answers
   ([#868](https://github.com/aruizrab/rusty-core/issues/868)).
 - **`upf_choice: weighted`** in the section `network` makes all of them share, however near they are. The default is
   `nearest`.
@@ -2287,10 +2288,11 @@ the time is over, the phone [asks again by itself](#sessions-that-a-phone-asks-f
 - **Refusing takes time too**: the SMF needs its `time` for each refusal. So a short `back_off` keeps it busy with phones
   that come back too early, until they wait longer by themselves. A long one lets phones wait although there is room.
 - **It does not help an SMF that is far too slow.** The AMF asks again when an answer takes longer than 2 seconds, and gives
-  the session up after 24. Each repeated question also takes `time`.
+  the session up after 75. The phone learns that only when it wants to use the session. Each repeated question also takes `time`.
 
-Here is an SMF that needs `10ms` for a message, when 1,000 phones ask within 10 seconds. So many have a data session
-after a while. The second number is without the [help of the AMF](#functions-that-ask-others-to-hold-back), with
+Here is an SMF that needs `10ms` for a message, when 1,000 phones register within 10 seconds and each asks a second
+later. So many have a data session after a while. This is one run with `seed: 1`, and other seeds or times give somewhat
+other numbers. The second number is without the [help of the AMF](#functions-that-ask-others-to-hold-back), with
 `tell_others: none`:
 
 | `back_off` of the SMF | 1 minute | 5 minutes | 40 minutes |
@@ -2298,7 +2300,7 @@ after a while. The second number is without the [help of the AMF](#functions-tha
 | `10s` | 218, 318 | 218, 1,000 | 1,000, 1,000 |
 | `1min` | 198, 246 | 247, 1,000 | 1,000, 1,000 |
 | `30min`, as usual | 111, 12 | 111, 12 | 1,000, 1,000 |
-| `none` | 141, 0 | 141, 0 | 1,000, 248 |
+| `none` | 141, 126 | 141, 0 | 1,000, 0 |
 
 The AMF uses its own `back_off`, `30min` here, for the phones that it refuses. So with `1min` for the SMF alone, the help
 makes the others wait longer. Give both the same if you change it.
@@ -2336,8 +2338,10 @@ reduce their requests (TS 29.500 §6.4.3, and TS 29.244 §6.2.4 for UPFs). Funct
   lost for that.
 - **If a UPF restarts and no other one has room, sessions wait for it.** All that waited go on at once. That can be too much
   for a slow one, or for another one if the UPF never comes back. A real SMF has the same problem.
-- **A UPF that is far too full is lost anyway.** If an answer takes longer than all tries of the SMF, the SMF takes the UPF
-  for dead and ends its sessions ([#1104](https://github.com/aruizrab/rusty-core/issues/1104)).
+- **A UPF that is far too full is lost anyway.** While it answers something at least every 12 seconds, the SMF waits up to a
+  minute for each answer. If one takes longer or never comes, the SMF takes the UPF for dead and ends its sessions. One never
+  comes if all six copies of a request are lost, for example because the `queue` of the UPF has no room. A far too full SMF
+  does that too, because the answers of the UPF wait in its own queue.
 - **An AUSF asks the UDM as before**, because the AMF has already held back for both. An AMF asks nobody, because it has
   the gNBs.
 
@@ -2353,8 +2357,10 @@ With `none`, the answers come so late that the AMF rejects the phones. They come
 §5.5.1.2.7), all within some seconds again, so the same happens to many of them.
 
 For a UPF that needs `10ms`, when 600 phones come within 4 seconds, about 160 have a data session after 5 minutes, and all after
-40. With `none`, the SMF loses the UPF and all sessions there after 18 seconds. But the phones ask again soon, so all have
-one after 5 minutes. So holding back protects what is open, but the wait of `30min` can cost more than it helps.
+40. With `none`, all of them have one after 5 minutes, because the SMF waits for the UPF. So the wait of `30min` can cost
+more than it helps. With `30ms` it is the other way round: with `none`, the SMF loses the UPF and all sessions there
+after 67 seconds. By then it has thousands of requests to work off, so nobody has a data session for some minutes, and
+after 10 minutes not all have one yet. Otherwise 141 phones have one after 4 minutes and keep it.
 
 ### Limits that change
 
@@ -2447,10 +2453,12 @@ A few things to know:
   serves a phone, does nothing, and neither does a copy. A late request to open a session for which the phone asked again gets
   `LateOverlappingRequest` (TS 29.502 §5.2.3.3.1), and others that came too late get `TimedOutRequest` (TS 29.500 §6.11.2).
 - The AMF repeats a request about a data session after 2, 6 and 14 seconds until the SMF answers, and the SMF answers a
-  copy as it did the first. After 24 seconds the session ends on both sides, with the event `SmfSilent` of the AMF. The
-  phone gets its own message back, or learns it when it wants to use the session. That a session ended is repeated for
-  minutes, by the AMF and also by the SMF to the AMF, the UDM and the PCF. The SMF also repeats the requests with
-  which the PCF and the UDM get to know a session.
+  copy as it did the first. After 75 seconds the session ends on both sides, with the event `SmfSilent` of the AMF, also if
+  the SMF has answered something later about it ([#1315](https://github.com/aruizrab/rusty-core/issues/1315)). The phone
+  gets its own message back, or learns it when it wants to use the session. A phone that opens a session asks again every 16
+  seconds, and each time the 75 seconds begin anew. That a session ended is repeated for minutes, by the AMF and also by the
+  SMF to the AMF, the UDM and the PCF. The SMF also repeats the requests with which the PCF and the UDM get to know a
+  session.
 - Messages of a procedure often happen at the same time. To hit one of them, use `skip` and `count`. For
   example, `skip: 2, count: 1` strikes only the third.
 - `drop` on `n2` or `xn` also drops what SCTP would send again, so it stands for a worse failure

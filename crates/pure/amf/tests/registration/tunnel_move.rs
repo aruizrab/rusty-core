@@ -20,6 +20,7 @@ use crate::{
     handover::{answer_all, for_gnb, updates, with_sessions},
     network::*,
     path_switch::{done as switched, moved as phone_moved},
+    repeating::GIVES_UP,
 };
 
 const UNSPECIFIED: Cause = Cause::RadioNetwork(CauseRadioNetwork::Unspecified);
@@ -121,7 +122,7 @@ fn an_answer_about_a_tunnel_can_be_lost() {
     network.smfs.are_silent = true;
     let first = network.n2(wanted(&network, &[5, 6]));
     answer_all(&mut network, &first, [done(1)]).assert_silent();
-    let log = network.wait(Duration::from_secs(23));
+    let log = network.wait(Duration::from_secs(GIVES_UP - 1));
     assert_eq!(log.n2, []);
     let question = &updates(&first.smf)[1];
     let again = updates(&log.smf);
@@ -138,7 +139,7 @@ fn a_session_ends_if_its_smf_does_not_say_where_its_packets_go() {
     network.smfs.are_silent = true;
     let first = network.n2(wanted(&network, &[5, 6]));
     answer_all(&mut network, &first, [done(1)]).assert_silent();
-    let mut log = network.wait(Duration::from_secs(24));
+    let mut log = network.wait(Duration::from_secs(GIVES_UP));
     let end = log.n2.remove(0);
     assert!(matches!(
         end,
