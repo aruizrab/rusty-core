@@ -398,6 +398,19 @@ fn a_phone_that_is_told_to_register_does_not_wait_any_more() {
     assert_eq!(bench.wait(Duration::from_mins(100)), []);
 }
 
+/// It is not registered, but that makes no difference for what it asks for when it comes again.
+#[test]
+fn a_phone_that_is_told_to_leave_while_it_waits_forgets_what_was_away() {
+    let others = [1, 2, 3].map(|slice| refused(slice, SliceRefusal::NotInArea));
+    let (mut bench, _) = turned_away(RegistrationReject {
+        refused_slices: others.to_vec(),
+        ..RegistrationReject::new(REFUSED)
+    });
+    bench.radio(Downlink::Release);
+    tell(&mut bench, Command::Deregister);
+    assert_eq!(asks_for(&mut bench), Some(slices(&[1, 2, 3])));
+}
+
 /// Anyone could have sent the second rejection. The phone waits only for the end of its doubt (§5.3.20.2), although
 /// it still knows that its slices are away.
 #[test]

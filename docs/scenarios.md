@@ -444,7 +444,7 @@ The core says that a slice that went away is not available in the area of the ph
 another one. This is what happens to phones:
 
 - A phone that registers while a slice is away gets the slices that are left. If it finds none, it is not registered. With
-  `requested_slices`, it tries again every 12 minutes until it gets one (TS 24.501 §5.2.2.3.3), and without, it does not try
+  `requested_slices`, it tries again every 12 minutes until it gets one (TS 24.501 §5.2.2.3.3) or is told something else, and without, it does not try
   again by itself.
 - A registered phone with a connection learns at once that a slice goes away or comes back, and its data sessions in
   a slice that goes away end. It does not open them again by itself, also not when the slice is back. In the events of a run, this is `SlicesChanged`
@@ -463,10 +463,13 @@ another one. This is what happens to phones:
   §5.1.3.2.1.4.4), also if the slice is back already. A data session that it is told to open meanwhile is opened then. A `ping`
   and its traffic are not sent, because its sessions end when it registers again.
 - A phone with `requested_slices` that was rejected and is told to `register` before the 12 minutes are over may not ask
-  for the slices that it was refused (TS 24.501 §5.5.1.2.5). It gets its default slice, and nothing tells the core that
-  it wants others. It asks for them again in another tracking area, or after it left the network.
-  The same happens without a step if another of its slices was [full](#slices-that-are-full), because then the phone comes
-  back by itself much earlier.
+  for the slices that it was refused (TS 24.501 §5.5.1.2.5). It gets its default slice, and if it was registered before,
+  nothing tells the core that it wants others. It asks for them again in another tracking area, or after it was told to
+  `deregister` or `switch_off`. If its default slice is away too, as always in a network with one slice, the core rejects it with
+  `NoSuitableCells`. Then it does not try again by itself, except in [another area or after 12 hours](#quiet-phones) if it moves. So
+  do not tell phones to `register` that wait for a slice.
+- A phone whose `requested_slices` are all unknown to the network has only its default slice. If that goes away, it
+  waits like a phone without `requested_slices`, after one more try.
 
 Each step is a change of its own, also if two begin at the same moment. A phone can then learn of one after the other.
 
