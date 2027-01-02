@@ -1159,6 +1159,36 @@ stop: {{at: 80s}}
             "{name}"
         );
     }
+
+    let timers = |rows: &[Value], name: &str| -> Vec<Value> {
+        let set = rows
+            .iter()
+            .filter(|row| row["name"] == name && row["kind"] == "timer_set");
+        set.cloned().collect()
+    };
+    // Such traffic can make phones connect. What the gNB does by the clock then is no part of it.
+    let wake = run(
+        "wake: {at: 76500ms, who: g, do: change_traffic, fault: true,
+    traffic: {ask: {every: 500ms, uplink: {size: 9kB}}}}",
+    );
+    let connected = timers(&wake, "Inactivity");
+    let mut connected = connected.iter().filter(|row| time(row) > 76_500_000_000);
+    let first = connected.next().unwrap();
+    assert!(
+        wake.iter()
+            .any(|row| row["id"] == first["cause"] && row.get("label").is_some())
+    );
+    assert!(first.get("label").is_none(), "{first}");
+
+    // The order of a stream comes so late that the host sends its first burst at once.
+    let overdue = run("n3: {at: 0s, for: 4s, who: {interface: n3}, do: delay, by: 1500ms}");
+    let (at_once, others): (Vec<_>, Vec<_>) = timers(&overdue, "Push")
+        .into_iter()
+        .partition(|row| row["expires_ns"] == row["time_ns"]);
+    assert!(at_once.len() >= 3, "{at_once:?}");
+    assert!(at_once.iter().all(|row| row.get("label").is_some()));
+    assert!(others.len() >= 100);
+    assert!(others.iter().all(|row| row.get("label").is_none()));
 }
 
 /// The same happens, but `fault: false` leaves no mark.
