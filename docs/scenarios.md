@@ -2289,8 +2289,9 @@ the time is over, the phone [asks again by itself](#sessions-that-a-phone-asks-f
 - **It does not help an SMF that is far too slow.** The AMF asks again when an answer takes longer than 2 seconds, and gives
   the session up after 75. The phone learns that only when it wants to use the session. Each repeated question also takes `time`.
 
-Here is an SMF that needs `10ms` for a message, when 1,000 phones ask within 10 seconds. So many have a data session
-after a while. The second number is without the [help of the AMF](#functions-that-ask-others-to-hold-back), with
+Here is an SMF that needs `10ms` for a message, when 1,000 phones register within 10 seconds and each asks a second
+later. So many have a data session after a while. This is one run with `seed: 1`, and other seeds or times give somewhat
+other numbers. The second number is without the [help of the AMF](#functions-that-ask-others-to-hold-back), with
 `tell_others: none`:
 
 | `back_off` of the SMF | 1 minute | 5 minutes | 40 minutes |
