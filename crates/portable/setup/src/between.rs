@@ -166,8 +166,7 @@ impl Hook<AnyNode> for Between {
             EventKind::Reported(Event::Gnb(gnb::Event::PhoneReleased { phone, .. }))
                 if self.timeline.is_leaving(event.node) =>
             {
-                // What was on its way then is lost, and what the phone was told may come to nothing.
-                self.expected.uncount(*phone);
+                // What the phone was told may come to nothing.
                 self.expected.absences.end(*phone, event.time);
             }
             EventKind::Reported(report) if report.is_above_rate() => {

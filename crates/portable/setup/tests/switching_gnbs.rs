@@ -272,6 +272,19 @@ fn the_newest_step_counts() {
         assert_eq!(log.times("gnb-1", "restarted"), [0; 0], "{other}");
     }
 
+    // It fails or restarts while it lets its phones go, although a step has already wanted it on again.
+    let on = "on: {at: 10050ms, who: gnb-1, do: switch_on}";
+    for (other, back) in [
+        ("{at: 10060ms, for: 5s, who: gnb-1, do: fail}", [15_060]),
+        ("{at: 10060ms, who: gnb-1, do: restart}", [10_060]),
+    ] {
+        let (_, log) = run(&[OFF, on, &format!("other: {other}")]);
+        let mut times = log.times("gnb-1", "started");
+        times.extend(log.times("gnb-1", "restarted"));
+        assert_eq!(times, back, "{other}");
+        assert_eq!(log.times("gnb-1", "off"), [0; 0], "{other}");
+    }
+
     // A gNB that failed is not needed any more, or is repaired earlier.
     let fail = "gone: {at: 10s, for: 30s, who: gnb-1, do: fail}";
     for (other, back) in [
@@ -569,6 +582,25 @@ timeline:
             assert!(off.len() == 1 && off[0] - at < 200, "{off:?}{yaml}");
             assert_eq!(simulation.outcome().1, [""; 0], "{yaml}");
         }
+    }
+}
+
+/// A gNB that comes on asks no other one over Xn that is off, and is not missed if the run ends before the others have
+/// found it.
+#[test]
+fn gnbs_ask_only_those_that_are_on() {
+    let stadium = include_str!("../../../../scenarios/stadium.yaml");
+    for stop in [110_500, 120_000] {
+        let yaml = stadium.replacen("at: 120s", &format!("at: {stop}ms"), 1);
+        let mut simulation = ready(&yaml);
+        let mut log = Log {
+            names: simulation.names.clone(),
+            ..Log::default()
+        };
+        let end = Time::ZERO.after(Duration::from_millis(stop));
+        simulation.sim.run_until(end, &mut log);
+        assert_eq!(simulation.outcome().1, [""; 0], "{stop}");
+        assert!(!log.said.iter().any(|(.., said)| *said == "not answered"));
     }
 }
 

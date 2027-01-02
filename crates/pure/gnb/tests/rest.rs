@@ -34,7 +34,7 @@ use rusty_core_gnb::{
     Command, Config, Downlink, DropReason, Event, Message, ReleaseReason, ResumeCause, Uplink,
     WhyNoHandover,
 };
-use rusty_core_node::Time;
+use rusty_core_node::{NodeId, Time};
 use rusty_core_types::STmsi;
 
 const HERE: &str = "999-70-000001";
@@ -647,6 +647,35 @@ fn a_phone_that_comes_back_to_say_something_is_not_let_go() {
     let mut bench = resting();
     bench.send(common::UPF, from_upf(1));
     assert_eq!(releases(&resume(&mut bench, ResumeCause::Called)), 0);
+}
+
+/// It is asked for once, although the phone had been quiet for long enough by itself. And a quiet phone does not
+/// begin to rest while the gNB waits for the AMF.
+#[test]
+fn a_phone_is_let_go_once_before_the_gnb_is_switched_off() {
+    let releases = |did: &[Did]| -> Vec<_> {
+        let cause = |did: &Did| match did {
+            Did::ToAmf(ngap::Message::UeContextReleaseRequest(request)) => request.cause,
+            _ => None,
+        };
+        did.iter().filter_map(cause).collect()
+    };
+    let operator = Cause::Misc(ngap::CauseMisc::OmIntervention);
+    let switch_off = || Message::Command(Command::SwitchOff);
+
+    let mut bench = resting_with(Config {
+        inactivity_timer: Some(Duration::from_secs(3)),
+        ..restful()
+    });
+    bench.run_until(at(3));
+    bench.send(NodeId::new(0, 0), switch_off());
+    let did = resume(&mut bench, ResumeCause::Called);
+    assert_eq!(releases(&did), [operator]);
+
+    let mut bench = bench_with(restful(), None);
+    let did = bench.send(NodeId::new(0, 0), switch_off());
+    assert_eq!(releases(&did), [operator]);
+    assert_eq!(bench.run_until(at(4)), []);
 }
 
 /// It hears only calls. What it misses, it learns when it comes back.

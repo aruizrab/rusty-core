@@ -1015,6 +1015,28 @@ fn a_request_that_cannot_be_understood_is_a_refusal() {
 }
 
 #[test]
+fn a_gnb_that_is_being_switched_off_takes_no_phone() {
+    let mut bench = Bench::with_phone(7);
+    bench.send(NodeId::new(0, 0), Message::Command(Command::SwitchOff));
+    let cause = Cause::Misc(CauseMisc::OmIntervention);
+    let failure = HandoverFailure {
+        amf_ue_id: amf_id(70),
+        cause: Some(cause),
+        diagnostics: None,
+    };
+    assert_eq!(
+        bench.amf(request(vec![to_take_over(5, &wanted())])),
+        [
+            Did::ToAmf(failure.into()),
+            Did::Reported(Event::PhoneNotTaken {
+                cause: HandoverCause::N2(cause)
+            }),
+        ]
+    );
+    assert_eq!(bench.gnb().known_phones(), 1);
+}
+
+#[test]
 fn a_full_gnb_takes_no_phone() {
     let mut bench = Bench::ready();
     let gnb = bench.0.node_mut(GNB).unwrap();
