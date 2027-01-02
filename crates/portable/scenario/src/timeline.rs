@@ -80,6 +80,10 @@ pub enum What {
     /// These gNBs are off from one moment to the next. If the step is undone, they start again without
     /// their state.
     Fail(Who),
+    /// These gNBs start, if they were off. If the step is undone, they are switched off.
+    SwitchOn(Who),
+    /// These gNBs let their phones go and are off then. If the step is undone, they start again.
+    SwitchOff(Who),
     /// The signal of these gNBs gets weaker. If the step is undone, it gets as strong as before.
     Weaken {
         /// Which gNBs.
@@ -328,6 +332,8 @@ impl Step {
             | What::ChangeLimits(_) => true,
             What::Phones { .. }
             | What::HandOver { .. }
+            | What::SwitchOn(_)
+            | What::SwitchOff(_)
             | What::AddSecondGnb { .. }
             | What::ReleaseSecondGnb(_)
             | What::WithdrawSlice(_)

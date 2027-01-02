@@ -971,6 +971,7 @@ impl<'a> Row<'a> {
             }
             FaultEffect::Restarted => "Restarted",
             FaultEffect::Failed => "Failed",
+            FaultEffect::SwitchedOff => "SwitchedOff",
             FaultEffect::Started => "Started",
             FaultEffect::Weakened { by, over } => {
                 also = [("by", json!(by)), ("over_ns", nanoseconds(*over))].into();

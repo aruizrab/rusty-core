@@ -135,6 +135,7 @@ impl Observer<AnyNode> for Log {
                     FaultEffect::Duplicated { .. } => "duplicate",
                     FaultEffect::Restarted => "restart",
                     FaultEffect::Failed => "fail",
+                    FaultEffect::SwitchedOff => "switch off",
                     FaultEffect::Started => "start",
                     FaultEffect::Weakened { .. } => "weaken",
                     FaultEffect::Disconnected { .. } => "disconnect",

@@ -658,7 +658,7 @@ timeline:
 | `at`, `after`, `with`, `each_after`, `when` | [When it begins](#when-a-step-begins) | One of them is required |
 | `who` | Who does it, or to whom it happens: a name, a list, or [some of many](#who-does-a-step) | Required, except with `each_after`: then it is everybody who did that step |
 | `do` | What happens | Required |
-| `for` | After how long it is undone: a time, or a range such as `{from: 1s, to: 5s}`. Only for messages, slices, policies, limits, phones that [vanish](#phones-that-vanish), those with [other traffic](#other-traffic-during-a-run), and gNBs that [fail](#gnbs-that-fail), [get weaker](#gnbs-that-get-weaker) or lose their link | At the end of the run, except that a phone stays away |
+| `for` | After how long it is undone: a time, or a range such as `{from: 1s, to: 5s}`. Only for messages, slices, policies, limits, phones that [vanish](#phones-that-vanish), those with [other traffic](#other-traffic-during-a-run), and gNBs that are [switched on or off](#gnbs-that-come-and-go), [fail](#gnbs-that-fail), [get weaker](#gnbs-that-get-weaker) or lose their link | At the end of the run, except that phones and gNBs stay as they are |
 | `over`, `gap`, `stages` | How the step [spreads](#many-phones-in-one-step) over many phones or gNBs | All at once |
 | `every`, `times` | How often it [repeats](#steps-that-repeat) | It happens once |
 | `fault` | Whether it is a fault, which the [labels](datasets.md#labels) of the event tables mark | `true` for what goes [wrong](#faults) and for phones that [misbehave](#misbehaving-phones), otherwise `false` |
@@ -669,7 +669,8 @@ What `do` can say depends on `who`:
 |---|---|
 | A phone, such as `phone-1`, a group, or a phone of a group, such as `sensors-7` | [What phones do](#what-phones-do) |
 | A link, such as `{interface: n2, from: amf}` | `drop`, `delay`, `change`, `duplicate`, see [Faults](#faults) |
-| A core function, such as a UPF, or a gNB | `restart`, and for a gNB `fail`, `disconnect` and `weaken`, see [Faults](#faults) |
+| A gNB, a [group of gNBs](#groups-of-gnbs), or one of its gNBs, such as `masts-3` | `switch_on` and `switch_off`, see [gNBs that come and go](#gnbs-that-come-and-go), and `restart`, `fail`, `disconnect` and `weaken`, see [Faults](#faults) |
+| A core function, such as a UPF | `restart`, see [Faults](#faults) |
 | A gNB, a core function, or a link | `change_limits`, see [Limits](#limits-that-change) |
 | `nssf` | `withdraw_slice`, see [Slices that go away](#slices-that-go-away) |
 | `pcf` | `change_policy`, see [Policies that change](#policies-that-change) |
@@ -944,6 +945,52 @@ timeline:
 - **A phone that floods is not registered**, so it does not come back by `for`.
 - **It is not a fault**, because it is everyday life. `fault: true` makes it one.
 - A phone that is due back only after the end of the run stays away.
+
+### gNBs that come and go
+
+Try [`stadium.yaml`](../scenarios/stadium.yaml), in which gNBs of a stadium are on for a match only.
+
+```yaml
+gnb_groups:
+  stadium:
+    on_at_start: false
+    # and everything else that a group needs
+timeline:
+  match: {at: 1h, for: 3h, who: stadium, do: switch_on}
+  night: {at: 6h, for: 5h, who: [mast-2, mast-3], do: switch_off, over: 10min}
+```
+
+gNBs are on from the start, unless they have `on_at_start: false`. `for` undoes either word after that time.
+
+- **`switch_on` starts a gNB.** It connects to the core and to its neighbors, and from then on phones hear it, as after
+  [a failure](#gnbs-that-fail).
+- **`switch_off` lets the phones go first.** The gNB asks the AMF to end the connection of each phone, which stays registered
+  (TS 38.413 §8.3.2), and turns away those that want to connect or come from another gNB. It calls phones that rest
+  first, so that they hear it. A phone that is on its way to this gNB is let go once it has arrived. Once all are gone,
+  the gNB waits for 100 ms more, so that they get what it sent last. If the AMF does not answer, or a phone that rests
+  does not hear the call, it waits for 5 seconds, and then for the same 100 ms. Then it is off, and the AMF knows that
+  at once. All these times are our choice.
+- **A data session that the core still sets up then** fails, because the gNB takes none any more. The phone asks again once it is
+  connected.
+- **Phones look for another gNB at once**, and connect there if they still have something to send. Without one they report `NoCell`,
+  stay registered and wait, as after a failure. They have no connection then, so a phone that `network_deregister` removes
+  before it connects again [does not learn of it](#run) and can register again by itself.
+- **The gNB does not hand phones over first**, as a real one may (TS 38.300 §15.4.2.1), and does not tell its neighbors. Some
+  packets on their way get lost.
+- **It is no fault**: `sim` still checks at the end that phones have what the steps promise. It leaves out what nobody can
+  say, such as pings that got lost then, phones that hear no gNB any more, and all that a phone is told while it hears none,
+  until it is told to register again. It does not count the packets of [traffic](#traffic) any more of phones whose gNB went
+  off or came on again, for the rest of the run. A phone that is told to register and never reaches a gNB at all fails the run.
+- **The newest step counts.** When its `for` is over, the gNB is again what the other steps want that still last, or else what
+  it was before all of them. So a gNB that fails for five seconds during a `switch_on` is back after them, and still goes off when the
+  `switch_on` ends. One that a `switch_on` repairs for a while during a `fail` is off again after that, until the failure is over.
+- **Of steps with the same word, only the newest lasts.** A second `switch_on` moves the end of the first one, to its own `for` or to
+  never.
+- **If a gNB is wanted again while it lets its phones go**, it goes off and starts again at once. Phones that it
+  turned away meanwhile do not wait any longer then.
+- **A `switch_on` with `for` leaves a gNB alone that is on for good.** It is not switched off after that time.
+- **A gNB that is off on purpose** cannot fail, restart or lose its link. If it fails or restarts while it lets its phones go, it is off
+  at once, and stays off for as long as the `switch_off` says.
 
 ### Who does a step
 
@@ -1243,7 +1290,7 @@ timeline:
 | `first_id` | gNB ID of the first one. Each other one is one higher than the one before | Required |
 | `tracking_area` | The tracking area of all of them | Required |
 | `grid` | Where they are: the place of the first one, the `spacing` between neighbors in whole meters, and how many `columns` are in a row. The first row goes to the east, and each further one is north of the one before | Required with the section `radio`, and only possible then |
-| `inactivity_timer`, `rest_after`, `height`, `channel`, `limits`, `cannot_protect` | The same as in `gnbs`, for each of them | As in `gnbs` |
+| `inactivity_timer`, `rest_after`, `height`, `channel`, `limits`, `cannot_protect`, `on_at_start` | The same as in `gnbs`, for each of them | As in `gnbs` |
 | `xn` | To which gNBs each of them is connected over Xn, as in `gnbs`. The name of a group, also of this one, stands for all others in it to which phones can go, and `[]` for no connection | All gNBs that share a group of moving phones |
 
 - **They are called like the group**, with a hyphen and their number from 1, and behave like gNBs in `gnbs`.

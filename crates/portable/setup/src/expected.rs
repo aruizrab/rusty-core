@@ -483,8 +483,16 @@ impl Expected {
         };
         let phone = event.node;
         let is_undone = settling::is_undone(report);
+        let is_behind = self.absences.is_behind(phone, event.time);
+        if is_behind
+            && let ue::Event::SessionNotClosed { reason, .. } = report
+            && !matches!(reason, ue::SessionFailure::NotOpen)
+        {
+            // It was told to, but has the session still, and does not try again.
+            self.expect_anything(phone);
+        }
         if self.settling.within().is_zero() {
-            return is_undone && self.absences.is_behind(phone, event.time);
+            return is_undone && is_behind;
         }
         if settling::is_too_early(report) && self.settling.may_go_on(Time::ZERO, event.time) {
             self.interrupt(phone);
@@ -533,6 +541,13 @@ impl Expected {
     /// Nobody can say how many pings and packets this phone gets, also because a gNB of it goes off, or is on again.
     pub(crate) fn uncount(&mut self, phone: NodeId) {
         self.uncounted_pings.insert(phone);
+        self.uncounted_traffic.insert(phone);
+    }
+
+    /// A gNB of this phone goes off or is on again. Nobody can say how many packets that costs. Pings without an answer
+    /// are excused only for some time.
+    pub(crate) fn gnb_comes_or_goes(&mut self, phone: NodeId, now: Time) {
+        self.absences.blinks(phone, now);
         self.uncounted_traffic.insert(phone);
     }
 

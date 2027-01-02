@@ -130,7 +130,7 @@ missing, so:
   `next_event`) and these lists. A key is missing if nobody knows it.
   - `nodes` has everything but phones, each with its name (`node`) and the `number` that `data` in the event table calls it. A
     node on N3 or N4 also has its `address`, and a gNB says whether the AMF had accepted it (`ready`) and [where it is](#where-phones-are) (`antenna`). One that
-    [failed](scenarios.md#gnbs-that-fail) and has not started again has `off: true`. One that
+    is off, because it [failed](scenarios.md#gnbs-that-fail) or a step [has yet to switch it on](scenarios.md#gnbs-that-come-and-go), has `off: true`. One that
     [sends weaker](scenarios.md#gnbs-that-get-weaker) than usual has `weakened`: by how much `now`, `by` how much in the end, both in
     hundredths of dB, and how much longer it takes to get there (`over_ns`).
   - `phones` has each phone with its `node`, `number` and `supi`, whether it takes itself for `registered`, and its `gnb`, or the
@@ -210,7 +210,7 @@ that wait for it.
 
 What a phone could not do is only a `note` if something that had happened by then can be why:
 
-- A fault had struck, anywhere in the network.
+- A fault had struck, or a gNB had been [switched on or off](scenarios.md#gnbs-that-come-and-go), anywhere in the network.
 - The network had [limits](scenarios.md#limits-of-the-network), from the start or because of a step that had begun. Only [short
   delays](scenarios.md#runs-with-short-delays) do not count.
 - With a short delay, two orders to the phone had met on the way, the core had removed it or ended its data session while it
@@ -393,10 +393,11 @@ the names of the new `phones`, `groups` and `steps`.
 | `Duplicated` | A copy arrives too, `after_ns` later. This row is the cause of the copy only |
 | `Restarted` | The node lost its state and starts again |
 | `Failed` | The gNB [is off](scenarios.md#gnbs-that-fail) from now on. It is the cause of what the phones and the core make of it |
-| `Started` | The gNB was off, and starts again without its state |
+| `SwitchedOff` | The gNB is off from now on, because somebody [switched it off](scenarios.md#gnbs-that-come-and-go). It has let its phones go before |
+| `Started` | The gNB was off, and starts with an empty memory |
 | `Weakened` | The gNB [sends weaker](scenarios.md#gnbs-that-get-weaker), or as strong as usual again. In `data`, `by` is how much weaker than usual in hundredths of dB, and `over_ns` how long it takes to get there |
 | `Disconnected` | The node and `peer` lost their association. Both get an `N2Lost`, which is no real message, except an AMF that restarts at that moment, and a gNB that is off. If `node` is the AMF, only it gets one: the gNB had failed, and is on again without a link |
-| `LostUnderWay` | A message to `peer` was lost with the association, or it had not left a node that restarted or failed: it still waited in the cell of that gNB, in that core function, or before a link with a [rate](scenarios.md#limits-of-the-network) that a fault or a lack of room kept it from. Or it reached a gNB that is off. `request` in `data` is the row that would have caused its arrival, and `cause` is the `Disconnected`, `Restarted` or `Failed` row |
+| `LostUnderWay` | A message to `peer` was lost with the association, or it had not left a node that restarted or failed: it still waited in the cell of that gNB, in that core function, or before a link with a [rate](scenarios.md#limits-of-the-network) that a fault or a lack of room kept it from. Or it reached a gNB that is off. `request` in `data` is the row that would have caused its arrival, and `cause` is the `Disconnected`, `Restarted`, `Failed` or `SwitchedOff` row |
 
 | `interface` | Between | Content |
 |---|---|---|

@@ -60,7 +60,7 @@ impl Cells {
                 return Some((number, level));
             };
             let level = level.lowered(ctx.weaker_by(sender));
-            (!ctx.is_off(sender)).then_some((number, level))
+            (!ctx.is_silent(sender)).then_some((number, level))
         });
         heard.collect()
     }
@@ -344,7 +344,7 @@ impl Phone {
 
     /// Whether the phone can use its gNB: it is on, and strong enough when the phone last looked.
     pub(crate) fn hears_gnb(&self, ctx: &Ctx<'_>) -> bool {
-        !ctx.is_off(self.gnb) && !self.has_weak_gnb()
+        !ctx.is_silent(self.gnb) && !self.has_weak_gnb()
     }
 
     /// Whether the signal of its gNB was too weak when the phone last looked.

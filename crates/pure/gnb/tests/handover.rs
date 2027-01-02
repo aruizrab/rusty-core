@@ -322,6 +322,8 @@ fn a_phone_that_hears_another_gnb_better_goes_there() {
     let lost: Vec<_> = bench.gnb().lost_between_gnbs().collect();
     assert_eq!(lost.len(), 1);
     assert_eq!((lost[0].0, lost[0].1.packets), (PHONE, 1));
+    let after_restart = common::xn::restarted(&bench);
+    assert!(after_restart.gnb().lost_between_gnbs().eq(lost));
     // The phone hears nothing more.
     let reason = ReleaseReason::Command(Some(DONE));
     assert_eq!(
@@ -1012,6 +1014,28 @@ fn a_request_that_cannot_be_understood_is_a_refusal() {
     };
     assert_eq!(failure.cause, Some(cause));
     assert_eq!(*reported, HandoverCause::N2(cause));
+}
+
+#[test]
+fn a_gnb_that_is_being_switched_off_takes_no_phone() {
+    let mut bench = Bench::with_phone(7);
+    bench.send(NodeId::new(0, 0), Message::Command(Command::SwitchOff));
+    let cause = Cause::Misc(CauseMisc::OmIntervention);
+    let failure = HandoverFailure {
+        amf_ue_id: amf_id(70),
+        cause: Some(cause),
+        diagnostics: None,
+    };
+    assert_eq!(
+        bench.amf(request(vec![to_take_over(5, &wanted())])),
+        [
+            Did::ToAmf(failure.into()),
+            Did::Reported(Event::PhoneNotTaken {
+                cause: HandoverCause::N2(cause)
+            }),
+        ]
+    );
+    assert_eq!(bench.gnb().known_phones(), 1);
 }
 
 #[test]

@@ -280,6 +280,18 @@ fn count(list: &Value) -> usize {
     list.as_array().map_or(0, Vec::len)
 }
 
+/// Without a gNB, a phone can do nothing of what it is told. That its session is missing later follows from it.
+#[test]
+fn a_phone_that_heard_no_gnb_is_excused() {
+    let first = "    tracking_area: \"000001\"\n";
+    let off = format!("{first}    on_at_start: false\n");
+    let on = "  on: {at: 10s, who: gnb-1, do: switch_on}\n  \
+              later: {at: 15s, who: phone-1, do: ping}";
+    let yaml = long(on).replacen(first, &off, 1);
+    let (problems, notes) = steps(&yaml);
+    assert_eq!((count(&problems), count(&notes) > 0), (0, true), "{notes}");
+}
+
 #[test]
 fn misbehavior_excuses_only_what_failed_after_it() {
     let ping_before = long(

@@ -70,6 +70,8 @@ pub(super) enum Does {
     Restart,
     Disconnect,
     Fail,
+    SwitchOn,
+    SwitchOff,
     /// The signal of the gNB gets weaker, and for how long it does so.
     Weaken(Decibels, Duration),
     /// The gNB of each phone hands it over to this one.
@@ -145,6 +147,8 @@ impl Planned {
             What::Restart(who) => (choice(who)?, Does::Restart),
             What::Disconnect(who) => (choice(who)?, Does::Disconnect),
             What::Fail(who) => (choice(who)?, Does::Fail),
+            What::SwitchOn(who) => (choice(who)?, Does::SwitchOn),
+            What::SwitchOff(who) => (choice(who)?, Does::SwitchOff),
             What::Weaken { who, by, ramp } => (choice(who)?, Does::Weaken(*by, *ramp)),
             What::Messages(_) => (Choice::default(), Does::Strike),
             What::ChangeLimits(LimitChange::Links { .. }) => {
@@ -338,6 +342,11 @@ impl Planned {
 }
 
 impl Does {
+    /// Whether a gNB can be off because of it, or start.
+    pub(super) const fn switches(&self) -> bool {
+        matches!(self, Self::Fail | Self::SwitchOn | Self::SwitchOff)
+    }
+
     /// Whether only one function can do it.
     pub(super) const fn is_of_function(&self) -> bool {
         matches!(self, Self::Set(_))

@@ -54,7 +54,7 @@ impl Phone {
     }
 
     pub(crate) fn hears_nothing_from(&mut self, gnb: NodeId, ctx: &mut Ctx<'_>) {
-        if !ctx.is_off(gnb) || !self.noticed_gnbs().any(|own| own == gnb) {
+        if !ctx.is_silent(gnb) || !self.noticed_gnbs().any(|own| own == gnb) {
             return;
         }
         if self.gnb == gnb {
@@ -86,7 +86,7 @@ impl Phone {
     /// The gNB is on again. It has forgotten its connections, but a phone learns that only when it uses its
     /// own.
     pub(crate) fn hears_again(&mut self, gnb: NodeId, ctx: &mut Ctx<'_>) {
-        if self.gnb == gnb && !ctx.is_off(gnb) {
+        if self.gnb == gnb && !ctx.is_silent(gnb) {
             // The gNB does not know who listens.
             self.listening = None;
             // It can have got weaker while it was off.
@@ -96,6 +96,10 @@ impl Phone {
             }
             self.hears_its_gnb(ctx);
             self.find_cell(ctx);
+            // T302 does not last longer than the cell in which it began (TS 38.331 §7.1.1).
+            if matches!(self.reach, Reach::Full(_)) {
+                self.try_again(ctx);
+            }
         }
     }
 
@@ -117,7 +121,7 @@ impl Phone {
             return;
         }
         if !self.is_quiet() {
-            if !ctx.is_off(at) {
+            if !ctx.is_silent(at) {
                 // It has the connection until it notices that nobody answers.
                 ctx.send(at, Message::Uplink(Uplink::Silence));
             }

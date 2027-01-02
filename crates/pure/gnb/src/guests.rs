@@ -36,7 +36,7 @@ use rusty_core_types::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Ctx, DataSession, Downlink, Event, Gnb, Message, OverTwo, Setup, Timer,
+    Ctx, DataSession, Downlink, Event, Gnb, Message, OverTwo, Timer,
     forwarding::Onward,
     user_plane::Link,
     xn::{WRONG_STATE, send_xn},
@@ -319,7 +319,14 @@ impl Gnb {
             send_xn(gnb, refusal, ctx);
             ctx.emit(|| Event::GuestNotTaken { gnb, cause });
         };
-        if self.setup != Setup::Complete || !self.links.is_up(gnb) {
+        if self.goodbye.is_some() {
+            refuse(
+                Cause::RadioNetwork(CauseRadioNetwork::SwitchOffOngoing),
+                ctx,
+            );
+            return;
+        }
+        if !self.takes_phones() || !self.links.is_up(gnb) {
             refuse(WRONG_STATE, ctx);
             return;
         }
@@ -1073,6 +1080,22 @@ impl Gnb {
             }
             Stage::Served | Stage::Left => self.forget_guest(id, ctx),
         }
+    }
+
+    /// The gNB serves no guest any more. The first gNB of each goes on without this one.
+    pub(crate) fn leave_guests(&mut self, ctx: &mut Ctx<'_>) {
+        let guests = self.guests.all.iter();
+        let served = guests.filter(|(_, guest)| guest.is_served());
+        let ids: Vec<_> = served.map(|(id, _)| *id).collect();
+        for id in ids {
+            self.leave_guest(id, CauseRadioNetwork::SwitchOffOngoing, ctx);
+        }
+    }
+
+    /// Whether the first gNB of every guest knows that this one does not serve it any more.
+    pub(crate) fn has_left_guests(&self) -> bool {
+        let mut guests = self.guests.all.values();
+        guests.all(|guest| matches!(guest.stage, Stage::Left))
     }
 
     /// The first gNB of these guests started anew.

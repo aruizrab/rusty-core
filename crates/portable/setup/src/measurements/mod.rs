@@ -483,13 +483,13 @@ impl Measurements {
     /// Takes note of what a fault did at this node, or to what it sent.
     fn struck(&mut self, node: NodeId, effect: &FaultEffect<'_, Message>, now: Now) {
         match effect {
-            FaultEffect::Failed => _ = self.off.insert(node),
+            FaultEffect::Failed | FaultEffect::SwitchedOff => _ = self.off.insert(node),
             FaultEffect::Started => _ = self.off.remove(&node),
             _ => {}
         }
         match effect {
             // What the node counted goes on in the measurements, but what it had is gone.
-            FaultEffect::Restarted | FaultEffect::Failed => match node {
+            FaultEffect::Restarted | FaultEffect::Failed | FaultEffect::SwitchedOff => match node {
                 AMF => self.amf.restarted(now),
                 SMF => self.smf.restarted(now),
                 // Whatever else it is, a node that is no gNB has nothing to forget.

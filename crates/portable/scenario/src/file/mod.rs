@@ -325,6 +325,14 @@ struct GnbFile {
     #[serde(default)]
     #[schemars(with = "Vec<RadioProtection>", extend("uniqueItems" = true))]
     cannot_protect: Vec<Spanned<Word<RadioProtection>>>,
+    /// Whether it is on when the run starts. If not, it is off until a step switches it on.
+    #[serde(default = "yes")]
+    on_at_start: bool,
+}
+
+/// What a switch says that is on if absent.
+const fn yes() -> bool {
+    true
 }
 
 /// Takes out the default `null`, which the key does not accept.
@@ -1214,6 +1222,7 @@ impl File {
                 site: gnb.site(radio.as_ref()),
                 limits: gnb.own_limits(&limits),
                 cannot_protect: gnb.cannot_protect.iter().map(|it| it.value.0).gather(),
+                off_at_start: !gnb.on_at_start,
                 id: gnb.id.value,
                 tracking_area: gnb.tracking_area.value,
             };

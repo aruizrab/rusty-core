@@ -396,6 +396,7 @@ impl Gnb {
             return;
         }
         match command {
+            Command::SwitchOff => self.switch_off(ctx),
             Command::AddNeighbor { gnb, neighbor } => self.add_neighbor(gnb, neighbor, ctx),
             Command::TakePhones(most) => self.set_most_phones(most),
             Command::HandOver { phone, to, hears } => {

@@ -130,7 +130,7 @@ impl<T: Copy> Open<T> {
             }
             // It sends nothing, and what phones do about it comes from what they measure.
             FaultEffect::Weakened { .. } => {}
-            FaultEffect::Failed | FaultEffect::Started => {
+            FaultEffect::Failed | FaultEffect::SwitchedOff | FaultEffect::Started => {
                 self.known.retain(|_, known| known.only_for != Some(node));
                 self.failures.extend(value.map(|value| (id, value)));
             }

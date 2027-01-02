@@ -222,7 +222,13 @@ impl Simulation {
                 neighbors: neighbors(&all_neighbors, scenario, &cells, name).collect(),
             })?;
             let id = gnb_node(gnb.id);
-            simulation.add(id, name.as_str(), AnyNode::Gnb(Box::new(node)))?;
+            let node = AnyNode::Gnb(Box::new(node));
+            if gnb.off_at_start {
+                simulation.sim.insert_off(id, node)?;
+                simulation.names.insert(id, name.to_string());
+            } else {
+                simulation.add(id, name.as_str(), node)?;
+            }
             simulation.addresses.insert(id, gnb_address(number));
         }
         Ok(simulation)
@@ -329,7 +335,12 @@ impl Simulation {
         // A function or a gNB that restarts is then as it would be at the start of a run, but the
         // UDM knows the new phones.
         let mut restarts = new.timeline.values();
-        let restarts = restarts.any(|step| matches!(step.what, What::Restart(_) | What::Fail(_)));
+        let restarts = restarts.any(|step| {
+            matches!(
+                step.what,
+                What::Restart(_) | What::Fail(_) | What::SwitchOn(_) | What::SwitchOff(_)
+            )
+        });
         let fresh = restarts.then(|| Self::without_phones(&all)).transpose()?;
         let fresh = fresh.as_ref().map_or(&self.sim, |fresh| &fresh.sim);
         let steps = Addition::new(new, &directory, |name| added.number_of(name), fresh)?;

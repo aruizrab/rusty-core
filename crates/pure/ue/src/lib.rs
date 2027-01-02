@@ -1131,7 +1131,7 @@ impl Phone {
         };
         if wanted != self.listening {
             if let Some((gnb, identity)) = self.listening
-                && !ctx.is_off(gnb)
+                && !ctx.is_silent(gnb)
             {
                 ctx.send(gnb, Message::Uplink(Uplink::StopListening(identity)));
             }

@@ -96,7 +96,11 @@ impl<N: Node, H: Hook<N>> Underway for Kept<'_, N, H> {
     }
 
     fn is_off(&self, peer: NodeId) -> bool {
-        self.off.contains_key(&peer) || self.hook.is_silent(peer)
+        self.off.contains_key(&peer)
+    }
+
+    fn is_silent(&self, peer: NodeId) -> bool {
+        self.is_off(peer) || self.hook.is_silent(peer)
     }
 
     fn weaker_by(&self, peer: NodeId) -> u16 {
@@ -129,7 +133,7 @@ pub struct Sim<N: Node, H: Hook<N> = (), R: Randomness = Seed> {
 }
 
 /// The nodes that are off, with the fault that did it and its event.
-type Off = BTreeMap<NodeId, (u32, EventId)>;
+type Off = BTreeMap<NodeId, Option<(u32, EventId)>>;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(bound = "")]
@@ -302,6 +306,25 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
         self.insert_because(id, node, self.now, Some(cause))
     }
 
+    /// Adds a node that is off until [`Incident::Start`].
+    ///
+    /// # Errors
+    ///
+    /// Fails if the identifier is taken, and changes nothing.
+    pub fn insert_off(&mut self, id: NodeId, node: N) -> Result<(), DuplicateNode> {
+        if self.nodes.contains_key(&id) {
+            return Err(DuplicateNode(id));
+        }
+        let slot = Slot {
+            node,
+            random: self.randomness.stream(id),
+            start_cause: None,
+        };
+        self.nodes.insert(id, Box::new(slot));
+        self.off.insert(id, None);
+        Ok(())
+    }
+
     /// Whether this node is off.
     #[must_use]
     pub fn is_off(&self, id: NodeId) -> bool {
@@ -466,7 +489,7 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
     ) {
         let off = self.off.get(&to).copied();
         let input = match (input, off) {
-            (Input::Message { from, message }, Some(by)) => {
+            (Input::Message { from, message }, Some(Some(by))) => {
                 let lost = Carried {
                     cause: request,
                     from,
@@ -824,13 +847,14 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
     ) {
         let was_off = self.off.contains_key(&node);
         let fits = match event {
-            Incident::Restart(_) | Incident::Fail => !was_off,
+            Incident::Restart(_) | Incident::Fail | Incident::SwitchOff => !was_off,
             Incident::Start(_) => was_off,
             Incident::Disconnect { .. } | Incident::Weaken { .. } => true,
         };
         if !fits {
             return;
         }
+        let is_planned = matches!(event, Incident::SwitchOff);
         let fault_id = self.next_id.take_next();
         let mut happened = |effect| {
             let event = RunEvent {
@@ -865,12 +889,16 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
                 self.queue
                     .insert(self.now, (self.now, fault_id), Pending { to: node, input });
             }
-            Incident::Fail => {
+            Incident::Fail | Incident::SwitchOff => {
                 if !self.nodes.contains_key(&node) {
                     return;
                 }
-                happened(FaultEffect::Failed);
-                self.off.insert(node, (fault, fault_id));
+                happened(if is_planned {
+                    FaultEffect::SwitchedOff
+                } else {
+                    FaultEffect::Failed
+                });
+                self.off.insert(node, Some((fault, fault_id)));
                 self.lose_what_it_keeps(node, (fault, fault_id), observer);
             }
             Incident::Weaken { by, over } => happened(FaultEffect::Weakened { by, over }),

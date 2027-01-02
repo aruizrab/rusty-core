@@ -115,6 +115,23 @@ fn answers_a_call_at_once() {
     );
 }
 
+/// The gNB was off meanwhile, so what it said before does not count any more.
+#[test]
+fn a_phone_connects_at_once_if_its_gnb_was_off() {
+    let mut bench = Bench::registering();
+    bench.radio(FULL);
+    assert!(!connects(&bench.wait(SECOND)));
+    assert!(connects(&bench.radio(Downlink::Signal)));
+
+    let mut bench = Bench::online();
+    bench.radio(Downlink::Release);
+    bench.tell(ping());
+    bench.radio(FULL);
+    assert!(connects(&bench.radio(Downlink::Signal)));
+    // If it waits for nothing, it has nothing to do.
+    assert!(!connects(&bench.radio(Downlink::Signal)));
+}
+
 /// What the gNB sent earlier can arrive late. The phone still does what it wants when the time is over.
 #[test]
 fn a_late_message_does_not_end_the_wait_for_good() {

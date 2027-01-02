@@ -378,6 +378,31 @@ fn a_gnb_does_not_take_every_phone() {
     assert_eq!(xn::xn(&mut bench, OTHER_GNB, answer), cannot());
 }
 
+/// The phone may come before the operator switches the gNB off, or only then.
+#[test]
+fn a_gnb_that_is_being_switched_off_fetches_no_phone() {
+    let switch_off = || Message::Command(Command::SwitchOff);
+    let with_another = || {
+        let mut bench = connected();
+        bench.phone(OTHER_PHONE, connect());
+        bench.amf(downlink_nas(8, 0));
+        bench
+    };
+    let mut bench = with_another();
+    bench.send(NodeId::new(0, 0), switch_off());
+    assert_eq!(bench.phone(PHONE, come(ResumeCause::Data)), cannot());
+
+    let mut bench = with_another();
+    assert_eq!(
+        bench.phone(PHONE, come(ResumeCause::Data)),
+        asks(UeXnapId(1))
+    );
+    bench.send(NodeId::new(0, 0), switch_off());
+    let mut answer = answer();
+    answer.target_id = UeXnapId(1);
+    assert_eq!(xn::xn(&mut bench, OTHER_GNB, answer), cannot());
+}
+
 /// The phone does not know that by itself.
 #[test]
 fn a_session_can_stay_behind() {

@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     CELL, Ctx, Downlink, Event, Gnb, HandoverCause, HandoverPath, Message, Neighbor, ReleaseReason,
-    Setup, Timer, WhyNoHandover,
+    Timer, WhyNoHandover,
     admission::NO_ROOM,
     connections::{Connection, Lost},
     context::{Context, key_from},
@@ -705,7 +705,9 @@ impl Gnb {
         ctx: &mut Ctx<'_>,
     ) {
         let amf_ue_id = request.amf_ue_id;
-        let refusal = if self.setup != Setup::Complete {
+        let refusal = if self.goodbye.is_some() {
+            Some(Cause::Misc(CauseMisc::OmIntervention))
+        } else if !self.takes_phones() {
             Some(WRONG_STATE)
         } else if self.handovers.is_full() {
             Some(NO_ROOM)
@@ -956,5 +958,8 @@ impl Gnb {
             self.tell_set_up(phone, ran_ue_id, session, ctx);
         }
         self.deliver_forwarded(phone, ran_ue_id, ctx);
+        if !self.handovers.is_from_xn(ran_ue_id) {
+            self.let_go_if_leaving(ran_ue_id, ctx);
+        }
     }
 }

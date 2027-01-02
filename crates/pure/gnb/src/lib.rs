@@ -123,6 +123,7 @@ mod rest;
 mod second;
 mod sessions;
 mod slice_rates;
+mod switch_off;
 mod user_plane;
 mod xn;
 mod xn_handover;
@@ -163,6 +164,7 @@ use paging::Listeners;
 use rest::Rests;
 use second::Seconds;
 use sessions::DataSessions;
+use switch_off::Goodbye;
 use user_plane::Link;
 use xn::Links;
 
@@ -411,6 +413,9 @@ pub struct Gnb {
     /// The phones that rest or may do so.
     #[serde(default)]
     rests: Rests,
+    /// Set while the gNB prepares to be switched off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    goodbye: Option<Goodbye>,
 }
 
 impl Gnb {
@@ -431,6 +436,7 @@ impl Gnb {
             seconds: Seconds::default(),
             guests: Guests::default(),
             rests: Rests::default(),
+            goodbye: None,
             setup: Setup::NotStarted,
             setup_timer: None,
             connections: Connections::default(),
@@ -592,7 +598,9 @@ impl Gnb {
             Uplink::Data { .. } if self.has_missed_rest(phone, ctx) => {
                 ctx.emit(|| Event::PacketDropped(DropReason::UnknownSession));
             }
-            Uplink::Connect { .. } if !self.is_ready() => reject(phone, ctx),
+            Uplink::Connect { .. } if self.goodbye.is_none() && !self.is_ready() => {
+                reject(phone, ctx);
+            }
             Uplink::Connect { nas, .. } if self.connections.is_copy(phone, &nas) => {
                 ctx.emit(|| Event::Unexpected { from: phone });
             }
@@ -606,7 +614,8 @@ impl Gnb {
                 self.stop_fetching(phone, ctx);
                 self.lose(phone, ReleaseReason::Reconnected, ctx);
                 self.leave_phone(phone, CauseRadioNetwork::RadioConnectionWithUeLost, ctx);
-                if !self.admits(cause, ctx) || self.holds_back(cause, ctx) {
+                if self.goodbye.is_some() || !self.admits(cause, ctx) || self.holds_back(cause, ctx)
+                {
                     turn_away(phone, ctx);
                     return;
                 }
@@ -718,6 +727,11 @@ impl Node for Gnb {
         self.handovers.count_on_from(&before.handovers);
         self.listeners.clone_from(&before.listeners);
         self.rests.visitors.clone_from(&before.rests.visitors);
+        // What phones have missed until now stays missed.
+        (self.lost_between_gnbs).clone_from(&before.lost_between_gnbs);
+        self.missed_at_rest.clone_from(&before.missed_at_rest);
+        self.lost_before_arrival = before.lost_before_arrival;
+        self.out_of_reach.clone_from(&before.out_of_reach);
         // A limit can be set after the state for a restart was made.
         self.config.most_phones = before.config.most_phones;
         self.config.capacity = before.config.capacity;
@@ -761,6 +775,7 @@ impl Node for Gnb {
             Input::Timer(Timer::GiveBack(id)) => self.ask_again(id),
             Input::Timer(Timer::GuestSessions(id)) => self.guest_sessions_expired(id, ctx),
             Input::Timer(Timer::Paths(id)) => self.core_expired(id, ctx),
+            Input::Timer(Timer::SwitchOff) => self.patience_ends(ctx),
             Input::Timer(Timer::XnSetup(gnb)) => self.xn_setup_expired(gnb, ctx),
             Input::Message { from, message } => match message {
                 Message::Command(command) => self.obey(command, ctx),
@@ -795,5 +810,6 @@ impl Node for Gnb {
         }
         self.check_guarantees(ctx);
         self.check_room(ctx);
+        self.check_goodbye(ctx);
     }
 }

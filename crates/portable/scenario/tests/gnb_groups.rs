@@ -623,3 +623,69 @@ fn everything_wrong_is_said_at_once() {
         .collect();
     assert_eq!(found, expected);
 }
+
+/// The same word is for phones and for gNBs.
+#[test]
+fn switches_gnbs_on_and_off() {
+    let what = |step: &str| {
+        let scenario =
+            Scenario::parse(&with_step(step)).unwrap_or_else(|error| panic!("{error:?}"));
+        let steps = scenario.timeline.into_iter();
+        let mut steps = steps.filter(|(name, _)| name.as_str() != "arrive");
+        let step = steps.next().expect("the new step").1;
+        assert!(!step.fault && !step.interferes());
+        format!("{:?}", step.what)
+    };
+    for (who, is_for_gnbs) in [
+        ("masts", true),
+        ("masts-2", true),
+        ("[town, masts]", true),
+        ("{of: masts, count: 2}", true),
+        ("fans", false),
+        ("fans-1", false),
+        ("{at_gnb: masts}", false),
+    ] {
+        let off = what(&format!("{{at: 1s, who: {who}, do: switch_off}}"));
+        assert_eq!(off.starts_with("SwitchOff"), is_for_gnbs, "{who}: {off}");
+    }
+    assert!(what("{at: 1s, for: 1s, who: masts, do: switch_off}").starts_with("SwitchOff"));
+    assert!(what("{at: 1s, for: 1s, who: town, do: switch_on}").starts_with("SwitchOn"));
+    for (step, message) in [
+        (
+            "{at: 1s, who: [masts, fans], do: switch_off}",
+            "there is no gNB named fans",
+        ),
+        (
+            "{at: 1s, who: [masts, towm], do: switch_off}",
+            "there is no gNB named towm",
+        ),
+        (
+            "{at: 1s, who: [towm, masts], do: switch_off}",
+            "there is no phone, gNB or group named towm",
+        ),
+        (
+            "{at: 1s, who: amf, do: switch_off}",
+            "there is no phone, gNB or group named amf",
+        ),
+        (
+            "{at: 1s, who: fans, do: switch_on}",
+            "there is no gNB named fans",
+        ),
+        (
+            "{at: 1s, for: 1s, who: fans, do: switch_off}",
+            "`for` only belongs to `vanish`, `change_traffic`, `fail`, `disconnect`, `weaken`, `switch_on` and `switch_off` of gNBs, \
+             `drop`, `delay`, `change`, `duplicate`, `withdraw_slice`, `change_policy` and `change_limits`",
+        ),
+    ] {
+        let found = Scenario::parse(&with_step(step)).expect_err(step);
+        let found: Vec<_> = found.iter().map(|it| it.message.as_str()).collect();
+        assert_eq!(found, [message], "{step}");
+    }
+
+    let off = edited(&[
+        ("  masts: {", "  masts: {on_at_start: false, "),
+        ("  town: {", "  town: {on_at_start: true, "),
+    ]);
+    let off = Scenario::parse(&off).expect("valid");
+    assert!(off.gnbs["masts-3"].off_at_start && !off.gnbs["town"].off_at_start);
+}

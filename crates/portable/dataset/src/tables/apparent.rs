@@ -122,6 +122,7 @@ impl Apparent {
                     // They strike a node, because of a step.
                     FaultEffect::Restarted
                     | FaultEffect::Failed
+                    | FaultEffect::SwitchedOff
                     | FaultEffect::Started
                     | FaultEffect::Weakened { .. }
                     | FaultEffect::Disconnected { .. } => None,

@@ -221,7 +221,7 @@ mod tests {
                         self.timers.retain(|_, node| *node != event.node);
                         self.timers.insert(id, event.node);
                     }
-                    FaultEffect::Failed => {
+                    FaultEffect::Failed | FaultEffect::SwitchedOff => {
                         self.timers.retain(|_, node| *node != event.node);
                     }
                     FaultEffect::Started => {

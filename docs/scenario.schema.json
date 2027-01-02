@@ -15,7 +15,12 @@
         },
         {
           "const": "switch_off",
-          "description": "The phone deregisters because it is being switched off, so it does not\nwait for an answer (TS 24.501 §5.5.2.2).",
+          "description": "The phone deregisters because it is being switched off, so it does not\nwait for an answer (TS 24.501 §5.5.2.2). Or somebody switches a gNB off: it lets its phones go\nfirst, and the AMF knows at once that it is gone. With `for`, a gNB is on again after that time.",
+          "type": "string"
+        },
+        {
+          "const": "switch_on",
+          "description": "The gNB was off, and starts. With `for`, it is switched off again after that time.",
           "type": "string"
         },
         {
@@ -1366,6 +1371,11 @@
           "$ref": "#/$defs/GnbLimits",
           "description": "What its cell and links can carry, where that is not as in the section `limits`."
         },
+        "on_at_start": {
+          "default": true,
+          "description": "Whether it is on when the run starts. If not, it is off until a step switches it on.",
+          "type": "boolean"
+        },
         "position": {
           "$ref": "#/$defs/Position",
           "description": "Where its antenna is. Needed with the section `radio`, and only possible then."
@@ -1443,6 +1453,11 @@
         "limits": {
           "$ref": "#/$defs/GnbLimits",
           "description": "As for a single gNB, for each of them."
+        },
+        "on_at_start": {
+          "default": true,
+          "description": "As for a single gNB.",
+          "type": "boolean"
         },
         "rest_after": {
           "$ref": "#/$defs/Time",
@@ -3494,7 +3509,7 @@
         },
         "for": {
           "$ref": "#/$defs/TimeOrRange",
-          "description": "After how long it is undone: messages are safe again, a slice comes back, a policy ends. Each\nphone that vanished registers again or has the traffic of before, each gNB that failed starts\nagain, and each that lost its link to the AMF gets it back, counted from its own turn. It can\nbe a range. Until the end of the run if absent."
+          "description": "After how long it is undone: messages are safe again, a slice comes back, a policy ends. Each\nphone that vanished registers again, each with other traffic goes on with what it had before, each\ngNB that failed or was switched off starts again, each that was switched on is switched off, and each\nthat lost its link to the AMF gets it back, counted from its own turn. It can be a range. Until the\nend of the run if absent."
         },
         "gap": {
           "$ref": "#/$defs/Time",

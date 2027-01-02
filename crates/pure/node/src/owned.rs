@@ -38,6 +38,7 @@ enum OwnedEffect<M> {
     },
     Restarted,
     Failed,
+    SwitchedOff,
     Started,
     Weakened {
         by: u16,
@@ -92,6 +93,7 @@ impl<M: HideKeys> OwnedEffect<M> {
             Self::Duplicated { after } => FaultEffect::Duplicated { after: *after },
             Self::Restarted => FaultEffect::Restarted,
             Self::Failed => FaultEffect::Failed,
+            Self::SwitchedOff => FaultEffect::SwitchedOff,
             Self::Started => FaultEffect::Started,
             Self::Weakened { by, over } => FaultEffect::Weakened {
                 by: *by,
@@ -170,6 +172,7 @@ fn owned_effect<M: HideKeys>(
         FaultEffect::Duplicated { after } => OwnedEffect::Duplicated { after: *after },
         FaultEffect::Restarted => OwnedEffect::Restarted,
         FaultEffect::Failed => OwnedEffect::Failed,
+        FaultEffect::SwitchedOff => OwnedEffect::SwitchedOff,
         FaultEffect::Started => OwnedEffect::Started,
         FaultEffect::Weakened { by, over } => OwnedEffect::Weakened {
             by: *by,

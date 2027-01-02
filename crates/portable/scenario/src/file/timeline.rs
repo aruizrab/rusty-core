@@ -42,11 +42,12 @@ use crate::{
 /// The time between two messages of a phone that misbehaves only once does not matter.
 const ONLY_ONCE: Duration = Duration::from_millis(100);
 
-const ENDING: &str = "`vanish`, `change_traffic`, `fail`, `disconnect`, `weaken`, `drop`, `delay`, `change`, \
-                      `duplicate`, `withdraw_slice`, `change_policy` and `change_limits`";
+const ENDING: &str = "`vanish`, `change_traffic`, `fail`, `disconnect`, `weaken`, `switch_on` and `switch_off` \
+                      of gNBs, `drop`, `delay`, `change`, `duplicate`, `withdraw_slice`, `change_policy` and `change_limits`";
 
 /// What the keys for many phones or gNBs belong to.
-const OF_MANY: &str = "what phones do, and to `restart`, `disconnect`, `fail` and `weaken`";
+const OF_MANY: &str = "what phones do, and to `restart`, `disconnect`, `fail`, `weaken`, `switch_on` and \
+                       `switch_off`";
 
 /// What the keys for messages belong to.
 const OF_LINKS: &str = "`drop`, `delay`, `change` and `duplicate`";
@@ -108,9 +109,10 @@ pub(super) struct StepFile {
     #[schemars(with = "ActionWord")]
     pub(super) action: Spanned<Word<ActionWord>>,
     /// After how long it is undone: messages are safe again, a slice comes back, a policy ends. Each
-    /// phone that vanished registers again or has the traffic of before, each gNB that failed starts
-    /// again, and each that lost its link to the AMF gets it back, counted from its own turn. It can
-    /// be a range. Until the end of the run if absent.
+    /// phone that vanished registers again, each with other traffic goes on with what it had before, each
+    /// gNB that failed or was switched off starts again, each that was switched on is switched off, and each
+    /// that lost its link to the AMF gets it back, counted from its own turn. It can be a range. Until the
+    /// end of the run if absent.
     #[serde(default, rename = "for", deserialize_with = "present")]
     #[schemars(with = "SpanFile", transform = without_default)]
     pub(super) lasts: Option<Spanned<SpanFile>>,
@@ -428,8 +430,14 @@ pub(super) enum ActionWord {
     /// The phone deregisters and stays on (TS 24.501 §5.5.2.2).
     Deregister,
     /// The phone deregisters because it is being switched off, so it does not
-    /// wait for an answer (TS 24.501 §5.5.2.2).
+    /// wait for an answer (TS 24.501 §5.5.2.2). Or somebody switches a gNB off: it lets its phones go
+    /// first, and the AMF knows at once that it is gone. With `for`, a gNB is on again after that time.
     SwitchOff,
+    /// The word above for a gNB. See [`File::find_members`].
+    #[serde(skip)]
+    SwitchGnbOff,
+    /// The gNB was off, and starts. With `for`, it is switched off again after that time.
+    SwitchOn,
     /// The phone is gone from one moment to the next and tells nobody, as with an empty battery.
     /// With `for`, it registers again after that time, if it was registered before or about to be.
     Vanish,
@@ -559,7 +567,9 @@ impl ActionWord {
             | Self::TakeOver => For::Phones,
             Self::Drop | Self::Delay | Self::Change | Self::Duplicate => For::Links,
             Self::Restart => For::Nodes,
-            Self::Disconnect | Self::Fail | Self::Weaken => For::Gnbs,
+            Self::Disconnect | Self::Fail | Self::Weaken | Self::SwitchOn | Self::SwitchGnbOff => {
+                For::Gnbs
+            }
             Self::WithdrawSlice => For::Function(NSSF),
             Self::ChangePolicy => For::Function(PCF),
             Self::ChangeLimits => For::Limits,
@@ -579,7 +589,15 @@ impl ActionWord {
 
     /// Whether it is a fault if the step does not say it.
     const fn is_fault(self) -> bool {
-        self.misbehavior().is_some() || matches!(self.is_for(), For::Links | For::Nodes | For::Gnbs)
+        self.misbehavior().is_some() || (self.interferes() && !matches!(self, Self::ChangeLimits))
+    }
+
+    /// See [`Step::interferes`].
+    const fn interferes(self) -> bool {
+        matches!(
+            self.is_for(),
+            For::Links | For::Nodes | For::Gnbs | For::Limits
+        ) && !matches!(self, Self::SwitchOn | Self::SwitchGnbOff)
     }
 
     /// Whether it is about links or cells, and not about what somebody does.
@@ -646,10 +664,7 @@ impl StepFile {
 
     /// Whether it strikes messages, restarts or disconnects a node, or changes a limit.
     pub(super) fn interferes(&self) -> bool {
-        matches!(
-            self.word().is_for(),
-            For::Links | For::Nodes | For::Gnbs | For::Limits
-        )
+        self.word().interferes()
     }
 
     /// Whether it goes on until the run ends, so that it is never over.
@@ -760,7 +775,6 @@ impl StepFile {
             }
         }
         self.check_combinations(problems);
-        self.check_amount(problems);
     }
 
     /// The keys that only `change_policy` has, where they are, and what they belong to.
@@ -802,6 +816,7 @@ impl StepFile {
 
     /// Reports keys that need another one, or exclude it.
     fn check_combinations(&self, problems: &mut Problems) {
+        self.check_amount(problems);
         self.check_spreading_keys(problems);
         let word = self.word();
         let changes = word == ActionWord::ChangePolicy;
@@ -1164,6 +1179,8 @@ impl StepFile {
             }
             For::Nodes => What::Restart(who?),
             For::Gnbs if word == ActionWord::Fail => What::Fail(who?),
+            For::Gnbs if word == ActionWord::SwitchOn => What::SwitchOn(who?),
+            For::Gnbs if word == ActionWord::SwitchGnbOff => What::SwitchOff(who?),
             For::Gnbs if word == ActionWord::Weaken => What::Weaken {
                 who: who?,
                 by: weaker?,
