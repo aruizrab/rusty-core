@@ -544,6 +544,13 @@ impl Expected {
         self.uncounted_traffic.insert(phone);
     }
 
+    /// A gNB of this phone goes off or is on again. Nobody can say how many packets that costs. Pings without an answer
+    /// are excused only for some time.
+    pub(crate) fn gnb_comes_or_goes(&mut self, phone: NodeId, now: Time) {
+        self.absences.blinks(phone, now);
+        self.uncounted_traffic.insert(phone);
+    }
+
     /// The phone hears no gNB from now on.
     pub(crate) fn goes_away(&mut self, phone: NodeId) {
         self.uncounted_traffic.insert(phone);

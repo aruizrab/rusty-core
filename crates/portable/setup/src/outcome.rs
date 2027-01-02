@@ -257,7 +257,10 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
 fn missing_links(simulation: &Simulation, id: NodeId, gnb: &Gnb) -> impl Iterator<Item = String> {
     let name = name(&simulation.names, id);
     // A scenario that ends before the gNB is back wants it so.
-    let is_missing = !gnb.is_ready() && !simulation.sim.hook().timeline.is_cut_off(id);
+    let timeline = &simulation.sim.hook().timeline;
+    // Nor can one that started just now have the answer of the AMF.
+    let has_time = !timeline.has_just_started(id, simulation.sim.now());
+    let is_missing = !gnb.is_ready() && !timeline.is_cut_off(id) && has_time;
     let core = is_missing.then(|| format!("{name} is not connected to the core"));
     let others = missing_neighbors(simulation, id, gnb);
     let over_xn = others.map(|others| format!("{name} is not connected over Xn to {others}"));

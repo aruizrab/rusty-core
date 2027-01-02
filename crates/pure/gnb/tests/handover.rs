@@ -322,6 +322,8 @@ fn a_phone_that_hears_another_gnb_better_goes_there() {
     let lost: Vec<_> = bench.gnb().lost_between_gnbs().collect();
     assert_eq!(lost.len(), 1);
     assert_eq!((lost[0].0, lost[0].1.packets), (PHONE, 1));
+    let after_restart = common::xn::restarted(&bench);
+    assert!(after_restart.gnb().lost_between_gnbs().eq(lost));
     // The phone hears nothing more.
     let reason = ReleaseReason::Command(Some(DONE));
     assert_eq!(

@@ -31,6 +31,14 @@ impl Absences {
         self.behind.insert(phone, None);
     }
 
+    /// A gNB of the phone goes off or is on again. That can be over before the phone notices, and still cost it an answer.
+    pub(crate) fn blinks(&mut self, phone: NodeId, now: Time) {
+        // It may hear none since longer.
+        if self.until.get(&phone) != Some(&None) {
+            self.end(phone, now);
+        }
+    }
+
     /// The phone is told to register, and hears a gNB.
     pub(crate) fn starts_anew(&mut self, phone: NodeId, now: Time) {
         if let Some(behind) = self.behind.get_mut(&phone) {

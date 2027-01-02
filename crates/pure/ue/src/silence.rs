@@ -96,6 +96,10 @@ impl Phone {
             }
             self.hears_its_gnb(ctx);
             self.find_cell(ctx);
+            // T302 does not last longer than the cell in which it began (TS 38.331 §7.1.1).
+            if matches!(self.reach, Reach::Full(_)) {
+                self.try_again(ctx);
+            }
         }
     }
 

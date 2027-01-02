@@ -345,7 +345,9 @@ enum Wanted {
 #[derive(Clone, Copy, Serialize, Deserialize)]
 struct Wish {
     wanted: Wanted,
-    /// The end of the step, as the number of that in the queue. Without one, it lasts for good.
+    /// Whether the step has no end. One that ends after the run has one too.
+    is_for_good: bool,
+    /// The end of the step, as the number of that in the queue, if the run gets that far.
     end: Option<u64>,
 }
 
@@ -1607,10 +1609,10 @@ impl Timeline {
                 }
                 self.due.push_back(Due::Restarted { step, cause, node });
             }
-            Does::Fail => return self.fail(node, step, cause),
-            Does::SwitchOn => return self.switch_on(node, step, cause),
+            Does::Fail => return self.fail(node, (step, lasts.is_none()), cause),
+            Does::SwitchOn => return self.switch_on(node, (step, lasts.is_none()), cause),
             Does::SwitchOff => {
-                self.wish(node, Wanted::Off);
+                self.wish(node, Wanted::Off, lasts.is_none());
                 self.say_goodbye(node, step, cause);
             }
             Does::Disconnect => {
@@ -1722,10 +1724,14 @@ impl Timeline {
     }
 
     /// A step wants this gNB to be so from now on. It takes the place of an earlier one with the same word.
-    fn wish(&mut self, gnb: NodeId, wanted: Wanted) {
+    fn wish(&mut self, gnb: NodeId, wanted: Wanted, is_for_good: bool) {
         let wishes = self.wishes.entry(gnb).or_default();
         wishes.retain(|wish| wish.wanted != wanted);
-        wishes.push(Wish { wanted, end: None });
+        wishes.push(Wish {
+            wanted,
+            is_for_good,
+            end: None,
+        });
     }
 
     /// The newest wish for this gNB ends then.
@@ -1771,25 +1777,35 @@ impl Timeline {
     }
 
     /// A step wants this gNB to be on. Returns whether that changes something, now or later.
-    fn switch_on(&mut self, gnb: NodeId, step: u32, cause: Option<EventId>) -> bool {
+    fn switch_on(
+        &mut self,
+        gnb: NodeId,
+        (step, is_for_good): (u32, bool),
+        cause: Option<EventId>,
+    ) -> bool {
         let newest = self.newest_wish(gnb);
-        let is_for_good = newest.is_none_or(|it| it.wanted == Wanted::On && it.end.is_none());
-        if is_for_good && !self.is_going_off(gnb) {
+        let stays_on = newest.is_none_or(|it| it.wanted == Wanted::On && it.is_for_good);
+        if stays_on && !self.is_going_off(gnb) {
             return false;
         }
-        self.wish(gnb, Wanted::On);
+        self.wish(gnb, Wanted::On, is_for_good);
         self.start_gnb(gnb, step, cause);
         true
     }
 
     /// A gNB fails. Returns whether this step says when it is back.
-    fn fail(&mut self, gnb: NodeId, step: u32, cause: Option<EventId>) -> bool {
+    fn fail(
+        &mut self,
+        gnb: NodeId,
+        (step, is_for_good): (u32, bool),
+        cause: Option<EventId>,
+    ) -> bool {
         if self.is_going_off(gnb) && self.wanted(gnb) == Wanted::Off {
             // Nobody counts on it, and it stays off as planned.
             self.cut_goodbye(gnb, step, cause);
             return false;
         }
-        self.wish(gnb, Wanted::Failed);
+        self.wish(gnb, Wanted::Failed, is_for_good);
         self.leaving.remove(&gnb);
         if self.off.insert(gnb) {
             self.due.push_back(Due::Failed { step, cause, gnb });
@@ -1971,7 +1987,7 @@ impl Timeline {
                     } else {
                         Downlink::Signal
                     };
-                    expected.uncount(id);
+                    expected.gnb_comes_or_goes(id, self.now);
                     self.due.push_back(Due::Hears {
                         cause,
                         gnb,

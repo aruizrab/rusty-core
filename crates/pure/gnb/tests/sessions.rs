@@ -223,6 +223,8 @@ fn refuses_a_session_that_it_cannot_serve() {
         let has_way = !matches!(cause, Cause::Transport(_));
         let away: Vec<_> = bench.gnb().out_of_reach().collect();
         assert_eq!(away.is_empty(), has_way, "{away:?}");
+        let after_restart = common::xn::restarted(&bench);
+        assert!(after_restart.gnb().out_of_reach().eq(away));
     }
 }
 

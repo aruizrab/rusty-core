@@ -978,14 +978,16 @@ gNBs are on from the start, unless they have `on_at_start: false`. `for` undoes 
 - **The gNB does not hand phones over first**, as a real one may (TS 38.300 §15.4.2.1), and does not tell its neighbors. Some
   packets on their way get lost.
 - **It is no fault**: `sim` still checks at the end that phones have what the steps promise. It leaves out what nobody can
-  say, such as packets that got lost then, phones that hear no gNB any more, and all that a phone is told while it hears none, until it is told to
-  register again. A phone that is told to register and never reaches a gNB at all fails the run.
+  say, such as pings that got lost then, phones that hear no gNB any more, and all that a phone is told while it hears none,
+  until it is told to register again. It does not count the packets of [traffic](#traffic) any more of phones whose gNB went
+  off or came on again, for the rest of the run. A phone that is told to register and never reaches a gNB at all fails the run.
 - **The newest step counts.** When its `for` is over, the gNB is again what the other steps want that still last, or else what
   it was before all of them. So a gNB that fails for five seconds during a `switch_on` is back after them, and still goes off when the
   `switch_on` ends. One that a `switch_on` repairs for a while during a `fail` is off again after that, until the failure is over.
 - **Of steps with the same word, only the newest lasts.** A second `switch_on` moves the end of the first one, to its own `for` or to
   never.
-- **If a gNB is wanted again while it lets its phones go**, it goes off and starts again at once.
+- **If a gNB is wanted again while it lets its phones go**, it goes off and starts again at once. Phones that it
+  turned away meanwhile do not wait any longer then.
 - **A `switch_on` with `for` leaves a gNB alone that is on for good.** It is not switched off after that time.
 - **A gNB that is off on purpose** cannot fail, restart or lose its link. If it fails or restarts while it lets its phones go, it is off
   at once, and stays off for as long as the `switch_off` says.

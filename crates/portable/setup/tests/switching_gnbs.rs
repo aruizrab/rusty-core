@@ -9,7 +9,7 @@ use std::fmt::Write;
 use std::time::Duration;
 
 use rusty_core_gnb as gnb;
-use rusty_core_node::{EventKind, FaultEffect, NodeId, Observer, RunEvent, Time};
+use rusty_core_node::{EventKind, FaultEffect, Input, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Between, Event, Message, Simulation, Timer};
 use rusty_core_sim::{RandomStream, Sim};
@@ -55,6 +55,7 @@ impl Observer<AnyNode> for Log {
             EventKind::Reported(Event::Phone(event)) => match event {
                 ue::Event::RadioLinkFailed { .. } => "link failed",
                 ue::Event::NoCell => "no cell",
+                ue::Event::NoRoom { .. } => "turned away",
                 ue::Event::NotResumed => "cannot resume",
                 ue::Event::CellFound { .. } => "cell found",
                 ue::Event::Registered { .. } => "registered",
@@ -68,6 +69,10 @@ impl Observer<AnyNode> for Log {
                 gnb::Event::RestingPhoneCalled { .. } => "called",
                 gnb::Event::XnSetUp { .. } => "over Xn",
                 gnb::Event::XnNotAnswered { .. } => "not answered",
+                _ => return,
+            },
+            EventKind::Input(Input::Message { message, .. }) => match message.without_keys() {
+                Message::Downlink(gnb::Downlink::Signal) => "hears it",
                 _ => return,
             },
             _ => return,
@@ -110,6 +115,18 @@ fn run_wrong(steps: &[&str], wrong: &[&str]) -> (Simulation, Log) {
     simulation.sim.run_until(end, &mut log);
     assert_eq!(simulation.outcome().1, wrong, "{yaml}");
     assert_eq!(simulation.wrong_steps(), [""; 0], "{yaml}");
+    (simulation, log)
+}
+
+/// Runs such a file until then, without anything wrong at the end.
+fn run_until(yaml: &str, end: Duration) -> (Simulation, Log) {
+    let mut simulation = ready(yaml);
+    let mut log = Log {
+        names: simulation.names.clone(),
+        ..Log::default()
+    };
+    simulation.sim.run_until(Time::ZERO.after(end), &mut log);
+    assert_eq!(simulation.outcome().1, [""; 0], "{yaml}");
     (simulation, log)
 }
 
@@ -326,6 +343,104 @@ fn the_newest_step_counts() {
     let (_, log) = run(&["on: {at: 10s, for: 5s, who: gnb-1, do: switch_on}"]);
     assert_eq!(log.times("gnb-1", "off"), [0; 0]);
     assert_eq!(log.times("gnb-1", "started"), [0; 0]);
+}
+
+/// The run ends while the gNB still waits for the answer of the AMF.
+#[test]
+fn a_gnb_needs_time_to_connect_to_the_core() {
+    let steps = "limits: {links: {n2: {delay: 8ms}}}
+timeline:
+  off: {at: 20s, for: 9990ms, who: gnb-1, do: switch_off}
+";
+    let yaml = TWO.replacen("timeline:\n", steps, 1);
+    let yaml = yaml.replacen("at: 5min", "at: 30s", 1);
+    let (_, log) = run_until(&yaml, Duration::from_secs(30));
+    assert_eq!(log.times("gnb-1", "ready").len(), 1);
+}
+
+/// What a step does is the same, whenever the run ends.
+#[test]
+fn a_step_that_ends_after_the_run_has_an_end() {
+    let steps = "timeline:
+  visit: {at: 10s, for: 50s, who: gnb-2, do: switch_on}
+  shorter: {at: 15s, for: 5s, who: gnb-2, do: switch_on}
+";
+    for stop in [40, 60, 61] {
+        let yaml =
+            TWO.replacen("timeline:\n", steps, 1)
+                .replacen("at: 5min", &format!("at: {stop}s"), 1);
+        let (_, log) = run_until(&yaml, Duration::from_secs(stop));
+        assert_eq!(log.times("gnb-2", "off"), [20_000], "{stop}");
+    }
+}
+
+/// A phone that was turned away while its gNB let the others go may connect as soon as that one is on again, also if it
+/// was off for no time. With delays on N2, the phone hears it only once the core has accepted it, and only then is it
+/// told.
+#[test]
+fn a_phone_that_was_turned_away_comes_back() {
+    let yaml = r#"
+format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1"]}
+LIMITS
+gnbs: {west: {id: 000001/24, tracking_area: "000001", inactivity_timer: 2s}}
+phones: {p: {supi: imsi-999700000000001, gnb: west}}
+timeline:
+  reg: {at: 1s, who: p, do: register}
+  open: {at: 2s, who: p, do: open_session}
+  ping: {at: 9s, who: p, do: ping}
+  off: {at: 10s, for: LASTSms, who: west, do: switch_off}
+  more: {at: 10060ms, who: p, do: open_session, session: 2}
+capture: {interfaces: []}
+stop: {at: 11s}
+"#;
+    for lasts in [50, 120] {
+        let yaml = yaml.replace("LASTS", &lasts.to_string());
+        let (_, log) = run_until(&yaml.replace("LIMITS", ""), Duration::from_secs(11));
+        assert_eq!(log.times("p", "turned away").len(), 1);
+        let (_, log) = run_until(
+            &yaml.replace("LIMITS", "limits: {links: {n2: {delay: 5ms}}}"),
+            Duration::from_secs(11),
+        );
+        assert_eq!(log.times("p", "turned away").len(), 1);
+        let ready = log.times("west", "ready");
+        assert_eq!(log.times("p", "hears it"), ready[1..]);
+    }
+}
+
+/// Pings after the gNB is back count as always.
+#[test]
+fn a_ping_after_that_needs_an_answer() {
+    let ping = "ping: {at: 60s, who: phone-1, do: ping}";
+    let (simulation, _) = run(&[OFF, ping]);
+    assert!(simulation.expected().uncounted_pings.is_empty());
+}
+
+/// The gNB is off for so short a time that the phone does not notice, but its ping was on its way.
+#[test]
+fn a_ping_may_get_lost_without_the_phone_noticing() {
+    let yaml = r#"
+format: 2
+seed: 875
+network: {plmn: 999-70, slices: ["1"]}
+phones: {}
+capture: {interfaces: []}
+stop: {at: 60s}
+gnbs:
+  west: {id: 000001/24, tracking_area: "000002", inactivity_timer: 3s}
+  east: {id: 000002/24, tracking_area: "000002", inactivity_timer: 3s}
+groups:
+  g: {count: 1, first_supi: imsi-999700000000001, gnbs: [west, east], open_session_after: 1s}
+limits: {cell: {delay: 8ms}, links: {n3: {delay: 8ms}, n4: {delay: 8ms}, sbi: {delay: 1ms}}}
+timeline:
+  s0: {at: 1s, who: g, do: register}
+  s1: {at: 5029ms, who: g, do: ping}
+  s2: {at: 5034ms, who: west, do: switch_off, for: 200ms}
+"#;
+    let (_, log) = run_until(yaml, Duration::from_mins(1));
+    assert_eq!(log.times("g-1", "answered"), [0; 0]);
+    assert_eq!(log.times("g-1", "no cell"), [0; 0]);
 }
 
 /// Another step in between does not change the end of the first one, nor does that change what lasts longer.

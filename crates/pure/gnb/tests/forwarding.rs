@@ -428,6 +428,8 @@ fn packets_for_a_phone_that_does_not_come_are_lost() {
     let done = bench.run_until(after(15));
     assert_eq!(done.iter().filter(|did| **did == LOST).count(), 2);
     assert_eq!(bench.gnb().lost_before_arrival(), packets(11));
+    let after_restart = common::xn::restarted(&bench);
+    assert_eq!(after_restart.gnb().lost_before_arrival(), packets(11));
     assert_eq!(bench.lost(), []);
     assert_eq!(bench.gnb_sends(OTHER_GNB, packet(FROM_GNB, 3))[0], UNKNOWN);
 }
