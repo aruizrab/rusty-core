@@ -97,8 +97,16 @@ impl Labels {
             }),
         };
         trail.label = from_limit.or(trail.label);
-        if let Some(changes) = self.changes.get(&event.node) {
-            trail.traffic = changes.last().and_then(|(_, step)| *step);
+        let is_phone = match &event.kind {
+            EventKind::TimerSet { timer, .. } => matches!(timer, Timer::Phone(_)),
+            EventKind::Sent { message, .. } => matches!(message.with_keys(), Message::Uplink(_)),
+            _ => false,
+        };
+        // A phone knows that itself. Otherwise, it could have that of another one, by way of the core.
+        let changes = self.changes.get(&event.node);
+        if is_phone || changes.is_some() {
+            let newest = changes.and_then(|changes| changes.last());
+            trail.traffic = newest.and_then(|(_, step)| *step);
         }
         if let EventKind::TimerSet { at, timer } = &event.kind {
             // What is due at once still belongs to what came late.

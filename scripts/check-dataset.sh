@@ -111,6 +111,7 @@ nothing("a dropped message arrived", """FROM events AS arrived JOIN events AS dr
     AND arrived.cause IN (dropped.id, dropped.cause) WHERE arrived.kind = 'received'""")
 
 # Every label is what docs/datasets.md says, from causes alone. What goes on by the clock has none, unless it is due at once.
+# Traffic that a step with `fault: true` gives has the label of the step, but this scenario has none.
 nothing("a label is wrong", """
     WITH misbehaves AS (SELECT id, cause FROM events WHERE name = 'Misbehaves'),
     before AS (SELECT event.id, max(misbehaves.id) AS source FROM events AS event

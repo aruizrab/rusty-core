@@ -330,9 +330,15 @@ mod tests {
 
     #[test]
     fn it_does_not_matter_which_thread_records() {
+        // The labels depend on what phones are told, and no fault comes before this one.
+        let yaml = TRAFFIC.replace(
+            "\ntimeline:",
+            "\ntimeline:
+  busy: {at: 4s, for: 4s, who: meters, do: change_traffic, fault: true, traffic: {a: {every: 1s, uplink: {size: 1kB}}}}",
+        );
         let checksum = |name, beside| {
             let directory = directory(name);
-            let (mut simulation, mut recording) = start(&directory, beside);
+            let (mut simulation, mut recording) = start_with(&yaml, &directory, beside);
             for second in 0..=10 {
                 simulation
                     .sim

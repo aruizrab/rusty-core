@@ -1350,7 +1350,34 @@ fn a_fault_can_belong_to_the_plan() {
     assert_eq!(without_marks(marked), without_marks(as_planned));
 }
 
-/// Follows the causes of a complete table, while the recorder forgets what it needs no more.
+/// The phone with such traffic can make the core do something to others. Their own traffic is no part of that.
+#[test]
+fn traffic_that_is_a_fault_leaves_others_alone() {
+    let rows = run_with_steps(
+        "x: {at: 10s, for: 15s, who: g-1, fault: true, do: change_traffic, traffic: {
+    evil: {every: 1s, uplink: {size: 3kB}}, spam: {every: 1s, downlink: {size: 1kB}}}}
+  f: {at: 5s, who: upf, do: restart}
+  r: {at: 20500ms, who: upf, do: restart}",
+    );
+    let set = |name: &str| {
+        let set = rows.iter().filter(|row| row["kind"] == "timer_set");
+        set.filter(|row| row["name"] == name).collect::<Vec<_>>()
+    };
+    // By then, `g-1` has a data session again, and could tell the host that `spam` has ended.
+    let is_late = |row: &&&Value| row["time_ns"].as_u64() > Some(32_000_000_000);
+    let others = set("Burst").into_iter();
+    let others: Vec<_> = others.filter(|row| row["node"] == "g-2").collect();
+    let pushes = set("Push");
+    let pushes: Vec<_> = pushes.iter().filter(|row| is_late(row)).copied().collect();
+    assert!(others.iter().filter(is_late).count() >= 3);
+    assert!(pushes.len() >= 3);
+    for row in others.iter().chain(&pushes) {
+        assert_eq!(row.get("label"), None, "{row}");
+    }
+}
+
+/// Follows the causes of a complete table, while the recorder forgets what it needs no more. None of these scenarios
+/// has traffic that is a fault, for which there is [another test](traffic_that_is_a_fault_keeps_the_label_of_its_step).
 #[test]
 fn labels_follow_the_causes() {
     // Also faults that strike the messages of phones that misbehave.
