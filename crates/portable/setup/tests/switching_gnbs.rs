@@ -231,7 +231,7 @@ fn the_newest_step_counts() {
         (
             "{at: 20s, for: 5s, who: gnb-1, do: switch_on}",
             &[10_100, 25_000],
-            &[20_000],
+            &[20_000, 40_000],
         ),
         // It is wanted again before its phones are gone, but does not turn back.
         (
@@ -242,7 +242,7 @@ fn the_newest_step_counts() {
         (
             "{at: 10050ms, for: 10ms, who: gnb-1, do: switch_on}",
             &[10_100],
-            &[],
+            &[40_000],
         ),
         // What is off on purpose cannot fail or restart, and has no link to lose.
         (
@@ -251,11 +251,6 @@ fn the_newest_step_counts() {
             &[40_000],
         ),
         ("{at: 20s, who: gnb-1, do: restart}", &[10_100], &[40_000]),
-        (
-            "{at: 10050ms, who: gnb-1, do: restart}",
-            &[10_100],
-            &[40_000],
-        ),
         (
             "{at: 20s, who: gnb-1, do: disconnect}",
             &[10_100],
@@ -267,6 +262,7 @@ fn the_newest_step_counts() {
             &[],
             &[40_000],
         ),
+        ("{at: 10050ms, who: gnb-1, do: restart}", &[], &[40_000]),
     ];
     for (other, off, back) in cases {
         let (_, log) = run(&[OFF, &format!("other: {other}")]);
@@ -281,7 +277,11 @@ fn the_newest_step_counts() {
         ("{at: 20s, who: gnb-1, do: switch_off}", vec![]),
         (
             "{at: 20s, for: 1s, who: gnb-1, do: switch_off}",
-            vec![21_000],
+            vec![40_000],
+        ),
+        (
+            "{at: 20s, for: 1min, who: gnb-1, do: switch_off}",
+            vec![80_000],
         ),
         ("{at: 20s, who: gnb-1, do: switch_on}", vec![20_000]),
     ] {
@@ -312,6 +312,143 @@ fn the_newest_step_counts() {
     let (_, log) = run(&["on: {at: 10s, for: 5s, who: gnb-1, do: switch_on}"]);
     assert_eq!(log.times("gnb-1", "off"), [0; 0]);
     assert_eq!(log.times("gnb-1", "started"), [0; 0]);
+}
+
+/// Another step in between does not change the end of the first one, nor does that change what lasts longer.
+#[test]
+fn a_step_ends_as_planned() {
+    type Times = &'static [u128];
+    let visit = "visit: {at: 10s, for: 50s, who: gnb-2, do: switch_on}";
+    let cases: [(_, Times, Times, Times); 6] = [
+        (
+            "{at: 20s, for: 5s, who: gnb-2, do: fail}",
+            &[20_000],
+            &[10_000, 25_000],
+            &[60_000],
+        ),
+        (
+            "{at: 20s, for: 1min, who: gnb-2, do: fail}",
+            &[20_000],
+            &[10_000],
+            &[],
+        ),
+        ("{at: 20s, who: gnb-2, do: fail}", &[20_000], &[10_000], &[]),
+        (
+            "{at: 20s, for: 5s, who: gnb-2, do: switch_off}",
+            &[],
+            &[10_000, 25_000],
+            &[20_000, 60_000],
+        ),
+        (
+            "{at: 20s, for: 1min, who: gnb-2, do: switch_off}",
+            &[],
+            &[10_000],
+            &[20_000],
+        ),
+        (
+            "{at: 20s, for: 5s, every: 10s, times: 3, who: gnb-2, do: switch_off}",
+            &[],
+            &[10_000, 25_000, 35_000, 45_000],
+            &[20_000, 30_000, 40_000, 60_000],
+        ),
+    ];
+    for (other, failed, started, off) in cases {
+        let (_, log) = run(&[visit, &format!("other: {other}")]);
+        assert_eq!(log.times("gnb-2", "failed"), failed, "{other}");
+        assert_eq!(log.times("gnb-2", "started"), started, "{other}");
+        assert_eq!(log.times("gnb-2", "off"), off, "{other}");
+    }
+}
+
+/// The gNB asks for the release while the core still works on what the phone wants, because messages need time.
+#[test]
+fn a_phone_gets_its_session_later() {
+    let links = TWO.replacen(
+        "timeline:\n",
+        "limits: {links: {n2: {delay: 5ms}, sbi: {delay: 3ms}}}\ntimeline:\n",
+        1,
+    );
+    for after in 0..40 {
+        let at = 5000 + after;
+        let steps = format!(
+            "  more: {{at: 5s, who: phone-1, do: open_session, session: 2}}\n  off: {{at: {at}ms, for: 5s, who: gnb-1, do: switch_off}}\n  ping: {{at: 1min, who: phone-1, do: ping, session: 2}}\n"
+        );
+        let mut simulation = ready(&format!("{links}{steps}"));
+        let end = Time::ZERO.after(Duration::from_mins(5));
+        simulation.sim.run_until(end, &mut ());
+        let (totals, wrong) = simulation.outcome();
+        assert_eq!(wrong, [""; 0], "{at}");
+        let totals = totals.to_string();
+        let has = |what| totals.contains(what);
+        assert!(
+            has("2 data sessions open") && has("1 pings answered"),
+            "{at}: {totals}"
+        );
+    }
+}
+
+/// Nobody can say whether the network hears of it, so the run does not fail if the phone still has the session.
+#[test]
+fn a_phone_may_keep_a_session_that_it_closes_then() {
+    let yaml = TWO.replacen(
+        "timeline:\n",
+        "limits: {cell: {delay: 8ms}, links: {n2: {delay: 5ms}}}\ntimeline:\n",
+        1,
+    );
+    let yaml = yaml.replacen("tracking_area", "inactivity_timer: 1s, tracking_area", 1);
+    let mut has_kept = false;
+    for after in 0..60 {
+        let at = 5000 + after;
+        let steps = format!(
+            "  less: {{at: 5s, who: phone-1, do: close_session}}\n  off: {{at: {at}ms, for: 5s, who: gnb-1, do: switch_off}}\n"
+        );
+        let mut simulation = ready(&format!("{yaml}{steps}"));
+        let end = Time::ZERO.after(Duration::from_mins(5));
+        simulation.sim.run_until(end, &mut ());
+        let (totals, wrong) = simulation.outcome();
+        assert_eq!(wrong, [""; 0], "{at}");
+        has_kept |= totals.to_string().contains("1 data sessions open");
+    }
+    assert!(has_kept);
+}
+
+/// A packet on its way is lost when the gNB lets the phone go, also if the phone goes to another gNB then.
+#[test]
+fn a_ping_may_get_lost_when_the_phone_is_let_go() {
+    let yaml = r#"
+format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1"]}
+radio: {environment: urban_micro}
+gnbs:
+  a: {id: 000001/24, tracking_area: "000001", position: {x: 0, y: 0}}
+  b: {id: 000002/24, tracking_area: "000001", position: {x: 300, y: 0}}
+gnb_groups:
+  m: {count: 3, first_id: 000101/24, tracking_area: "000001", grid: {from: {x: 0, y: 200}, spacing: 200, columns: 3}}
+phones: {}
+groups:
+  f:
+    count: 2
+    first_supi: imsi-999700000000001
+    gnbs: [a, b, m]
+    area: {from: {x: 0, y: 0}, to: {x: 300, y: 50}}
+    open_session_after: 1s
+    mobility: {model: random_waypoint, speed: 5km/h}
+timeline:
+  j: {at: 1s, who: f, do: register, over: 2s}
+  w: {at: 33s, for: 5s, who: a, do: switch_off}
+  x: {when: {kind: reported, name: SwitchingOff}, who: f, do: ping}
+capture: {interfaces: [n2, xn], export_keys: false}
+stop: {at: 60s}
+"#;
+    let mut simulation = ready(yaml);
+    simulation
+        .sim
+        .run_until(Time::ZERO.after(Duration::from_mins(1)), &mut ());
+    let (totals, wrong) = simulation.outcome();
+    assert_eq!(wrong, [""; 0]);
+    let totals = totals.to_string();
+    assert!(totals.contains(" 1 pings answered"), "{totals}");
 }
 
 /// The AMF may be gone when the gNB asks it to let the phones go.

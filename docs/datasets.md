@@ -130,7 +130,7 @@ missing, so:
   `next_event`) and these lists. A key is missing if nobody knows it.
   - `nodes` has everything but phones, each with its name (`node`) and the `number` that `data` in the event table calls it. A
     node on N3 or N4 also has its `address`, and a gNB says whether the AMF had accepted it (`ready`) and [where it is](#where-phones-are) (`antenna`). One that
-    [failed](scenarios.md#gnbs-that-fail) and has not started again has `off: true`. One that
+    is off, because it [failed](scenarios.md#gnbs-that-fail) or a step [has yet to switch it on](scenarios.md#gnbs-that-come-and-go), has `off: true`. One that
     [sends weaker](scenarios.md#gnbs-that-get-weaker) than usual has `weakened`: by how much `now`, `by` how much in the end, both in
     hundredths of dB, and how much longer it takes to get there (`over_ns`).
   - `phones` has each phone with its `node`, `number` and `supi`, whether it takes itself for `registered`, and its `gnb`, or the

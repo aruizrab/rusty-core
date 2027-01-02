@@ -483,8 +483,16 @@ impl Expected {
         };
         let phone = event.node;
         let is_undone = settling::is_undone(report);
+        let is_behind = self.absences.is_behind(phone, event.time);
+        if is_behind
+            && let ue::Event::SessionNotClosed { reason, .. } = report
+            && !matches!(reason, ue::SessionFailure::NotOpen)
+        {
+            // It was told to, but has the session still, and does not try again.
+            self.expect_anything(phone);
+        }
         if self.settling.within().is_zero() {
-            return is_undone && self.absences.is_behind(phone, event.time);
+            return is_undone && is_behind;
         }
         if settling::is_too_early(report) && self.settling.may_go_on(Time::ZERO, event.time) {
             self.interrupt(phone);

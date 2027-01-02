@@ -5,12 +5,12 @@ use core::net::Ipv4Addr;
 
 use rusty_core_codec::{
     ngap::{
-        Cause, CauseRadioNetwork, CauseTransport, CriticalityDiagnostics, PduSessionResourceNotify,
-        PduSessionResourceReleaseCommand, PduSessionResourceReleaseResponse,
-        PduSessionResourceSetupRequest, PduSessionResourceSetupResponse, QosFlow, RanUeNgapId,
-        ReleaseCommandTransfer, ReleaseResponseTransfer, SessionItem, SessionToSetUp,
-        SetupFailureTransfer, SetupRequestTransfer, SetupResponseTransfer, Transfer, Tunnel,
-        TunnelAddress,
+        Cause, CauseMisc, CauseRadioNetwork, CauseTransport, CriticalityDiagnostics,
+        PduSessionResourceNotify, PduSessionResourceReleaseCommand,
+        PduSessionResourceReleaseResponse, PduSessionResourceSetupRequest,
+        PduSessionResourceSetupResponse, QosFlow, RanUeNgapId, ReleaseCommandTransfer,
+        ReleaseResponseTransfer, SessionItem, SessionToSetUp, SetupFailureTransfer,
+        SetupRequestTransfer, SetupResponseTransfer, Transfer, Tunnel, TunnelAddress,
     },
     rate::BothWays,
     session::{Ambr, Protected, SecurityPolicy, SessionType},
@@ -368,6 +368,12 @@ impl Gnb {
                 Some(_) if self.handovers.has_left(ran_ue_id) => {
                     Err(failure(self.handovers.why_away(ran_ue_id)))
                 }
+                // The AMF will end the connection, and with it all that is not done by then. So the phone must not
+                // take this session for its own.
+                Some(_) if self.goodbye.is_some() => Err(SetupFailureTransfer {
+                    cause: Cause::Misc(CauseMisc::OmIntervention),
+                    diagnostics: None,
+                }),
                 Some(_) if !is_single || self.sessions.get(ran_ue_id, session).is_some() => {
                     Err(failure(CauseRadioNetwork::MultiplePduSessionIdInstances))
                 }

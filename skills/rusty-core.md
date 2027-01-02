@@ -121,6 +121,8 @@ stop:
   for its link to the core every 5 s, so it can be back up to that much later than the end of `for`. Without `for`, it connects again at once. `do: fail` switches it
   off instead. Then its state is lost, and phones and core notice that only after a while: `grep -n -A 50 '^### gNBs that fail' references/docs/scenarios.md`.
   For all faults: `grep -n -A 60 '^## Faults' references/docs/scenarios.md`.
+- **Extra gNBs for a while, or fewer at night:** `on_at_start: false` keeps a gNB off, and `{at: 1h, for: 3h, who: gnb-2, do: switch_on}` has it on for that time.
+  `do: switch_off` lets its phones go first. That is no fault, so the run still fails if something else goes wrong.
 - **Phones know other gNBs than their own only if the file has `radio`**, with places of gNBs and phones, and if `gnbs` of their group lists them too. Otherwise, phones of a gNB that fails wait until it is
   back, and cannot move. So if the user has several gNBs, ask or say which of the two you chose.
 - A fault strikes an `interface`: `radio` between phones and gNBs, `n2` between gNBs and the AMF, `n3` between gNBs and the UPF, `n4` between SMF and UPF, `xn` between
