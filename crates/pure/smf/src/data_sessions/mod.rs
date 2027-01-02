@@ -79,6 +79,10 @@ pub(crate) struct DataSessions {
 }
 
 /// What the SMF knows about one data session, `SM context` in the specifications.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "they are independent of each other"
+)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct DataSession {
     /// The AMF that asked for it. No other one may use it.
