@@ -8,6 +8,27 @@ says how a new section is made.
 
 ## [Unreleased]
 
+A UPF that has more to do than it can is not [taken for dead](docs/scenarios.md#functions-that-ask-others-to-hold-back) any more as
+long as it answers something, so its data sessions stay open.
+
+**If you used 0.11.0:**
+
+- **Files with `time` or `times` for a UPF or an SMF,** also in a `change_limits` step: some datasets are worth making again. When one of
+  these was very busy, all data sessions of a UPF that still worked could end at once. That happened in 0.10.0 and before too. This lists the
+  recordings in `runs`, also those of `batch`, in which the core gave up a UPF or an SMF, for this reason or because it was really gone:
+
+  ```sql
+  SELECT DISTINCT filename FROM read_parquet('runs/**/events.parquet', filename = true)
+  WHERE kind = 'reported' AND name IN ('AssociationLost', 'SmfSilent');
+  ```
+
+  If the defense of busy functions is off, such a file can also end with fewer data sessions now.
+- **Files with faults on `n4` or `sbi`** that lose or delay messages can give another result, because the core waits longer for an
+  answer. Recordings that you have are not wrong, but don't mix them with new ones.
+- **Snapshots** that 0.11.0 saved cannot be restored.
+
+Everything that is new or different:
+
 ## [0.11.0] - 2027-01-02
 
 A core function that has more to do than it can now defends itself as 3GPP describes: it
