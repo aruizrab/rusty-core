@@ -628,13 +628,13 @@ came late at the start would leave its label on all traffic until the end. So th
 label, and neither has what follows from that. Its `cause` still leads back to what began it. These timers are meant:
 
 - the traffic of a phone: its next burst (`Burst`), that of a server (`Push`), and `Count`. If a `change_traffic` with
-  `fault: true` gives a phone its traffic, that is the fault, and has the label of the step until it is undone. But if the
-  phone loses its data session meanwhile, what it sends in the next one has no label
+  `fault: true` gives a phone its traffic, that is the fault. Each time has the label of the step for as long as the phone
+  has that traffic, also if another step hides it for a while, or if the phone opens a data session later or anew
 - what nodes do again and again: `Heartbeat`, `Measurement`, `PeriodicUpdate`, `RestUpdate`, `Renew`, `Period`, and the looks
   whether something has been quiet or has lasted for too long (`Inactivity`, `Rest`, `Silence` of a UPF, `UsageTime`). So if a
   gNB lets a quiet phone go, that has no label
 
-What is due at once keeps its label, such as a burst of a server that is overdue because its order came late.
+What is due at once also keeps the label of what it waited for, such as a burst of a server that is overdue because its order came late.
 
 A label also marks what would have followed without it, such as
 the answer to a message that was only late. It misses what has no such trail:

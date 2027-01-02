@@ -1,13 +1,28 @@
 //! Which fault or misbehavior each event goes back to.
 
 use rusty_core_gnb as gnb;
-use rusty_core_node::{EventId, EventKind, NodeId, RunEvent};
+use rusty_core_node::{EventId, EventKind, Input, NodeId, RunEvent};
 use rusty_core_scenario::NamedStep;
 use rusty_core_setup::{Event, Limit, LimitEvent, Message, Repeated, StepEvent, Timer};
 use rusty_core_types::collections::{BTreeMap, BTreeSet};
 use rusty_core_ue as ue;
 
 use super::open::Open;
+
+/// What an event passes on to those that it causes.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Trail {
+    label: Option<u64>,
+    /// What was said about the step that gives the phone behind this its traffic now, if that is a fault. A host that
+    /// gets an order of the phone goes on by it, whatever happened to the order on its way.
+    traffic: Option<u64>,
+}
+
+impl Trail {
+    fn known(self) -> Option<Self> {
+        (self != Self::default()).then_some(self)
+    }
+}
 
 /// Follows the causes of a run while it goes on.
 ///
@@ -23,10 +38,10 @@ pub(super) struct Labels {
     /// The names of the steps that do something that says so itself.
     show_themselves: BTreeSet<String>,
     /// The input that a node handles now, and the label of what the node does next.
-    current: Option<(u64, Option<u64>)>,
+    current: Option<(u64, Trail)>,
     /// The labels of events that can still cause others. Those without a label are left out, so
     /// a run without faults and misbehavior needs no memory for this.
-    pending: Open<u64>,
+    pending: Open<Trail>,
     /// The last row of each function that says that it has too much to do, or no more. The function hears of it, unless
     /// a newer one comes first.
     told: BTreeMap<NodeId, u64>,
@@ -36,6 +51,9 @@ pub(super) struct Labels {
     change_traffic: BTreeSet<String>,
     /// Those of [`Self::steps`] with which such a step begins or goes on. The traffic is the fault then.
     traffic: BTreeSet<u64>,
+    /// The changes of its traffic that hold for each phone that ever got some by a fault, the newest last, as the phone
+    /// keeps them. Those that are faults have what was said about them.
+    changes: BTreeMap<NodeId, Vec<(u32, Option<u64>)>>,
     /// What tells a phone to misbehave although that is no fault: the beginning of such a step, and
     /// the messages because of it that are under way.
     harmless: BTreeSet<u64>,
@@ -65,55 +83,73 @@ impl Labels {
         let id = event.id.as_u64();
         // Without a cause, an event has no label. But what it causes can have one.
         let cause = event.cause.map(EventId::as_u64);
-        let label = match self.current {
-            Some((input, label)) if Some(input) == cause => label,
-            _ => cause.and_then(|cause| {
-                let of_step = self.steps.contains(&cause).then_some(cause);
-                of_step.or_else(|| self.pending.get(cause))
+        let mut trail = match self.current {
+            Some((input, trail)) if Some(input) == cause => trail,
+            _ => cause.map_or_else(Trail::default, |cause| {
+                if self.steps.contains(&cause) {
+                    Trail {
+                        label: Some(cause),
+                        traffic: None,
+                    }
+                } else {
+                    self.pending.get(cause).unwrap_or_default()
+                }
             }),
         };
-        let label = from_limit.or(label).filter(|label| match &event.kind {
+        trail.label = from_limit.or(trail.label);
+        if let Some(changes) = self.changes.get(&event.node) {
+            trail.traffic = changes.last().and_then(|(_, step)| *step);
+        }
+        if let EventKind::TimerSet { at, timer } = &event.kind {
             // What is due at once still belongs to what came late.
-            EventKind::TimerSet { at, timer } if *at > event.time => match timer.repeats() {
-                Some(Repeated::Traffic) => self.traffic.contains(label),
-                Some(Repeated::Upkeep) => false,
-                None => true,
-            },
-            _ => true,
-        });
+            let is_late = *at <= event.time;
+            trail.label = match timer.repeats() {
+                Some(Repeated::Traffic) => trail.label.filter(|_| is_late).or(trail.traffic),
+                Some(Repeated::Upkeep) => trail.label.filter(|_| is_late),
+                None => trail.label,
+            };
+        }
+        let label = trail.label;
         match &event.kind {
             // It is about a whole interval, and not only about its cause.
             EventKind::Reported(Event::Measured(_)) => return None,
-            EventKind::Input(_) => {
+            EventKind::Input(input) => {
                 self.pending.arrived(cause);
-                self.current = Some((id, label));
+                if let Input::Message { message, .. } = input
+                    && let Message::Command(command) = message.with_keys()
+                {
+                    self.told_phone(event.node, command, label);
+                }
+                self.current = Some((id, trail));
                 self.is_harmless = cause.is_some_and(|cause| self.harmless.remove(&cause));
             }
             EventKind::Lost(_) => self.pending.ended(cause),
             EventKind::Sent { .. } => {
-                self.pending.sent(id, label);
+                self.pending.sent(id, trail.known());
                 if cause.is_some_and(|cause| self.harmless.contains(&cause)) {
                     self.harmless.insert(id);
                 }
             }
-            EventKind::TimerSet { .. } => self.pending.timer_set(id, label, event.node),
+            EventKind::TimerSet { .. } => self.pending.timer_set(id, trail.known(), event.node),
             EventKind::TimerCancelled { set } => self.pending.forget(Some(set.as_u64())),
             EventKind::Reported(Event::Phone(ue::Event::Misbehaves(_))) if !self.is_harmless => {
-                self.current = cause.map(|cause| (cause, Some(id)));
+                let label = Some(id);
+                self.current = cause.map(|cause| (cause, Trail { label, ..trail }));
             }
             EventKind::Reported(Event::Limit(
                 LimitEvent::Full { limit, .. } | LimitEvent::Free { limit, .. },
             )) if *limit == Limit::Function => {
                 let last = self.told.insert(event.node, id);
                 self.pending.forget(last);
-                self.pending.sent(id, label);
+                self.pending.sent(id, trail.known());
             }
             EventKind::Reported(Event::Limit(said)) => {
-                self.pending.limited((id, label), cause, said);
+                self.pending.limited((id, trail.known()), cause, said);
             }
             // What the gNB does then is because of the limit too.
             EventKind::Reported(Event::Gnb(gnb::Event::Refused)) if from_limit.is_some() => {
-                self.current = cause.map(|cause| (cause, from_limit));
+                let label = from_limit;
+                self.current = cause.map(|cause| (cause, Trail { label, ..trail }));
             }
             EventKind::Reported(Event::Step(said)) => self.said(id, said),
             EventKind::Reported(_) => {}
@@ -125,10 +161,36 @@ impl Labels {
                 } else {
                     label
                 };
-                self.pending.struck((id, own), cause, event.node, effect);
+                let own = Trail {
+                    label: own,
+                    ..trail
+                };
+                self.pending
+                    .struck((id, own.known()), cause, event.node, effect);
             }
         }
         label
+    }
+
+    /// A step tells a phone something.
+    fn told_phone(&mut self, phone: NodeId, command: &ue::Command, label: Option<u64>) {
+        match command {
+            ue::Command::ChangeTraffic { change, .. } => {
+                let fault = label.filter(|label| self.traffic.contains(label));
+                // What a fault hides needs no memory: it is as harmless as what the phone does by itself.
+                if fault.is_some() || self.changes.contains_key(&phone) {
+                    let changes = self.changes.entry(phone).or_default();
+                    changes.retain(|(other, _)| other != change);
+                    changes.push((*change, fault));
+                }
+            }
+            ue::Command::EndTraffic { change } => {
+                if let Some(changes) = self.changes.get_mut(&phone) {
+                    changes.retain(|(other, _)| change.is_some_and(|change| change != *other));
+                }
+            }
+            _ => {}
+        }
     }
 
     /// The timeline says something about a step.
