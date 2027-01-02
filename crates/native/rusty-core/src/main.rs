@@ -390,7 +390,7 @@ fn list_presets() -> Result<(), String> {
 
 fn print_preset(name: &str) -> Result<(), Failure> {
     let preset = Preset::find(name).map_err(Failure::wrong)?;
-    print(format_args!("{}", preset.as_profile()))?;
+    print(format_args!("{}", preset.as_yaml()))?;
     Ok(())
 }
 

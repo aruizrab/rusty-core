@@ -18,9 +18,10 @@ use super::user_plane::UpfFile;
 use super::values::{Rate, Scale, Size};
 use super::{File, GnbFile, NO_XN, Problems, SchemaMap, Time, place, present, without_default};
 use crate::{
-    CellChange, CellLimits, FaultInterface, Limited, LinkChange, LinkLimits, Name, NetworkLimits,
-    NewLimit, UpfLimits,
+    CellChange, CellLimits, FaultInterface, LimitChange, Limited, LinkChange, LinkLimits, Name,
+    NetworkLimits, NewLimit, ProfileName, UpfLimits,
     limits::{MIN_QUEUE, Quantity, Scaled as _},
+    presets::Kind,
     spanned::Spanned,
     yaml::{Node, Yaml},
 };
@@ -35,6 +36,15 @@ const MAX_SHARE: u16 = 1000;
 #[serde(deny_unknown_fields)]
 #[schemars(rename = "Limits")]
 pub(super) struct LimitsFile {
+    /// Ready-made limits and their version, such as `normal_day/1`. The command `rusty-core presets` lists them. Each
+    /// number here counts instead of that of the preset, and `none` takes one away.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "ProfileName", transform = without_default)]
+    pub(super) preset: Option<Spanned<ProfileName>>,
+    /// The preset whose numbers are written out here. This only informs.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "ProfileName", transform = without_default)]
+    pub(super) based_on: Option<Spanned<ProfileName>>,
     /// What each cell can carry.
     #[serde(default)]
     cell: CellFile,
@@ -494,14 +504,11 @@ impl CellFile {
         }
     }
 
-    fn check(&self, limits: &CellLimits, problems: &mut Problems) {
+    /// A queue where nothing waits, and what is missing for that.
+    fn useless_queue(&self, limits: &CellLimits) -> Option<(Location, String)> {
         let has_rate = limits.downlink.is_some() || limits.uplink.is_some();
-        check_queue(
-            self.queue.as_ref(),
-            has_rate,
-            "`downlink` or `uplink`",
-            problems,
-        );
+        let at = written_at(self.queue.as_ref()).filter(|_| !has_rate)?;
+        Some((at, useless_queue("`downlink` or `uplink`")))
     }
 }
 
@@ -514,9 +521,11 @@ impl LinkFile {
         }
     }
 
-    fn check(&self, limits: Option<&LinkLimits>, problems: &mut Problems) {
+    /// The same for a link.
+    fn useless_queue(&self, limits: Option<&LinkLimits>) -> Option<(Location, String)> {
         let has_rate = limits.is_some_and(|limits| limits.rate.is_some());
-        check_queue(self.queue.as_ref(), has_rate, "`rate`", problems);
+        let at = written_at(self.queue.as_ref()).filter(|_| !has_rate)?;
+        Some((at, useless_queue("`rate`")))
     }
 
     fn place(&self) -> Option<Location> {
@@ -531,25 +540,47 @@ impl LinkFile {
     }
 }
 
-fn check_queue(
-    queue: Option<&Spanned<OrNone<Size>>>,
-    has_rate: bool,
-    rate: &str,
-    problems: &mut Problems,
-) {
-    let Some(Spanned {
+/// Whether one of these steps may give a rate to a link of this node on this interface. `is_kind` says which names
+/// are of nodes like this one.
+fn may_change(
+    steps: &[LimitChange],
+    on: FaultInterface,
+    node: &Name,
+    is_kind: impl Fn(&Name) -> bool,
+) -> bool {
+    steps.iter().any(|step| {
+        let LimitChange::Links {
+            interface,
+            from,
+            to,
+            ..
+        } = step
+        else {
+            return false;
+        };
+        let ends = || [from, to].into_iter().flatten();
+        let others = ends().filter(|name| is_kind(name) && *name != node).count();
+        // Only links on Xn have such a node at both ends.
+        let most = usize::from(*interface == FaultInterface::Xn);
+        *interface == on && others <= most
+    })
+}
+
+/// Where a number is, if there is one and not `none`.
+pub(super) fn written_at<T>(written: Option<&Spanned<OrNone<T>>>) -> Option<Location> {
+    let written = written.filter(|written| matches!(written.value, OrNone::Is(_)));
+    written.map(|written| written.referenced)
+}
+
+fn check_queue(queue: Option<&Spanned<OrNone<Size>>>, problems: &mut Problems) {
+    if let Some(Spanned {
         value: OrNone::Is(size),
         referenced: at,
         ..
     }) = queue
-    else {
-        return;
-    };
-    if size.0 < MIN_QUEUE {
+        && size.0 < MIN_QUEUE
+    {
         problems.add(*at, short_queue());
-    }
-    if !has_rate {
-        problems.add(*at, useless_queue(rate));
     }
 }
 
@@ -643,6 +674,172 @@ fn with_limits(
 }
 
 impl File {
+    /// What steps give a rate.
+    fn rates_of_steps(&self) -> Vec<LimitChange> {
+        fn is_rate(change: Option<NewLimit<BitRate>>) -> bool {
+            change.is_some_and(|change| change != NewLimit::None)
+        }
+        let is_function = |name: &Name| self.function(name).is_some();
+        let changes = (self.timeline.values()).filter_map(|step| step.limit_change(is_function));
+        let rates = changes.filter(|change| match change {
+            LimitChange::Cell { change, .. } => is_rate(change.downlink) || is_rate(change.uplink),
+            LimitChange::Links { change, .. } => is_rate(change.rate),
+            LimitChange::Function { .. } => false,
+        });
+        rates.collect()
+    }
+
+    /// What gNBs say about limits, and what they have.
+    fn limits_of_gnbs(&self, usual: &Limited) -> Vec<(&Name, &GnbLimitsFile, Limited)> {
+        let gnbs = self.gnbs.iter().filter_map(|(name, gnb)| {
+            let (written, mut limits) = (gnb.limits.as_ref()?, gnb.limits(usual));
+            // What the gNB does not say itself, a UPF can say.
+            if written.links.n3.queue.is_some()
+                && let Some(link) = self.n3_to_upfs(name, gnb, usual)
+            {
+                limits.links.insert(FaultInterface::N3, link);
+            }
+            Some((name, written, limits))
+        });
+        gnbs.collect()
+    }
+
+    /// The same for the links of UPFs.
+    fn limits_of_upfs(
+        &self,
+        usual: &Limited,
+    ) -> Vec<(&Name, &UpfLimitsFile, BTreeMap<FaultInterface, LinkLimits>)> {
+        let upfs = self.upfs().into_iter().flatten().filter_map(|(name, upf)| {
+            let written = upf.value.limits.as_ref()?;
+            let mut limits = written.links(usual);
+            // A gNB can have the rate for a queue of its UPF.
+            if written.links.n3.queue.is_some()
+                && let Some(link) = self.n3_to_gnbs(name, &upf.value, usual)
+            {
+                limits.insert(FaultInterface::N3, link);
+            }
+            Some((name, written, limits))
+        });
+        upfs.collect()
+    }
+
+    /// The queues of gNBs where nothing waits. The gNBs of a group share one place in the file, so it has to be so for
+    /// all of them.
+    fn queue_hints_of_gnbs(
+        &self,
+        gnbs: &[(&Name, &GnbLimitsFile, Limited)],
+        steps: &[LimitChange],
+    ) -> Vec<Option<(Location, String)>> {
+        let is_gnb = |name: &Name| self.gnbs.contains_key(name);
+        let (mut useless, mut useful) = (Vec::new(), Vec::new());
+        let mut note = |queue: Option<&Spanned<OrNone<Size>>>, hint: Option<_>| {
+            let Some(at) = written_at(queue) else { return };
+            match hint {
+                Some(hint) if !useless.iter().any(|(other, _)| *other == at) => useless.push(hint),
+                None if !useful.contains(&at) => useful.push(at),
+                _ => {}
+            }
+        };
+        for (name, own, limits) in gnbs {
+            let has_step = (steps.iter())
+                .any(|step| matches!(step, LimitChange::Cell { gnb, .. } if gnb == *name));
+            let hint = own.cell.useless_queue(&limits.cell);
+            note(own.cell.queue.as_ref(), hint.filter(|_| !has_step));
+            for (on, link) in own.links.each() {
+                let hint = link.useless_queue(limits.links.get(&on));
+                let has_step = may_change(steps, on, name, is_gnb);
+                note(link.queue.as_ref(), hint.filter(|_| !has_step));
+            }
+        }
+        useless.retain(|(at, _)| !useful.contains(at));
+        useless.into_iter().map(Some).collect()
+    }
+
+    /// Says where nothing waits in a queue, unless something else in the file may change that.
+    fn queue_hints(&self, hints: &mut Problems) {
+        // A file with the numbers of a preset written out has its queues too, which nobody chose.
+        let is_copy = |limits: &&LimitsFile| {
+            let preset = limits.based_on.as_ref();
+            preset.is_some_and(|preset| Kind::Limits.unknown_one(&preset.value).is_none())
+        };
+        let of_all = self.limits.as_ref().filter(|limits| !is_copy(limits));
+        let steps = self.rates_of_steps();
+        let usual = self.usual_limits().all;
+        let gnbs = self.limits_of_gnbs(&usual);
+        let upfs = self.limits_of_upfs(&usual);
+        let mut found = Vec::new();
+        // A gNB may have a rate of its own.
+        let has_step = (steps.iter()).any(|step| matches!(step, LimitChange::Cell { .. }));
+        let cell = of_all.map(|limits| &limits.cell).filter(|cell| {
+            let mut gnbs = gnbs.iter();
+            !has_step && gnbs.all(|(_, _, of_gnb)| cell.useless_queue(&of_gnb.cell).is_some())
+        });
+        found.extend(cell.map(|cell| cell.useless_queue(&usual.cell)));
+        // So may a UPF.
+        let of_nodes = || {
+            let of_gnbs = gnbs.iter().map(|(_, _, of_gnb)| &of_gnb.links);
+            of_gnbs.chain(upfs.iter().map(|(_, _, of_upf)| of_upf))
+        };
+        let links = of_all.into_iter().flat_map(|limits| limits.links.each());
+        let links = links.filter(|(on, link)| {
+            let has_step = (steps.iter()).any(
+                |step| matches!(step, LimitChange::Links { interface, .. } if interface == on),
+            );
+            let mut limits = of_nodes();
+            !has_step && limits.all(|limits| link.useless_queue(limits.get(on)).is_some())
+        });
+        found.extend(links.map(|(on, link)| link.useless_queue(usual.links.get(&on))));
+        found.extend(self.queue_hints_of_gnbs(&gnbs, &steps));
+        let is_upf = |name: &Name| self.is_upf(name.as_str());
+        for (name, own, of_upf) in &upfs {
+            let links = own.links.each().into_iter();
+            let links = links.filter(|(on, _)| !may_change(&steps, *on, name, is_upf));
+            found.extend(links.map(|(on, link)| link.useless_queue(of_upf.get(&on))));
+        }
+        let functions = of_all.into_iter().flat_map(|limits| &limits.functions);
+        let can_wait = self.functions_can_wait();
+        for (name, function) in functions {
+            let can_wait = can_wait.get(name).copied().unwrap_or_default();
+            found.extend(function.value.useless_queues(can_wait));
+        }
+        let of_preset = self
+            .limits
+            .as_ref()
+            .and_then(|limits| place(limits.preset.as_ref()));
+        for (at, message) in found.into_iter().flatten() {
+            // Whoever takes a preset did not write its queues.
+            if of_preset != Some(at) {
+                hints.add(at, message);
+            }
+        }
+    }
+
+    /// Says what is not wrong with the limits, but probably not what somebody wants.
+    pub(super) fn limit_hints(&self, hints: &mut Problems) {
+        self.queue_hints(hints);
+        let Some(limits) = &self.limits else { return };
+        if let Some(preset) = &limits.preset
+            && let Some(newer) = Kind::Limits.newer(&preset.value)
+        {
+            let message = format!("there is a newer version of this preset, {newer}");
+            hints.add(preset.referenced, message);
+        }
+        if let Some(preset) = &limits.based_on {
+            let name = &preset.value;
+            let message = Kind::Limits.unknown_one(name).or_else(|| {
+                (limits.limits() == Limited::default() && limits.functions.is_empty()).then(|| {
+                    format!(
+                        "`based_on` only informs, so there are no limits. To get those of the preset, write \
+                         `preset: {name}`"
+                    )
+                })
+            });
+            if let Some(message) = message {
+                hints.add(preset.referenced, message);
+            }
+        }
+    }
+
     /// What holds without any step, for gNBs that say nothing themselves. It is not scaled yet.
     pub(super) fn usual_limits(&self) -> NetworkLimits {
         let Some(limits) = &self.limits else {
@@ -659,48 +856,21 @@ impl File {
 
     pub(super) fn check_limits(&self, problems: &mut Problems) {
         self.check_function_limits(problems);
-        let usual = self.usual_limits().all;
         let mut links = Vec::new();
         if let Some(limits) = &self.limits {
-            limits.cell.check(&usual.cell, problems);
-            links.extend(
-                (limits.links.each().into_iter()).map(|(on, link)| (on, link, &usual.links)),
-            );
+            check_queue(limits.cell.queue.as_ref(), problems);
+            links.extend(limits.links.each());
         }
-        let gnbs = self.gnbs.iter().filter_map(|(name, gnb)| {
-            let (written, mut limits) = (gnb.limits.as_ref()?, gnb.limits(&usual));
-            // What the gNB does not say itself, a UPF can say.
-            if written.links.n3.queue.is_some()
-                && let Some(link) = self.n3_to_upfs(name, gnb, &usual)
-            {
-                limits.links.insert(FaultInterface::N3, link);
-            }
-            Some((written, limits))
-        });
-        let own: Vec<_> = gnbs.collect();
-        for (written, limits) in &own {
-            written.cell.check(&limits.cell, problems);
-            links.extend(
-                (written.links.each().into_iter()).map(|(on, link)| (on, link, &limits.links)),
-            );
+        for own in self.gnbs.values().filter_map(|gnb| gnb.limits.as_ref()) {
+            check_queue(own.cell.queue.as_ref(), problems);
+            links.extend(own.links.each());
         }
-        let upfs = self.upfs().into_iter().flatten().filter_map(|(name, upf)| {
-            let written = upf.value.limits.as_ref()?;
-            let mut limits = written.links(&usual);
-            // A gNB can have the rate for a queue of its UPF.
-            if written.links.n3.queue.is_some()
-                && let Some(link) = self.n3_to_gnbs(name, &upf.value, &usual)
-            {
-                limits.insert(FaultInterface::N3, link);
-            }
-            Some((written, limits))
-        });
-        let upfs: Vec<_> = upfs.collect();
-        for (written, limits) in &upfs {
-            links.extend((written.links.each().into_iter()).map(|(on, link)| (on, link, limits)));
+        let upfs = self.upfs().into_iter().flatten();
+        for own in upfs.filter_map(|(_, upf)| upf.value.limits.as_ref()) {
+            links.extend(own.links.each());
         }
-        for (interface, written, limits) in links {
-            written.check(limits.get(&interface), problems);
+        for (interface, written) in links {
+            check_queue(written.queue.as_ref(), problems);
             if let Some(at) = written.place()
                 && interface == FaultInterface::Xn
                 && self.radio.is_none()
