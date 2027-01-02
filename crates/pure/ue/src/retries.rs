@@ -68,14 +68,21 @@ impl Retries {
         Some(self.0.remove(index))
     }
 
+    /// Takes all of them out, each with its session.
+    fn take_all(&mut self, ctx: &mut Ctx<'_>) -> Vec<Wanted> {
+        let all = core::mem::take(&mut self.0).into_iter();
+        let all = all.map(|Retry { wanted, due }| {
+            if let Some(timer) = due {
+                ctx.cancel_timer(timer);
+            }
+            wanted
+        });
+        all.collect()
+    }
+
     /// The phone wants none of them any more.
     pub(crate) fn forget(&mut self, ctx: &mut Ctx<'_>) {
-        for timer in core::mem::take(&mut self.0)
-            .into_iter()
-            .filter_map(|it| it.due)
-        {
-            ctx.cancel_timer(timer);
-        }
+        self.take_all(ctx);
     }
 }
 
@@ -139,6 +146,10 @@ impl Phone {
             return;
         }
         if !self.may_ask_again() {
+            return;
+        }
+        // It asks for all of them when its attack is over.
+        if self.misbehaves_in().is_some() && !self.is_registered() {
             return;
         }
         let (waits, now) = (&self.waits, ctx.now());
@@ -219,6 +230,13 @@ impl Phone {
         if let State::Registered(registered) = &mut self.state {
             registered.retain_opening(&mut want);
             registered.sessions.want_again(session);
+        }
+    }
+
+    /// The phone asks for all sessions that it lost as soon as it is registered, and does not wait longer.
+    pub(crate) fn open_all_once_registered(&mut self, ctx: &mut Ctx<'_>) {
+        for wanted in self.retries.take_all(ctx) {
+            self.open_later(wanted, self.will_register(&self.state), ctx);
         }
     }
 

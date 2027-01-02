@@ -217,7 +217,7 @@ mod tests {
                     FaultEffect::Started => {
                         self.timers.insert(id, event.node);
                     }
-                    FaultEffect::Disconnected { .. } => {}
+                    FaultEffect::Disconnected { .. } | FaultEffect::Weakened { .. } => {}
                 },
                 EventKind::Reported(Event::Limit(LimitEvent::Dropped { rest, .. })) => {
                     self.arrived(cause.unwrap());

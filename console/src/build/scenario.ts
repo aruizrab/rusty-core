@@ -81,7 +81,7 @@ const NEEDS_QUOTES = /^(-.*|\d[\d-]*(e-?\d+)?|0[xob][\da-f]+|true|false|null|yes
 /** How far the phones of a new group are from its middle in each direction, in meters. */
 const AROUND = 100;
 /** What the core and the network already have. */
-const TAKEN = new Set(["amf", "ausf", "udm", "smf", "upf", "nssf", "pcf", "eir", "internet", "timeline"]);
+const TAKEN = new Set(["amf", "ausf", "udm", "smf", "upf", "nssf", "nsacf", "pcf", "eir", "internet", "timeline"]);
 
 /** A network without gNBs and phones. */
 export const EMPTY = `format: 2
@@ -146,7 +146,7 @@ export function read(text: string): Content {
     ...upfs.map(({ name, gnbs = all }): Piece => ({ kind: "upfs", name, gnbs, count: 1 })),
   ];
   const network = file.get("network", true);
-  const extra = ["nssf", "pcf", "eir"].filter((name) => isMap(network) && network.has(name));
+  const extra = ["nssf", "nsacf", "pcf", "eir"].filter((name) => isMap(network) && network.has(name));
   const lineOf = (place: number | undefined) => (place === undefined ? Number.NaN : lines.linePos(place).line);
   return {
     pieces,

@@ -176,6 +176,8 @@ enum DroppedBy<'a> {
     Phone,
     /// The rate of one of them.
     Session,
+    /// The rate of all its data sessions in the slice.
+    Slice,
     /// The rate of their flow alone, which has this number in the data session, and this name if somebody said it.
     Flow(Qfi, Option<&'a str>),
     /// The data that its contract includes.
@@ -231,6 +233,7 @@ impl<'a> AboveRate<'a> {
                 rate: match rate {
                     gnb::Rate::Phone => DroppedBy::Phone,
                     gnb::Rate::Sessions => DroppedBy::Session,
+                    gnb::Rate::Slice => DroppedBy::Slice,
                     gnb::Rate::Flow(flow) => DroppedBy::Flow(flow, names.of(phone, session, flow)),
                 },
             },
@@ -254,6 +257,7 @@ impl<'a> AboveRate<'a> {
     const fn place(&self) -> Option<Place<'a>> {
         Some(match self.rate {
             DroppedBy::Phone => Place::PhoneRate(self.way),
+            DroppedBy::Slice => Place::SliceRate,
             DroppedBy::Session => Place::SessionRate(self.way, self.slice),
             DroppedBy::Flow(_, name) => Place::FlowRate(name, self.slice),
             DroppedBy::IncludedData => return None,
@@ -944,6 +948,7 @@ impl<'a> Row<'a> {
         names: &'a BTreeMap<NodeId, String>,
     ) -> io::Result<()> {
         let mut more = ("", Value::Null);
+        let mut also = Vec::new();
         let name = match effect {
             FaultEffect::Dropped => "Dropped",
             FaultEffect::Delayed { by } => {
@@ -962,6 +967,10 @@ impl<'a> Row<'a> {
             FaultEffect::Failed => "Failed",
             FaultEffect::SwitchedOff => "SwitchedOff",
             FaultEffect::Started => "Started",
+            FaultEffect::Weakened { by, over } => {
+                also = [("by", json!(by)), ("over_ns", nanoseconds(*over))].into();
+                "Weakened"
+            }
             FaultEffect::Disconnected { from } => {
                 self.peer = Some(node_name(names, *from));
                 "Disconnected"
@@ -984,7 +993,8 @@ impl<'a> Row<'a> {
             None => Map::new(),
         };
         let (name, value) = more;
-        for (name, value) in [("fault", fault), (name, value)] {
+        let all = [("fault", fault), (name, value)].into_iter().chain(also);
+        for (name, value) in all {
             if !value.is_null() {
                 data.insert(name.to_owned(), value);
             }
@@ -1074,6 +1084,7 @@ impl Sent {
             Message::Namf(message) => in_words("namf", tagged(message)?),
             Message::Nausf(message) => in_words("nausf", tagged(message)?),
             Message::Neir(message) => in_words("neir", tagged(message)?),
+            Message::Nnsacf(message) => in_words("nnsacf", tagged(message)?),
             Message::Nnssf(message) => in_words("nnssf", tagged(message)?),
             Message::Npcf(message) => in_words("npcf", tagged(message)?),
             Message::Nsmf(message) => in_words("nsmf", tagged(message)?),
@@ -1291,6 +1302,7 @@ fn report_content(report: &Event, steps: &Value) -> io::Result<Content> {
         Event::Nssf(event) => tagged(event),
         Event::Pcf(event) => tagged(event),
         Event::Eir(event) => tagged(event),
+        Event::Nsacf(event) => tagged(event),
         Event::Smf(event) => tagged(event),
         Event::Upf(event) => tagged(event),
         Event::DataNetwork(event) => tagged(event),
@@ -1348,6 +1360,7 @@ fn limit_content(event: &LimitEvent, steps: &Value) -> io::Result<Content> {
 fn dropped_content(dropped: &AboveRate, steps: &Value) -> io::Result<Content> {
     let (limit, flow) = match dropped.rate {
         DroppedBy::Phone => ("PhoneRate", None),
+        DroppedBy::Slice => ("SliceRate", None),
         DroppedBy::Session => ("SessionRate", None),
         DroppedBy::Flow(flow, name) => ("FlowRate", Some((flow, name))),
         DroppedBy::IncludedData => ("IncludedData", None),
@@ -1656,6 +1669,11 @@ gnbs:";
             (
                 fault(FaultEffect::Started),
                 json!({ "name": "Started", "data": { "fault": "cut" } }),
+            ),
+            (
+                fault(FaultEffect::Weakened { by: 2000, over: by }),
+                json!({ "name": "Weakened",
+                    "data": { "fault": "cut", "by": 2000, "over_ns": 2_000_000 } }),
             ),
             (
                 fault(FaultEffect::Restarted),

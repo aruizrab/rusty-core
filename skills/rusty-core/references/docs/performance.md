@@ -25,7 +25,7 @@ soon as it can and does not wait for the 60 seconds of virtual time.
 
 ## Repeat it
 
-These measurements have a program of their own, which is not in the releases, so this needs [a clone](https://github.com/aruizrab/rusty-core/blob/v0.8.0/CONTRIBUTING.md#build-and-run):
+These measurements have a program of their own, which is not in the releases, so this needs [a clone](https://github.com/aruizrab/rusty-core/blob/v0.9.0/CONTRIBUTING.md#build-and-run):
 
 ```sh
 cargo build --release --example measure
@@ -127,6 +127,44 @@ memory that the processor has long forgotten. CI does not measure this scenario.
 ```sh
 target/release/examples/measure moving 100000            # Nothing recorded
 target/release/examples/measure moving 100000 runs/moving # Everything recorded
+```
+
+## With limits
+
+[Limits](scenarios.md#limits-of-the-network) make each message ask when it may go on. The scenario with 100,000 phones, everything
+recorded, on 31 December 2026, on a shared cloud machine, two runs of each kind:
+
+| | Time | Memory | Files |
+|---|---|---|---|
+| No limits | 43 and 49 s | 1.01 GiB | 3.6 GB |
+| Limits for all cells, links and functions, but nothing gets full | 57 and 60 s | 1.03 GiB | 3.7 GB |
+| The same, but each cell takes only 1,200 of its 2,000 phones | 36 and 40 s | 0.78 GiB | 2.5 GB |
+
+So limits take about a quarter more time, which is just within the target of 60 s here, and may not be on a slower machine. In the last
+line, there is less to do, because 40,000 phones do not get in, although they are turned away 90,000 times. The memory is that of
+`rusty-core batch`, which needs a little more than the program [from above](#repeat-it), and goes beyond the target of 1 GiB. CI does not
+measure this. To repeat it, let that program write its scenario, add this to a copy of it, and run the copy:
+
+```yaml
+limits:
+  cell: {downlink: 400Mbps, uplink: 50Mbps, delay: 4ms, queue: 1MB, phones: 10000} # Or 1200
+  links:
+    n2: {rate: 1Gbps, delay: 5ms}
+    n3: {rate: 1Gbps, delay: 5ms, queue: 2MB}
+    n4: {rate: 1Gbps, delay: 1ms}
+    sbi: {delay: 1ms}
+  functions:
+    amf: {at_once: 8, time: 100us}
+    smf: {at_once: 8, time: 100us}
+    ausf: {at_once: 8, time: 100us}
+    udm: {at_once: 8, time: 100us}
+    upf: {at_once: 8, time: 100us}
+```
+
+```sh
+target/release/examples/measure phones 100000 runs/scale
+cp runs/scale/scenario.yaml limited.yaml                  # And add the limits
+target/release/rusty-core batch --record runs/limited limited.yaml
 ```
 
 ## A run with everything
@@ -239,7 +277,7 @@ weekly trial, with faults and a restart of the AMF, took 4 to 5% less.
 
 Measured on 31 December 2026 with the downloaded v0.5.0 for x86-64, on a shared cloud machine with 4 processors, an Intel Xeon. For
 v0.4.0, phones, packets and movement cost the same within 10%. To measure another version or machine, in
-[a clone](https://github.com/aruizrab/rusty-core/blob/v0.8.0/CONTRIBUTING.md#build-and-run):
+[a clone](https://github.com/aruizrab/rusty-core/blob/v0.9.0/CONTRIBUTING.md#build-and-run):
 
 ```sh
 scripts/measure-runs.py path/to/rusty-core --only batch,batch-events
@@ -341,7 +379,7 @@ for each phone too. Now the large ones have memory of their own, which saves 0.9
 
 The compiler writes the code of a `BTreeMap` again for each pair of types, and the core has about 150. This was 27% of
 the code that everybody downloads who opens the core in a browser. So all code uses the `BTreeMap` and `BTreeSet` in
-[`collections`](https://github.com/aruizrab/rusty-core/blob/v0.8.0/crates/pure/types/src/collections/mod.rs) of the crate `types`. They do the same with a third of the code:
+[`collections`](https://github.com/aruizrab/rusty-core/blob/v0.9.0/crates/pure/types/src/collections/mod.rs) of the crate `types`. They do the same with a third of the code:
 a vector of parts with up to 64 entries, and an index of where each part begins. On 31 December 2026 we compared them with
 those of the standard library, in the same code:
 
@@ -392,7 +430,7 @@ allow more:
 sudo sysctl net.core.rmem_max=4194304
 ```
 
-This is one of our tests, so it needs [a clone](https://github.com/aruizrab/rusty-core/blob/v0.8.0/CONTRIBUTING.md#build-and-run). To repeat it on a machine whose kernel has no SCTP loaded:
+This is one of our tests, so it needs [a clone](https://github.com/aruizrab/rusty-core/blob/v0.9.0/CONTRIBUTING.md#build-and-run). To repeat it on a machine whose kernel has no SCTP loaded:
 
 ```sh
 cargo test --release -p rusty-core --test speed --no-run     # Prints the name of the program.

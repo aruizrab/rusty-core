@@ -597,6 +597,188 @@ fn what_is_added_has_its_own_mix() {
     );
 }
 
+/// The scenario of [`with`] whose contract `basic` has this `slice_rate`.
+fn with_slice_rate(rates: &str) -> String {
+    with("", "").replace("  basic: {", &format!("  basic: {{slice_rate: {rates}, "))
+}
+
+#[test]
+fn a_contract_says_rates_of_slices() {
+    let scenario = parse(&with_slice_rate(
+        "{\"2\": {downlink: 5Mbps}, \"1\": {downlink: 7Mbps, uplink: 1Mbps}}",
+    ));
+    let rates = scenario.contracts["basic"].slice_rate.iter();
+    let rates: Vec<_> = rates
+        .map(|(slice, rates)| {
+            let rates = [rates.uplink, rates.downlink];
+            (
+                slice.sst(),
+                rates.map(|rate| rate.map(|rate| rate.get() / 1_000_000)),
+            )
+        })
+        .collect();
+    assert_eq!(rates, [(1, [Some(1), Some(7)]), (2, [None, Some(5)])]);
+    assert!(scenario.contracts["fast"].slice_rate.is_empty());
+}
+
+#[test]
+fn rejects_rates_of_slices_that_cannot_be() {
+    for (rates, expected) in [
+        ("{}", &[("{}", "`slice_rate` needs at least one slice")][..]),
+        (
+            "{\"1\": {uplink: 1Mbps}, \"3\": {uplink: 1Mbps}}",
+            &[("\"3\"", "the network has no slice 3")],
+        ),
+        (
+            "{\"1\": {}}",
+            &[(
+                "{}",
+                "the rate of slice 1 needs `uplink`, `downlink` or both",
+            )],
+        ),
+        (
+            "{\"1\": {uplink: 1Mbps}, \"01\": {uplink: 2Mbps}}",
+            &[("\"01\"", "the rate of slice 1 is already on line 7")],
+        ),
+    ] {
+        rejects(&with_slice_rate(rates), expected);
+    }
+    // A gNB takes no more than eight, so it would not know what holds in the others.
+    let with_rates = |count: u32| {
+        let all: Vec<_> = (1..=count).map(|it| format!("\"{it}\"")).collect();
+        let rates: Vec<_> = (all
+            .iter()
+            .map(|slice| format!("{slice}: {{uplink: 1Mbps}}")))
+        .collect();
+        let yaml = with_slice_rate(&format!("{{{}}}", rates.join(", ")));
+        yaml.replace(
+            "slices: [\"1\", \"2\"]",
+            &format!("slices: [{}]", all.join(", ")),
+        )
+    };
+    parse(&with_rates(8));
+    let message =
+        "`slice_rate` has 9 slices, but a gNB takes the rates of at most 8 (TS 38.413 §9.3.1.231)";
+    rejects(&with_rates(9), &[("{\"1\": {uplink", message)]);
+    // The flow gets 2 Mbit/s to the phone and 1 Mbit/s from it.
+    let with_call = |rates: &str| {
+        let yaml = with_flows(STREAMS, CALL, "");
+        yaml.replace("  caller: {", &format!("  caller: {{slice_rate: {rates}, "))
+    };
+    parse(&with_call("{\"1\": {downlink: 1Mbps}}"));
+    parse(&with_call(
+        "{\"1\": {downlink: 1Mbps}, \"2\": {downlink: 2Mbps, uplink: 1Mbps}}",
+    ));
+    rejects(
+        &with_call("{\"1\": {downlink: 1999kbps}, \"2\": {uplink: 999kbps}}"),
+        &[(
+            "{streams: [a, c]",
+            "the flow call is guaranteed more than `slice_rate` allows in any slice, so nobody can get it",
+        )],
+    );
+}
+
+#[test]
+fn hints_say_which_guaranteed_rates_a_slice_never_has_room_for() {
+    // Each flow is guaranteed 2 Mbit/s to the phone and 1 Mbit/s from it.
+    let two = CALL.replace("[a, c]", "[a]");
+    let two = format!(
+        "{two}, {}",
+        two.replace("call:", "other:").replace("[a]", "[c]")
+    );
+    let hints_for = |requested: &str, rates: &str, flows: &str, step: &str| {
+        let yaml = with_flows(STREAMS, flows, step);
+        let yaml = yaml.replace(
+            " contract: caller",
+            &format!(" {requested}contract: caller"),
+        );
+        let yaml = yaml.replace("  caller: {", &format!("  caller: {{slice_rate: {rates}, "));
+        let (_, hints) = Scenario::parse_with_hints(&yaml).unwrap_or_else(|it| panic!("{it:?}"));
+        let about = hints
+            .into_iter()
+            .filter(|hint| hint.message.contains("`slice_rate`"));
+        let kinds = about.map(|hint| hint.message.contains("together"));
+        kinds.collect::<Vec<_>>()
+    };
+    let hints = |rates: &str, flows: &str, step: &str| {
+        hints_for("requested_slices: [\"1\", \"2\"], ", rates, flows, step)
+    };
+    let (most, less) = ("{downlink: 4Mbps, uplink: 2Mbps}", "{downlink: 3Mbps}");
+    let none: [bool; 0] = [];
+    assert_eq!(
+        hints(&format!("{{\"1\": {most}, \"2\": {less}}}"), &two, ""),
+        none
+    );
+    assert_eq!(hints(&format!("{{\"1\": {less}}}"), &two, ""), none);
+    let both = format!("{{\"1\": {less}, \"2\": {less}}}");
+    assert_eq!(hints(&both, &two, ""), [true]);
+
+    let step = |slice: &str, rate: &str| {
+        let flow = CALL.replace("downlink: 2Mbps", rate);
+        format!("s: {{at: 1s, who: pcf, do: change_policy, {slice}flows: {{{flow}}}}}")
+    };
+    let one = format!("{{\"1\": {less}}}");
+    for (rates, slice, rate, expected) in [
+        (&both, "", "downlink: 3Mbps", &[][..]),
+        (&both, "", "downlink: 3001kbps", &[false]),
+        (&one, "", "downlink: 4Mbps", &[]),
+        (&one, "slice: \"1\", ", "downlink: 4Mbps", &[false]),
+        (&one, "slice: \"2\", ", "downlink: 4Mbps", &[]),
+    ] {
+        assert_eq!(
+            hints(rates, GAME, &step(slice, rate)),
+            expected,
+            "{rates} {slice}{rate}"
+        );
+    }
+
+    // Nobody asks for slice 2, so all are in slice 1.
+    let small = "{\"1\": {downlink: 1Mbps}}";
+    assert_eq!(hints(small, CALL, ""), none);
+    assert_eq!(hints_for("", small, CALL, ""), [false]);
+    assert_eq!(hints_for("", &one, &two, ""), [true]);
+    let much = step("", "downlink: 4Mbps");
+    assert_eq!(hints_for("", &one, GAME, &much), [false]);
+    // No phone with this contract sends the stream of the step.
+    let of_others = group(
+        "h",
+        9,
+        1,
+        "open_session_after: 1s, traffic: {z: {every: 1s, uplink: {size: 1kB}}}",
+    );
+    let yaml = with_flows(STREAMS, GAME, &much.replace("[a, c]", "[z]"));
+    let yaml = yaml.replace("  caller: {", &format!("  caller: {{slice_rate: {one}, "));
+    let yaml = yaml.replace("groups: {", &format!("groups: {{{of_others}, "));
+    let (_, hints) = Scenario::parse_with_hints(&yaml).unwrap_or_else(|it| panic!("{it:?}"));
+    assert!(
+        !hints
+            .iter()
+            .any(|hint| hint.message.contains("`slice_rate`")),
+        "{hints:?}"
+    );
+}
+
+/// Without a cell that gets full, the rate of a slice still decides who gets in.
+#[test]
+fn a_priority_can_matter_because_of_the_rate_of_a_slice() {
+    let call = CALL.replace(
+        "five_qi: 1",
+        "five_qi: 1, admission_priority: 3, serving_priority: 5",
+    );
+    let yaml = with_flows(STREAMS, &call, "");
+    let about = |yaml: &str| {
+        let (_, hints) = Scenario::parse_with_hints(yaml).unwrap_or_else(|it| panic!("{it:?}"));
+        let about = hints
+            .iter()
+            .filter(|hint| hint.message.contains("no cell ever gets full"));
+        about.count()
+    };
+    assert_eq!(about(&yaml), 2);
+    let slice = "  caller: {slice_rate: {\"1\": {downlink: 5Mbps}}, ";
+    // Who goes first is still only about cells.
+    assert_eq!(about(&yaml.replace("  caller: {", slice)), 1);
+}
+
 /// The scenario of [`with`], where the phones of a group send these streams and `caller` has these flows.
 fn with_flows(streams: &str, flows: &str, timeline: &str) -> String {
     let group = group(

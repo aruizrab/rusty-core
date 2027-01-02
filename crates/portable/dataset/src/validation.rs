@@ -81,14 +81,11 @@ impl Undone {
 
 /// What could be why a phone could not do something, as it was when the phone said so.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-#[expect(clippy::struct_excessive_bools, reason = "each is a reason of its own")]
 struct Excuses {
     /// A fault had struck, or the network had limits.
     struck: bool,
     /// The phone had misbehaved since it was last told to register.
     misbehaved: bool,
-    /// The phone had heard no gNB since it was last told to register.
-    unheard: bool,
     /// How many of the slices that have gone away had done so.
     gone: usize,
     /// With short delays, what it was told had met another order.
@@ -112,10 +109,6 @@ pub(crate) struct Seen {
     associated: BTreeSet<NodeId>,
     /// The phones that have misbehaved since they were last told to register.
     misbehaved: BTreeSet<NodeId>,
-    /// The phones that hear no gNB.
-    without_cell: BTreeSet<NodeId>,
-    /// The phones that heard none at some time since they were last told to register.
-    unheard: BTreeSet<NodeId>,
     /// The slices that have gone away, in the order in which they did.
     gone: Vec<Snssai>,
     /// What phones could not do: when first, and how often.
@@ -158,9 +151,6 @@ impl Seen {
                 Message::N2(_) => self.associated.extend([event.node, *to]),
                 Message::Command(ue::Command::Register) => {
                     self.misbehaved.remove(to);
-                    if !self.without_cell.contains(to) {
-                        self.unheard.remove(to);
-                    }
                 }
                 Message::Command(ue::Command::Misbehave { .. }) => {
                     self.misbehaved.insert(*to);
@@ -202,22 +192,15 @@ impl Seen {
     }
 
     fn phone(&mut self, event: &RunEvent<'_, Message, Timer, Event>, report: &ue::Event) {
-        match report {
-            ue::Event::NoCell => {
-                self.without_cell.insert(event.node);
-                self.unheard.insert(event.node);
-            }
-            ue::Event::CellFound { .. } => {
-                self.without_cell.remove(&event.node);
-            }
-            _ => {}
+        // It may do that by habit, which nobody tells it.
+        if matches!(report, ue::Event::Misbehaves(_)) {
+            self.misbehaved.insert(event.node);
         }
         if let Some(undone) = Undone::of(report) {
             let phone = event.node;
             let excuses = Excuses {
                 struck: self.limited || !self.struck.is_empty(),
                 misbehaved: self.misbehaved.contains(&phone),
-                unheard: self.unheard.contains(&phone),
                 gone: self.gone.len(),
                 has_met: event.is_excused,
             };
@@ -360,16 +343,18 @@ impl Seen {
             }
         }
         let expected = end.expected();
-        // Nobody can say what a phone can do once it has misbehaved, heard no gNB, or its slice has gone. That it has nothing to
-        // replay is about the step itself. Nobody is told to send a burst, so it is no step that a phone does not
-        // send one.
+        // Nobody can say what a phone can do once it has misbehaved, or its slice has gone or was full. That it has
+        // nothing to replay is about the step itself. Nobody is told to send a burst, so it is no step that a phone
+        // does not send one.
         let is_excused = |node, undone, excuses: Excuses| {
             let gone = self.gone.get(..excuses.gone).unwrap_or_default();
             let slice = expected.slice_that_goes_away(node);
             undone == Undone::Burst
                 || excuses.struck
                 || excuses.has_met
-                || ((excuses.misbehaved || excuses.unheard) && undone != Undone::Replay)
+                || expected.was_turned_away(node)
+                || ((excuses.misbehaved || expected.misbehaves_by_itself(node))
+                    && undone != Undone::Replay)
                 || slice.is_some_and(|slice| gone.contains(&slice))
         };
         for (&(node, undone, excuses), &(first, times)) in &self.undone {

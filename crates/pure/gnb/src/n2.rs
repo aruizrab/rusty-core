@@ -305,6 +305,7 @@ impl Gnb {
             );
             self.handovers.contexts.insert(ran_ue_id, context);
         }
+        (self.connections.in_slices).set(ran_ue_id, request.slice_rates.as_ref());
         if let Some(nas) = request.nas {
             ctx.send(phone, Message::Downlink(Downlink::Nas(nas)));
         }

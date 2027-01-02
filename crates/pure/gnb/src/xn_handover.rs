@@ -289,6 +289,7 @@ impl Gnb {
             ambr: connection.limit.unwrap_or(no_limit),
             sessions: sessions.collect(),
             rrc: Transfer(rrc::handover_preparation(connection.can_use_two).to_vec()),
+            slice_rates: self.connections.in_slices.rates(connection.ran_id),
         };
         Some((context.guami, for_other))
     }
@@ -404,10 +405,12 @@ impl Gnb {
         let context = request.context;
         let ran_ue_id = self.connections.reserve();
         let can_use_two = rrc::can_use_two(&context.rrc.0);
+        (self.connections.in_slices).set(ran_ue_id, context.slice_rates.as_ref());
         let (admitted, refused) = self.take_sessions(ran_ue_id, context.sessions, false, ctx);
         if admitted.is_empty() {
             let cause = refused.first().and_then(|(session, _)| session.cause);
             let cause = cause.unwrap_or(Cause::Misc(CauseMisc::Unspecified));
+            self.connections.in_slices.forget(ran_ue_id);
             refuse(gnb, source_id, cause, ignored, ctx);
             return;
         }
@@ -491,7 +494,7 @@ impl Gnb {
     pub(crate) fn take_sessions(
         &mut self,
         ran_ue_id: RanUeNgapId,
-        sessions: Vec<SessionToSetUp>,
+        mut sessions: Vec<SessionToSetUp>,
         needs_all: bool,
         ctx: &mut Ctx<'_>,
     ) -> (
@@ -505,6 +508,9 @@ impl Gnb {
             if !seen.insert(wanted.session) {
                 twice.insert(wanted.session);
             }
+        }
+        if self.can_be_full() {
+            sessions.sort_by_key(|wanted| Self::importance(&wanted.flows));
         }
         for wanted in sessions {
             let session = wanted.session;

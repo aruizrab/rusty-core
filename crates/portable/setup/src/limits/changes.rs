@@ -8,8 +8,8 @@ use std::{
 use rusty_core_codec::session::BitRate;
 use rusty_core_node::NodeId;
 use rusty_core_scenario::{
-    CellChange, FaultInterface, FunctionChange, LimitChange, LinkChange, Name, NewLimit, Quantity,
-    Scenario, What,
+    CellChange, FaultInterface, FunctionChange, LimitChange, LinkChange, MIN_QUEUE, Name, NewLimit,
+    Quantity, Scenario, What,
 };
 use rusty_core_types::{Gather as _, Random, collections::BTreeMap};
 use serde::{Deserialize, Serialize};
@@ -199,7 +199,7 @@ impl Changes {
             Change::Links(links, change) if links.have(place) => LinkLimits {
                 rate: change_rate(limits.rate, usual.rate, change.rate),
                 delay: change_delay(limits.delay, usual.delay, change.delay),
-                queue: change_number(limits.queue, usual.queue, change.queue),
+                queue: change_queue(limits.queue, usual.queue, change.queue),
             },
             _ => limits,
         })
@@ -240,7 +240,7 @@ impl Changes {
             let (packets, before) = (&mut limits.user_plane, usual.user_plane);
             packets.packets = change_rate(packets.packets, before.packets, change.packets);
             packets.rate = change_rate(packets.rate, before.rate, change.rate);
-            packets.queue = change_number(packets.queue, before.queue, change.packets_queue);
+            packets.queue = change_queue(packets.queue, before.queue, change.packets_queue);
         }
         limits
     }
@@ -332,6 +332,15 @@ fn change_number(now: Option<u64>, usual: Option<u64>, new: Option<New>) -> Opti
         Some(New::Share(percent)) => usual.map(|usual| usual.share(percent)),
         Some(New::Is(value)) => Some(value),
         Some(New::NoLimit) => None,
+    }
+}
+
+/// The longest packet still fits. Without `scale`, a scenario with a smaller share is refused.
+fn change_queue(now: Option<u64>, usual: Option<u64>, new: Option<New>) -> Option<u64> {
+    let queue = change_number(now, usual, new);
+    match new {
+        Some(New::Share(_)) => queue.map(|queue| queue.max(MIN_QUEUE)),
+        _ => queue,
     }
 }
 

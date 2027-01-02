@@ -673,7 +673,7 @@ fn switches_gnbs_on_and_off() {
         ),
         (
             "{at: 1s, for: 1s, who: fans, do: switch_off}",
-            "`for` only belongs to `vanish`, `change_traffic`, `fail`, `disconnect`, `switch_on` and `switch_off` of gNBs, \
+            "`for` only belongs to `vanish`, `change_traffic`, `fail`, `disconnect`, `weaken`, `switch_on` and `switch_off` of gNBs, \
              `drop`, `delay`, `change`, `duplicate`, `withdraw_slice`, `change_policy` and `change_limits`",
         ),
     ] {

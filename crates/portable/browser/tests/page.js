@@ -164,6 +164,17 @@ const tests = {
     await fetch("/loaded/recorder_octets", { method: "POST" });
   },
 
+  async "without the packed program or what unpacks it, the core still starts"() {
+    const scenario = await load("/scenario.yaml");
+    for (const path of ["without-packed", "damaged-packed", "cut-packed", "without-unpack", "damaged-unpack"]) {
+      const { Core } = await import(`/${path}/core.js`);
+      const core = new Core();
+      await core.call("Hello");
+      core.close();
+      await Core.record({ scenario });
+    }
+  },
+
   async "a missing or damaged file is an error at the start"() {
     for (const path of ["without-wasm", "damaged-wasm", "without-worker"]) {
       const { Core } = await import(`/${path}/core.js`);

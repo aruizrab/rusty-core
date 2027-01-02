@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Ctx, Deregistered, Event, Message, Misbehavior, Phone, State, Timer, Uplink,
+    habits::Turn,
     session::{CAPABILITY, Security},
 };
 
@@ -68,6 +69,9 @@ struct Plan {
     left: u32,
     every: Duration,
     next: Option<TimerId>,
+    /// The [turn](crate::habits) in which it does that by itself, until that is over. `None` if it was told to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turn: Option<Turn>,
 }
 
 impl Misbehaving {
@@ -90,6 +94,17 @@ impl Phone {
     pub(crate) fn is_coming_back(&self) -> bool {
         let misbehaving = self.misbehaving.as_ref();
         misbehaving.is_some_and(|misbehaving| misbehaving.comeback.is_some())
+    }
+
+    /// The turn in which it misbehaves by itself, if it does.
+    pub(crate) fn misbehaves_in(&self) -> Option<Turn> {
+        self.misbehaving.as_ref()?.plan?.turn
+    }
+
+    /// Whether it was told to misbehave since it last had to register.
+    pub(crate) fn was_told_to_misbehave(&self) -> bool {
+        let plan = self.misbehaving.as_ref().and_then(|own| own.plan);
+        plan.is_some_and(|plan| plan.turn.is_none())
     }
 
     /// Whether it ever sent something that no honest phone does.
@@ -130,6 +145,23 @@ impl Phone {
         }
     }
 
+    /// Misbehaves in the turn that has begun, until that is over.
+    pub(crate) fn misbehave_in(
+        &mut self,
+        turn: Turn,
+        (how, every): (Misbehavior, Duration),
+        ctx: &mut Ctx<'_>,
+    ) {
+        let plan = Plan {
+            how,
+            left: u32::MAX,
+            every,
+            next: None,
+            turn: Some(turn),
+        };
+        self.carry_out(plan, ctx);
+    }
+
     pub(crate) fn start_misbehaving(
         &mut self,
         how: Misbehavior,
@@ -137,6 +169,18 @@ impl Phone {
         every: Duration,
         ctx: &mut Ctx<'_>,
     ) {
+        let plan = Plan {
+            how,
+            left: count,
+            every,
+            next: None,
+            turn: None,
+        };
+        self.carry_out(plan, ctx);
+    }
+
+    fn carry_out(&mut self, plan: Plan, ctx: &mut Ctx<'_>) {
+        let how = plan.how;
         self.behave(ctx);
         ctx.emit(|| Event::Misbehaves(how));
         if how == Misbehavior::Flood {
@@ -150,11 +194,9 @@ impl Phone {
             });
         }
         self.misbehaving.get_or_insert_default().plan = Some(Plan {
-            how,
-            left: count,
             // Without any wait, time could stand still.
-            every: every.max(Duration::from_nanos(1)),
-            next: None,
+            every: plan.every.max(Duration::from_nanos(1)),
+            ..plan
         });
         self.misbehave(ctx);
     }
@@ -175,7 +217,9 @@ impl Phone {
         let Some(left) = plan.left.checked_sub(1) else {
             return;
         };
-        plan.left = left;
+        if plan.turn.is_none() {
+            plan.left = left;
+        }
         misbehaving.last = Some(ctx.now());
         // Its own state does not know of a connection that this makes or ends, and answers may still come later.
         self.attempt.drops(self.gnb);
@@ -357,6 +401,7 @@ impl Phone {
             identity: self.identity(self.guti(), ctx),
             security_capability: Some(CAPABILITY),
             requested_slices: None,
+            reads_extended_refusals: false,
             sessions: None,
             container: None,
         };

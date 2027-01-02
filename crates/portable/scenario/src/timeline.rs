@@ -4,14 +4,14 @@ use std::time::Duration;
 
 use rusty_core_codec::session::{BitRate, FiveQi, PriorityLevel};
 use rusty_core_types::{
-    Snssai, Tac,
+    Snssai, Tac, below,
     collections::{BTreeMap, BTreeSet},
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
     Action, Flow, FunctionLimits, LimitChange, Limited, LinkLimits, MessageFault, Name,
-    ProfileName, Scenario, Span, Start, as_nanos, is_off, limits,
+    ProfileName, Scenario, Span, Start, as_nanos, chance, is_off, limits,
 };
 
 /// Something that happens, under its name in [`Scenario::timeline`].
@@ -84,6 +84,16 @@ pub enum What {
     SwitchOn(Who),
     /// These gNBs let their phones go and are off then. If the step is undone, they start again.
     SwitchOff(Who),
+    /// The signal of these gNBs gets weaker. If the step is undone, it gets as strong as before.
+    Weaken {
+        /// Which gNBs.
+        who: Who,
+        /// How much weaker than usual it is then.
+        by: Decibels,
+        /// How long that takes, in a straight line.
+        #[serde(serialize_with = "as_nanos")]
+        ramp: Duration,
+    },
     /// A slice is not there. No two steps take the same one away in the same place at the same
     /// time.
     WithdrawSlice(Withdrawal),
@@ -97,6 +107,42 @@ pub enum What {
     ChangeFlows(FlowChange),
     /// A cell or links carry something else. If several steps change the same number, the one that began last counts.
     ChangeLimits(LimitChange),
+}
+
+/// How much weaker something gets, in whole dB, or a range from which the seed draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Decibels {
+    /// The least.
+    pub from: u8,
+    /// The same, or what it always stays below.
+    pub to: u8,
+}
+
+impl Decibels {
+    /// Always so much.
+    #[must_use]
+    pub const fn fixed(number: u8) -> Self {
+        Self {
+            from: number,
+            to: number,
+        }
+    }
+
+    /// So much from the first up to the second.
+    #[must_use]
+    pub const fn between(from: u8, to: u8) -> Self {
+        Self { from, to }
+    }
+
+    /// What the seed draws for this step, in hundredths of a dB. See [`Span::draw`].
+    #[must_use]
+    pub fn draw(self, purpose: &str, seed: u64, step: &str) -> u16 {
+        let [from, to] = [self.from, self.to].map(|number| u64::from(number) * 100);
+        let bits = chance::bits(&format!("step {step}/{purpose}"), seed, &"all");
+        let drawn = from + below(to.saturating_sub(from), bits);
+        u16::try_from(drawn).unwrap_or(u16::MAX)
+    }
 }
 
 /// Who does a step. They are chosen when it begins, and have to fit to everything here.
@@ -282,6 +328,7 @@ impl Step {
             | What::Restart(_)
             | What::Disconnect(_)
             | What::Fail(_)
+            | What::Weaken { .. }
             | What::ChangeLimits(_) => true,
             What::Phones { .. }
             | What::HandOver { .. }

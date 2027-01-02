@@ -105,6 +105,18 @@ BAD
 cargo run --quiet --locked -p rusty-core-codec --example samples >"$work/signaling"
 cargo run --quiet --locked -p rusty-core-codec --example user_traffic_samples >"$work/both"
 sed -n 's/^ngap //p' "$work/signaling" >"$work/ngap"
+# In the lists of refused slices of the samples, Wireshark 4.2 takes the number of elements as it is, although 0 means one
+# there (TS 24.501 §9.11.3.75). Later versions know. So it gets one more in each, and checks all the rest.
+right='68 23 02 10 01 41 02 00 ab cd 12 03 11 74 43 04 00 00 01 43 04 00 00 02 10 7f 43 04 00 00 03 00 43 04 00 00 04'
+taken='68 23 03 10 01 41 02 00 ab cd 12 03 12 74 43 04 00 00 01 43 04 00 00 02 11 7f 43 04 00 00 03 01 43 04 00 00 04'
+if ! grep -q "$right" "$work/ngap"; then
+  echo 'error: the samples have other lists of refused slices than this script' >&2
+  exit 1
+fi
+if ! tshark --version 2>/dev/null | grep -q '^TShark (Wireshark) 4\.2\.'; then
+  taken=$right
+fi
+sed -i "s/$right/$taken/" "$work/ngap"
 sed -n 's/^xnap //p' "$work/signaling" >"$work/xnap"
 sed -n 's/^nr-rrc //p' "$work/signaling" >"$work/nr-rrc"
 sed -n 's/^pfcp //p' "$work/both" >"$work/pfcp"

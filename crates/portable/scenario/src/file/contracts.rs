@@ -1,18 +1,21 @@
 //! The section `contracts` as written, and who has which contract.
 
-use rusty_core_types::Gather as _;
-
-use rusty_core_types::collections::{BTreeMap, BTreeSet};
+use rusty_core_codec::session::{BitRate, FlowRates, SliceRates};
+use rusty_core_types::{
+    Gather as _, Snssai,
+    collections::{BTreeMap, BTreeSet},
+};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_saphyr::Location;
 
+use super::by_slice::BySlice;
 use super::data::DataFile;
 use super::flows::{FlowFile, FlowFiles, into_flows};
 use super::profiles::{MixFile, PortionFile};
 use super::timeline::RatesFile;
 use super::values::{AdmissionPriority, FiveQiNumber, ServingPriority};
-use super::{File, GroupFile, Problems, present, without_default};
+use super::{File, GroupFile, Problems, SliceText, present, without_default};
 use crate::{Contract, ContractMix, Contracts, Name, Rates, spanned::Spanned};
 
 /// The section `contracts`.
@@ -33,6 +36,11 @@ pub(super) struct ContractFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "RatesFile", transform = without_default)]
     phone_rate: Option<Spanned<RatesFile>>,
+    /// The most that all data sessions of a phone in one slice may use together, by slice. Unlike the other two, it
+    /// includes flows with a guaranteed rate. At most eight slices. If absent, there is no such limit.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "crate::file::SchemaMap<SliceText, RatesFile>", extend("minProperties" = 1, "maxProperties" = 8), transform = without_default)]
+    slice_rate: Option<Spanned<BySlice<RatesFile>>>,
     /// The number that says how the ordinary flow of each data session is treated (5QI, TS 23.501 table
     /// 5.7.4-1). If absent, 9, for traffic without special needs.
     #[serde(default, deserialize_with = "present")]
@@ -72,6 +80,11 @@ impl ContractFile {
         Contract {
             session_rate: rates(self.session_rate),
             phone_rate: rates(self.phone_rate),
+            slice_rate: self.slice_rate.map_or_default(|all| {
+                let all = all.value.0.into_iter();
+                all.map(|(slice, rate)| (slice.value, Rates::new(rate.value.into_rates())))
+                    .gather()
+            }),
             five_qi: self.five_qi.map(|number| number.value.0),
             serving_priority: self.serving_priority.map(|it| it.value.0),
             admission_priority: self.admission_priority.map(|it| it.value.0),
@@ -154,11 +167,128 @@ impl File {
                     problems.add(rate.referenced, message);
                 }
             }
+            self.check_slice_rate(&contract.value, problems);
         }
         for profile in self.profiles.values() {
             self.check_contract_mix(profile.value.contract.as_ref(), problems);
             check_only_slice(&profile.value, problems);
         }
+    }
+
+    fn check_slice_rate(&self, contract: &ContractFile, problems: &mut Problems) {
+        let Some(rates) = &contract.slice_rate else {
+            return;
+        };
+        self.check_by_slice(rates, ("slice_rate", "rate"), problems);
+        let BySlice(all) = &rates.value;
+        if all.len() > SliceRates::MOST {
+            let message = format!(
+                "`slice_rate` has {} slices, but a gNB takes the rates of at most {} (TS 38.413 §9.3.1.231)",
+                all.len(),
+                SliceRates::MOST
+            );
+            problems.add(rates.referenced, message);
+        }
+        for (slice, rate) in all {
+            if rate.value.is_empty() {
+                let message = format!(
+                    "the rate of slice {} needs `uplink`, `downlink` or both",
+                    slice.value
+                );
+                problems.add(rate.referenced, message);
+            }
+        }
+        // A flow that is let in in no slice.
+        let slices = self.slices_of_network();
+        for (name, flow) in contract.flows.iter().flat_map(|flows| &flows.value) {
+            let rates = flow.value.rates();
+            if rates.is_some_and(|rates| has_no_room(contract, &slices, &[rates])) {
+                let message = format!(
+                    "the flow {name} is guaranteed more than `slice_rate` allows in any slice, so nobody can get it"
+                );
+                problems.add(flow.referenced, message);
+            }
+        }
+    }
+
+    pub(super) fn slices_of_network(&self) -> BTreeSet<Snssai> {
+        let slices = self.network.slices.value.iter();
+        slices.map(|slice| slice.value).gather()
+    }
+
+    /// The slices that phones with a contract can get: those that they ask for, and the first one of the network, which
+    /// is their default one. All if nobody has it.
+    fn slices_with(&self, contract: &Name) -> BTreeSet<Snssai> {
+        let mut slices = BTreeSet::new();
+        for group in self.groups.values() {
+            for portion in group.portions(&self.profiles) {
+                let mix = portion.contract();
+                let mut names = mix
+                    .into_iter()
+                    .flat_map(|mix| mix.value.names(mix.referenced));
+                if names.any(|(_, name)| name == contract) {
+                    slices.extend(self.network.slices.value.first().map(|slice| slice.value));
+                    slices.extend(portion.requested_slices());
+                }
+            }
+        }
+        if slices.is_empty() {
+            slices = self.slices_of_network();
+        }
+        slices
+    }
+
+    /// Says which guaranteed rates the `slice_rate` of a contract has no room for, unless that is wrong anyway.
+    fn slice_rate_hints(&self, name: &Name, contract: &ContractFile, hints: &mut Problems) {
+        let Some(rates) = &contract.slice_rate else {
+            return;
+        };
+        let slices = self.slices_with(name);
+        let flows = contract.flows.iter().flat_map(|flows| flows.value.values());
+        let flows: Vec<_> = flows.filter_map(|flow| flow.value.guaranteed()).collect();
+        let alone = flows
+            .iter()
+            .filter(|(_, rates)| has_no_room(contract, &slices, &[*rates]));
+        let alone: Vec<_> = alone.map(|(at, _)| *at).collect();
+        let all: Vec<_> = flows.iter().map(|(_, rates)| *rates).collect();
+        if alone.is_empty() && has_no_room(contract, &slices, &all) {
+            let message = "the flows of this contract are guaranteed more together than `slice_rate` allows in any \
+                           slice, so the first gNB of a phone never keeps to all of them in one slice";
+            hints.add(rates.referenced, message.to_owned());
+        }
+        for at in alone {
+            let message = "`slice_rate` never allows that much in the slices that phones with this contract get, so \
+                           the first gNB of a phone never guarantees that";
+            hints.add(at, message.to_owned());
+        }
+        let sent = self.streams_by_contract();
+        for step in self.timeline.values() {
+            let slices = step
+                .slice()
+                .map_or_else(|| slices.clone(), |slice| [slice].into());
+            let flows = step.flows().into_iter();
+            let flows = flows.flat_map(|flows| flows.value.values());
+            // Those that a phone with this contract gets.
+            let flows = flows.filter(|flow| {
+                let mut streams = flow.value.streams();
+                streams.any(|stream| sent.contains(&(name.clone(), stream.clone())))
+            });
+            for (at, rates) in flows.filter_map(|flow| flow.value.guaranteed()) {
+                if has_no_room(contract, &slices, &[rates]) {
+                    let message = format!(
+                        "the `slice_rate` of the contract {name} never allows that much here, so the first gNB of a \
+                         phone with it never guarantees that"
+                    );
+                    hints.add(at, message);
+                }
+            }
+        }
+    }
+
+    /// Whether a phone can have a highest rate in a slice.
+    pub(super) fn has_slice_rates(&self) -> bool {
+        let mut contracts = self.contracts.values();
+        contracts.any(|contract| contract.value.slice_rate.is_some())
     }
 
     /// Reports a mix that does not say who gets which contract, or names one that does not exist.
@@ -248,6 +378,7 @@ impl File {
                 let message = format!("nobody has the contract {name}");
                 hints.add(contract.referenced, message);
             }
+            self.slice_rate_hints(name, &contract.value, hints);
             let written = &contract.value;
             let contract = written.clone().into_contract();
             if let Some(data) = &written.data {
@@ -325,6 +456,27 @@ impl File {
 fn both_say_slices() -> String {
     "a phone with a contract cannot have `slice` yet, because contracts will say themselves which slices it may use"
         .to_owned()
+}
+
+/// Whether all of these together are guaranteed more than the `slice_rate` of a contract allows, in each of these
+/// slices.
+fn has_no_room(contract: &ContractFile, slices: &BTreeSet<Snssai>, flows: &[FlowRates]) -> bool {
+    let Some(BySlice(all)) = contract.slice_rate.as_ref().map(|rates| &rates.value) else {
+        return false;
+    };
+    let sum = |rate: fn(&FlowRates) -> BitRate| {
+        let rates = flows.iter().map(|flow| rate(flow).get());
+        rates.fold(0, u64::saturating_add)
+    };
+    let uplink = sum(|flow| flow.guaranteed_uplink);
+    let downlink = sum(|flow| flow.guaranteed_downlink);
+    let is_too_much = |slice: &Snssai| {
+        let rate = all.iter().find(|(other, _)| other.value == *slice);
+        let most = rate.map_or((None, None), |(_, rate)| rate.value.clone().into_rates());
+        most.0.is_some_and(|most| uplink > most.get())
+            || most.1.is_some_and(|most| downlink > most.get())
+    };
+    !slices.is_empty() && slices.iter().all(is_too_much)
 }
 
 /// Reports a group or profile that has both a contract and an only slice.

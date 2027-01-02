@@ -183,12 +183,12 @@ expect "and one that it sets, once it is set" "wrote;checked" "$(tracked set sta
 expect "but not a closed issue" "" "$(tracked clear "")"
 expect "a check that fails does not fail tracking" "wrote;checked" "$(broken=1 tracked set status:in-review)"
 
-# scripts/prepare-release.sh changes it in all of them.
+# scripts/set-version.sh changes it in all of them.
 named() { grep --only-matching --with-filename --extended-regexp '(tag=|rusty-core:|rusty-core/blob/)v[0-9.]+' "$@" | sed -E 's/:.*v/ v/' | sort -u; }
 version=$(sed -nE 's/^tag=(v[0-9.]+).*/\1/p' docs/quick-start.md)
 expect "the pages that say how to get a release name the same one" "deploy/batch/job.yaml $version,docs/README.md $version,docs/container.md $version,docs/quick-start.md $version,site/index.html $version" \
   "$(named deploy/batch/job.yaml docs/README.md docs/quick-start.md docs/container.md site/index.html | paste -sd ,)"
-# prepare-release.sh changes the address of such a link, but not its text.
+# set-version.sh changes the address of such a link, but not its text.
 expect "no link to the documentation of a release has the version in its text" "" \
   "$(grep -nE '(\[[^]]*v[0-9][^]]*\]\([^)]*|href="[^"]*)/blob/v[^)"]*/docs/[^)"]*(\)|"[^>]*>[^<]*v[0-9])' README.md docs/README.md docs/quick-start.md docs/container.md site/index.html || true)"
 expect "so does the readme" "$version" "$(sed -nE 's/^tag=(v[0-9.]+).*/\1/p' README.md | sort -u)"
@@ -524,7 +524,7 @@ esac
 EOF
 git init --quiet --initial-branch=main due
 mkdir due/scripts
-cp "$root/scripts/release-due.sh" "$root/scripts/track-issue.sh" due/scripts/
+cp "$root/scripts/release-due.sh" "$root/scripts/commits-since.sh" "$root/scripts/track-issue.sh" due/scripts/
 landed() { # title, days ago
   local date
   date="$(date --utc --date="$2 days ago 1 minute ago" +%FT%TZ)"
@@ -533,6 +533,7 @@ landed() { # title, days ago
 due() { # open issues
   echo "$1" >issues
   : >calls
+  git -C due update-ref refs/remotes/origin/main main
   PATH=$repo/bin:$PATH ANSWERS=$repo GH_REPO=o/r due/scripts/release-due.sh >log 2>&1 || echo failed
   head -n 1 calls
 }
@@ -563,6 +564,16 @@ expect "it lists what waits" "refactor(sim)!: change a file,feat!: change more,f
   "$(written .body | sed -n 's/^- [0-9-]*: //p' | paste -sd ,)"
 expect "it has the labels of a complete issue" "type:chore status:ready priority:high area:ci" "$(written '.labels | join(" ")')"
 expect "an issue that is open is kept current" "api --silent -X PATCH repos/o/r/issues/7 --input -" "$(due "$due_issue")"
+git -C due reset --quiet --hard v0.1.0
+git -C due switch --quiet --create release
+landed 'feat: picked (#5) (#6)' 3
+git -C due tag --force v0.1.0 >/dev/null # The release came from a branch.
+git -C due switch --quiet main
+landed 'feat: picked (#5)' 4
+expect "a feature that was picked into the release does not wait for one" "$close_due" "$(due "$due_issue" >/dev/null; tail -n 1 calls)"
+landed 'feat: too late for it (#7)' 3
+due "$due_issue" >/dev/null
+expect "what landed beside it does" "feat: too late for it (#7)" "$(written .body | sed -n 's/^- [0-9-]*: //p')"
 git -C due tag --delete v0.1.0 >/dev/null
 expect "without the tag of the release, it fails and closes nothing" failed "$(due "$due_issue")"
 

@@ -96,7 +96,7 @@ pub(super) struct Link {
     #[schemars(with = "FaultInterface")]
     pub(super) interface: Spanned<Word<FaultInterface>>,
     /// Only messages that this node sends: a gNB, a phone, a UPF, a server, `amf`, `ausf`, `udm`,
-    /// `smf`, `nssf`, `pcf` or `eir`. Any if absent.
+    /// `smf`, `nssf`, `pcf`, `eir` or `nsacf`. Any if absent.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Name", transform = without_default)]
     pub(super) from: Option<Spanned<Name>>,

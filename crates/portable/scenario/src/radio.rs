@@ -27,6 +27,8 @@ pub struct Radio {
     pub channel: u32,
     /// What each cell sends, in dBm.
     pub power: i8,
+    /// The level above which a phone can use a cell, in dBm.
+    pub lowest_level: i16,
     /// How often a phone measures the cells.
     #[serde(serialize_with = "as_nanos")]
     pub measure_every: Duration,

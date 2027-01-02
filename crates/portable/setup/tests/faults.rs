@@ -137,6 +137,7 @@ impl Observer<AnyNode> for Log {
                     FaultEffect::Failed => "fail",
                     FaultEffect::SwitchedOff => "switch off",
                     FaultEffect::Started => "start",
+                    FaultEffect::Weakened { .. } => "weaken",
                     FaultEffect::Disconnected { .. } => "disconnect",
                     // Part of that.
                     FaultEffect::LostUnderWay { .. } => return,

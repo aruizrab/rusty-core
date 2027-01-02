@@ -93,6 +93,11 @@ fn ready(yaml: &str) -> Simulation {
 
 /// Runs until the end. What the steps expect has to be true then.
 fn run(steps: &[&str]) -> (Simulation, Log) {
+    run_wrong(steps, &[])
+}
+
+/// The same, but this is wrong at the end.
+fn run_wrong(steps: &[&str], wrong: &[&str]) -> (Simulation, Log) {
     let steps = steps.iter().map(|step| format!("  {step}\n"));
     let yaml = format!("{TWO}{}", steps.collect::<String>());
     let mut simulation = ready(&yaml);
@@ -102,7 +107,7 @@ fn run(steps: &[&str]) -> (Simulation, Log) {
     };
     let end = Time::ZERO.after(Duration::from_mins(5));
     simulation.sim.run_until(end, &mut log);
-    assert_eq!(simulation.outcome().1, [""; 0], "{yaml}");
+    assert_eq!(simulation.outcome().1, wrong, "{yaml}");
     assert_eq!(simulation.wrong_steps(), [""; 0], "{yaml}");
     (simulation, log)
 }
@@ -152,15 +157,16 @@ fn a_gnb_is_off_until_a_step_switches_it_on() {
 
 /// Whatever a phone is told without a gNB, nobody can say what comes of it, also later.
 #[test]
-fn a_phone_without_a_gnb_fails_no_run() {
+fn a_phone_fails_the_run_only_if_it_never_had_a_gnb() {
     let told = "told: {at: 1s, who: phone-2, do: register}";
     let open = "open-too: {at: 2s, who: phone-2, do: open_session}";
     let ping = "ping: {at: 5s, every: 20s, times: 3, who: phone-2, do: ping}";
     let on = "on: {at: 30s, who: gnb-2, do: switch_on}";
-    run(&[told, open, ping]);
+    let never = "phone-2 never had a network, because it heard no gNB that it may use";
+    run_wrong(&[told, open, ping], &[never]);
     run(&[told, open, ping, on]);
 
-    // One of two gNBs comes back. The other one is the first of a phone.
+    // One of three gNBs starts late. It is not the first one of most phones, and too far away for some.
     let start = MOVING.replace(
         "    height: 40\n",
         "    height: 40\n    on_at_start: false\n",
@@ -171,12 +177,23 @@ fn a_phone_without_a_gnb_fails_no_run() {
         1,
     );
     let start = start.replacen("  middle:\n", "  middle:\n    on_at_start: false\n", 1);
-    for gnb in ["west", "middle", "east"] {
+    let cases: [(_, &[&str]); 3] = [
+        ("west", &["walkers-9", "walkers-16"]),
+        ("middle", &[]),
+        (
+            "east",
+            &["walkers-7", "walkers-12", "walkers-20", "sensors-5"],
+        ),
+    ];
+    for (gnb, too_far) in cases {
         let on = format!("timeline:\n  on: {{at: 12s, who: {gnb}, do: switch_on}}\n");
         let mut simulation = ready(&start.replacen("timeline:\n", &on, 1));
         let end = Time::ZERO.after(Duration::from_secs(30));
         simulation.sim.run_until(end, &mut ());
-        assert_eq!(simulation.outcome().1, [""; 0], "{gnb}");
+        let wrong = too_far.iter().map(|phone| {
+            format!("{phone} never had a network, because it heard no gNB that it may use")
+        });
+        assert_eq!(simulation.outcome().1, wrong.collect::<Vec<_>>(), "{gnb}");
     }
 }
 

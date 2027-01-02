@@ -48,10 +48,13 @@ where a vulnerability is fixed before anyone may know of it. Then:
 
    If you may run it but it changes a lock file, run it only with
    `scripts/isolated.sh` of `main`, or rely on CI, as `docs/dependencies.md` says.
+   If the change alters what phones, gNBs or the core do, run `scripts/random-scenarios.py` with numbers of your own, such as
+   `--first 70000 --count 3000`, and read its first lines for what it can do. Spend your own attempts on what it does not reach.
 6. Take every blocking finding of earlier reviews and read its thread, also when
    it is marked resolved. Decide whether it is fixed, withdrawn or still stands,
    and say which in your review, with the reason if you withdraw it. The author's
-   disagreement does not settle it; you do.
+   disagreement does not settle it; you do. If another review appears while you work, do not read it:
+   somebody else reviews the same commit, and two are worth more if neither knows what the other found.
 
 ## Check
 
@@ -99,6 +102,7 @@ later work would have to undo. Mark anything else **non-blocking**. Leave out
 matters of taste. Do not invent findings to look thorough: a clean pass is a
 valid result.
 
+Do not stop at the first blocking finding. Go through the whole change and every point above, and only then report.
 When you find something, look for more of the same kind before you report: another
 state, message, document or missing test. One review with all of them saves the
 next three.
@@ -110,7 +114,8 @@ Post one review with
 the private fork if the message named one, with `event` set to
 `COMMENT`, `commit_id` set to the SHA you reviewed, and an inline comment for
 each finding that belongs to a line. Start each finding with **Blocking** or
-**Non-blocking**, and give the failure and how to trigger it.
+**Non-blocking**, and give the failure and how to trigger it. If there was a review before, say for each blocking finding
+whether it is **new since then** or **was there before**, which `git blame` tells.
 
 Start the review text with:
 

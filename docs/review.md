@@ -36,11 +36,32 @@ and that of the author, so everybody can see when they are the same.
 Each round costs a reviewer and another wait, and many rounds find what the author could have seen. So first:
 
 - **Wait for green checks.** A review of a red commit has to be repeated.
+- **Look for the bugs yourself that a reviewer would find.** If the change alters what phones, gNBs or the core do, run
+  [`random-scenarios.py`](working.md#where-the-bugs-were) with numbers that CI does not use, also after each fix. About half of
+  what later reviews found had been there since the first one, and most of the rest was in a fix
+  ([#1279](https://github.com/aruizrab/rusty-core/issues/1279)).
 - **Take out each new check, limit or special case, one at a time**, and see a test fail. If none does, one is missing.
 - **Search the documentation for what is no longer true**: the user guides, the threat model, the changelog and the
   description of the pull request.
 - **After a second blocking finding of the same kind, stop fixing one case at a time.** Write down every case, such as
   each message that can arrive in each state, and check them all before the next review.
+- **Once three reviews have blocked because of what the program does, stop patching it.** From there on, the next finding
+  is often in the fix of the last one ([#1117](https://github.com/aruizrab/rusty-core/pull/1117) took 13 reviews). A new
+  agent, which has not worked on the change, reads the issue and all findings. It writes on the pull request what has to
+  hold in every case, and then makes that part simpler or builds it anew. If only some of the change is affected, the rest
+  can land first. Mistakes in a text and missing tests do not count.
+- **See whether anything after the last `Tried:` comment needs [another tester](trying.md#how)**: behavior that is more than a
+  fix of what was found, also where your change now works differently together with what came from `main`. Without one, the
+  review sends the change back.
+
+## Two reviewers for a large change
+
+One reviewer finds only a part of what is wrong. So if a change has to be [tried](trying.md) and adds more than 800 lines, two
+fresh reviewers do its first review at the same time, on the same commit. Start both in the same way, and tell neither of the other.
+
+- Wait for both before you change anything. Then fix the findings of both together.
+- The change has passed only if both say `PASS`. If one of them blocks, it needs another review, as always.
+- Each later review has one reviewer.
 
 ## Starting a reviewer
 

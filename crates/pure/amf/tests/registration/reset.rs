@@ -399,6 +399,7 @@ fn refuses_requests_that_only_an_amf_sends() {
         },
         key: ngap::KGnb::from_bytes([1; 32]),
         nas: None,
+        slice_rates: None,
     };
     let failure = InitialContextSetupFailure {
         amf_ue_id: amf,
@@ -441,6 +442,7 @@ fn refuses_requests_that_only_an_amf_sends() {
         allowed_slices: context.allowed_slices.clone(),
         container: ngap::Transfer(vec![1]),
         guami: context.guami,
+        slice_rates: None,
     };
     let not_taken = ngap::HandoverFailure {
         amf_ue_id: amf,

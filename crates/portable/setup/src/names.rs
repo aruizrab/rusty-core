@@ -37,6 +37,7 @@ impl Message {
             Message::Namf(_) => EventInterface::Namf,
             Message::Nausf(_) => EventInterface::Nausf,
             Message::Neir(_) => EventInterface::Neir,
+            Message::Nnsacf(_) => EventInterface::Nnsacf,
             Message::Nnssf(_) => EventInterface::Nnssf,
             Message::Npcf(_) => EventInterface::Npcf,
             Message::Nsmf(_) => EventInterface::Nsmf,
@@ -74,6 +75,7 @@ impl Message {
             Message::Namf(message) => of_variant(message),
             Message::Nausf(message) => of_variant(message),
             Message::Neir(message) => of_variant(message),
+            Message::Nnsacf(message) => of_variant(message),
             Message::Nnssf(message) => of_variant(message),
             Message::Npcf(message) => of_variant(message),
             Message::Nsmf(message) => of_variant(message),
@@ -124,6 +126,7 @@ impl Event {
             Event::Udm(event) => of_variant(event),
             Event::Nssf(event) => of_variant(event),
             Event::Eir(event) => of_variant(event),
+            Event::Nsacf(event) => of_variant(event),
             Event::Pcf(event) => of_variant(event),
             Event::Smf(event) => of_variant(event),
             Event::Upf(event) => of_variant(event),
@@ -297,6 +300,7 @@ mod tests {
             ("nssf", include_str!("../../../pure/nssf/src/lib.rs")),
             ("pcf", include_str!("../../../pure/pcf/src/lib.rs")),
             ("eir", include_str!("../../../pure/eir/src/lib.rs")),
+            ("nsacf", include_str!("../../../pure/nsacf/src/lib.rs")),
         ];
         let others = sources.map(|(name, source)| (Kind::Other(name), source));
         let kinds = [
@@ -350,6 +354,10 @@ mod tests {
                 include_str!("../../../pure/codec/src/sbi/nnssf.rs"),
             ),
             ("neir", include_str!("../../../pure/codec/src/sbi/neir.rs")),
+            (
+                "nnsacf",
+                include_str!("../../../pure/codec/src/sbi/nnsacf.rs"),
+            ),
             ("npcf", include_str!("../../../pure/codec/src/sbi/npcf.rs")),
             ("nsmf", include_str!("../../../pure/codec/src/sbi/nsmf.rs")),
             ("nudm", include_str!("../../../pure/codec/src/sbi/nudm.rs")),

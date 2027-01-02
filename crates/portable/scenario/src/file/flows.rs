@@ -83,7 +83,7 @@ impl TryFrom<u8> for KnownFiveQi {
 
 impl FlowFile {
     /// `None` if something is missing, which has been reported then.
-    fn rates(&self) -> Option<FlowRates> {
+    pub(super) fn rates(&self) -> Option<FlowRates> {
         let both = |rates: &Option<Spanned<RatesFile>>| {
             let (uplink, downlink) = rates.as_ref()?.value.clone().into_rates();
             uplink.zip(downlink)
@@ -101,8 +101,13 @@ impl FlowFile {
         self.guaranteed.is_some()
     }
 
+    /// The names of the streams that it carries.
+    pub(super) fn streams(&self) -> impl Iterator<Item = &Name> {
+        self.streams.value.iter().map(|stream| &stream.value)
+    }
+
     /// Its rates, and where the guaranteed ones are.
-    fn guaranteed(&self) -> Option<(Location, FlowRates)> {
+    pub(super) fn guaranteed(&self) -> Option<(Location, FlowRates)> {
         Some((self.guaranteed.as_ref()?.referenced, self.rates()?))
     }
 
@@ -253,8 +258,8 @@ impl File {
         }
     }
 
-    /// Reports flows of contracts and steps that nobody can get.
-    pub(super) fn flow_hints(&self, hints: &mut Problems) {
+    /// Which streams the phones with each contract send.
+    pub(super) fn streams_by_contract(&self) -> BTreeSet<(Name, Name)> {
         let mut found = BTreeSet::new();
         for group in self.groups.values() {
             for portion in group.portions(&self.profiles) {
@@ -267,6 +272,12 @@ impl File {
                 }
             }
         }
+        found
+    }
+
+    /// Reports flows of contracts and steps that nobody can get.
+    pub(super) fn flow_hints(&self, hints: &mut Problems) {
+        let found = self.streams_by_contract();
         let used = self.used_contracts();
         for (contract, keys) in self
             .contracts

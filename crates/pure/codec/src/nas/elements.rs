@@ -30,7 +30,7 @@ pub struct RefusedSlice {
     pub reason: SliceRefusal,
 }
 
-/// Why a phone may not use a slice, which also says for how long (TS 24.501 §9.11.3.46).
+/// Why a phone may not use a slice, which also says for how long (TS 24.501 §9.11.3.46 and §9.11.3.75).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SliceRefusal {
     /// It is not available to the phone in the whole network.
@@ -39,6 +39,11 @@ pub enum SliceRefusal {
     NotInArea,
     /// The phone failed the authentication for this slice.
     NotAuthenticated,
+    /// It has as many phones as it may have. Only an extended list can say so.
+    TooManyPhones {
+        /// How long to wait before the phone asks for it again. If this is absent, the phone chooses.
+        back_off: Option<Timer>,
+    },
 }
 
 /// The kind of identity that the network asks for (TS 24.501 §9.11.3.3).
@@ -252,7 +257,7 @@ impl UeSecurityCapability {
 /// The network can only send some lengths, which are multiples of 2 seconds up to
 /// 62, of 30 seconds up to 930, of a minute up to 31 and so on
 /// (TS 24.008 §10.5.7.4a).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Timer {
     /// It never expires.
     Deactivated,

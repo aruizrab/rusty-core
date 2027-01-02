@@ -18,8 +18,8 @@ use rusty_core_codec::{
     sbi::Challenge,
     session::{
         Ambr, Arp, ArpPriority, BitRate, CheckedRate, CheckedRates, FiveQi, FlowRates,
-        PriorityLevel, Protected, Protection, SecurityPolicy, SessionType, SscMode,
-        TrafficProtection,
+        PriorityLevel, Protected, Protection, SecurityPolicy, SessionType, SliceRate, SliceRates,
+        SscMode, TrafficProtection,
     },
     xnap,
 };
@@ -103,17 +103,28 @@ fn slice() -> impl Strategy<Value = Snssai> {
         .prop_map(|(sst, sd)| Snssai::new(sst, sd.map(|sd| Sd::new(sd).unwrap())))
 }
 
-fn refused_slices() -> impl Strategy<Value = Vec<nas::RefusedSlice>> {
+/// Refused slices, and whether they are in an extended list, which has one reason more.
+fn refused_slices() -> impl Strategy<Value = (Vec<nas::RefusedSlice>, bool)> {
     let reason = select(&[
         nas::SliceRefusal::NotInNetwork,
         nas::SliceRefusal::NotInArea,
         nas::SliceRefusal::NotAuthenticated,
     ]);
-    let refused = (slice(), reason);
-    vec(
-        refused.prop_map(|(slice, reason)| nas::RefusedSlice { slice, reason }),
-        0..=8,
-    )
+    let full = of(back_off()).prop_map(|back_off| nas::SliceRefusal::TooManyPhones { back_off });
+    let refused = |(slice, reason)| nas::RefusedSlice { slice, reason };
+    prop_oneof![
+        (
+            vec((slice(), reason.clone()).prop_map(refused), 0..=8),
+            Just(false)
+        ),
+        (
+            vec(
+                (slice(), prop_oneof![reason, full]).prop_map(refused),
+                1..=8
+            ),
+            Just(true)
+        ),
+    ]
 }
 
 fn slices(max: usize) -> impl Strategy<Value = Vec<Snssai>> {
@@ -150,6 +161,12 @@ fn ambr(rate: impl Strategy<Value = u64> + Clone) -> impl Strategy<Value = Ambr>
 /// Any rate that NGAP can say, short and long ones.
 fn ngap_ambr() -> impl Strategy<Value = Ambr> {
     ambr(ngap_rate())
+}
+
+/// For one slice at least, as many as fit.
+fn slice_rates() -> impl Strategy<Value = Option<SliceRates>> {
+    let rate = (slice(), ngap_ambr()).prop_map(|(slice, most)| SliceRate { slice, most });
+    vec(rate, 0..=8).prop_map(SliceRates::new)
 }
 
 fn ngap_rate() -> impl Strategy<Value = u64> + Clone {
@@ -601,7 +618,7 @@ fn handover_message() -> impl Strategy<Value = ngap::Message> {
             vec(taken, 1..=16),
             slices(8),
             container(),
-            (guami(), resting())
+            (guami(), resting(), slice_rates())
         )
             .prop_map(
                 |(
@@ -610,7 +627,7 @@ fn handover_message() -> impl Strategy<Value = ngap::Message> {
                     sessions,
                     allowed_slices,
                     container,
-                    (guami, (assistance, reports)),
+                    (guami, (assistance, reports), slice_rates),
                 )| {
                     ngap::HandoverRequest {
                         amf_ue_id,
@@ -627,6 +644,7 @@ fn handover_message() -> impl Strategy<Value = ngap::Message> {
                         guami,
                         assistance,
                         reports,
+                        slice_rates,
                     }
                     .into()
                 }
@@ -1193,7 +1211,7 @@ fn other_ngap_message() -> impl Strategy<Value = ngap::Message> {
             capabilities,
             any::<[u8; 32]>(),
             of(nas()),
-            resting()
+            (resting(), slice_rates())
         )
             .prop_map(
                 |(
@@ -1203,7 +1221,7 @@ fn other_ngap_message() -> impl Strategy<Value = ngap::Message> {
                     capabilities,
                     key,
                     nas,
-                    (assistance, reports),
+                    ((assistance, reports), slice_rates),
                 )| {
                     ngap::InitialContextSetupRequest {
                         amf_ue_id,
@@ -1215,6 +1233,7 @@ fn other_ngap_message() -> impl Strategy<Value = ngap::Message> {
                         nas,
                         assistance,
                         reports,
+                        slice_rates,
                     }
                     .into()
                 }
@@ -1407,12 +1426,21 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
             of(key_set()),
             identity(),
             of(capability()),
-            of(slices(8)),
+            (of(slices(8)), any::<bool>()),
             of(session_set()),
             container()
         )
             .prop_map(
-                |(kind, follow_on, key_set, identity, capability, slices, sessions, container)| {
+                |(
+                    kind,
+                    follow_on,
+                    key_set,
+                    identity,
+                    capability,
+                    (slices, reads_extended_refusals),
+                    sessions,
+                    container,
+                )| {
                     nas::RegistrationRequest {
                         kind,
                         follow_on,
@@ -1420,6 +1448,7 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
                         identity,
                         security_capability: capability,
                         requested_slices: slices,
+                        reads_extended_refusals,
                         sessions,
                         container,
                     }
@@ -1441,7 +1470,7 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
                     guti,
                     tracking_areas,
                     allowed_slices,
-                    refused_slices,
+                    (refused_slices, extended_refusals),
                     sessions,
                     timer,
                 )| {
@@ -1451,6 +1480,7 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
                         tracking_areas,
                         allowed_slices,
                         refused_slices,
+                        extended_refusals,
                         sessions,
                         periodic_update_timer: timer,
                     }
@@ -1458,10 +1488,12 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
                 }
             ),
         Just(nas::RegistrationComplete.into()),
-        (gmm_cause(), refused_slices(), of(wait())).prop_map(|(cause, refused_slices, wait)| {
+        (gmm_cause(), refused_slices(), of(wait())).prop_map(|(cause, refused, wait)| {
+            let (refused_slices, extended_refusals) = refused;
             nas::RegistrationReject {
                 cause,
                 refused_slices,
+                extended_refusals,
                 wait,
             }
             .into()
@@ -1473,13 +1505,19 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
             refused_slices()
         )
             .prop_map(
-                |([acknowledge, register], tracking_areas, allowed_slices, refused_slices)| {
+                |(
+                    [acknowledge, register],
+                    tracking_areas,
+                    allowed_slices,
+                    (refused_slices, extended_refusals),
+                )| {
                     nas::ConfigurationUpdateCommand {
                         acknowledge,
                         register,
                         tracking_areas,
                         allowed_slices,
                         refused_slices,
+                        extended_refusals,
                     }
                     .into()
                 }
@@ -1940,8 +1978,14 @@ fn xnap_refused() -> impl Strategy<Value = xnap::RefusedSession> {
 fn xnap_context() -> impl Strategy<Value = xnap::UeContext> {
     let key = (any::<[u8; 32]>(), 0..8_u8);
     let phone = (ue_ids(), tunnel(), xnap_algorithms(), key, ngap_ambr());
-    (phone, vec(xnap_session(), 1..8), nas_octets()).prop_map(
-        |(((amf_ue_id, _), amf, security_capabilities, (key, count), ambr), sessions, rrc)| {
+    (
+        phone,
+        vec(xnap_session(), 1..8),
+        nas_octets(),
+        slice_rates(),
+    )
+        .prop_map(|(phone, sessions, rrc, slice_rates)| {
+            let ((amf_ue_id, _), amf, security_capabilities, (key, count), ambr) = phone;
             xnap::UeContext {
                 amf_ue_id,
                 amf_address: amf.address,
@@ -1951,9 +1995,9 @@ fn xnap_context() -> impl Strategy<Value = xnap::UeContext> {
                 ambr,
                 sessions,
                 rrc: rrc.into(),
+                slice_rates,
             }
-        },
-    )
+        })
 }
 
 fn xnap_handover() -> impl Strategy<Value = xnap::Message> {

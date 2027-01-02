@@ -52,10 +52,7 @@ impl HideKeys for Message {
                 | Command::CloseSession(_)
                 | Command::StopWanting(_)
                 | Command::Ping { session: _, to: _ }
-                | Command::ChangeTraffic {
-                    change: _,
-                    traffic: _,
-                }
+                | Command::ChangeTraffic { change: _, to: _ }
                 | Command::EndTraffic { change: _ }
                 | Command::Move {
                     mobility: _,
@@ -181,10 +178,8 @@ pub enum Command {
     ChangeTraffic {
         /// The number of the change. Another one with the same number takes its place.
         change: u32,
-        /// Its [key](Traffic::key) is always the same for a phone. That of each app is another one than
-        /// in its own traffic and in all other changes. If the phone has traffic of its own, that says
-        /// whether it is [real](Traffic::real).
-        traffic: Box<Traffic>,
+        /// What it has instead.
+        to: NewTraffic,
     },
     /// Go on with the traffic of before a change, where that would be by now.
     EndTraffic {
@@ -231,6 +226,22 @@ pub enum Misbehavior {
     /// It says that it comes from another gNB, each time with the next identity, to get the
     /// connection of a phone that really does. It does not have the key of that one.
     TakeOver,
+}
+
+/// What a phone has in place of its own traffic.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NewTraffic {
+    /// These streams, or none. The [key](Traffic::key) is always the same for a phone. That of each app is
+    /// another one than in its own traffic and in all other changes. If the phone has traffic of its own,
+    /// that says whether it is [real](Traffic::real).
+    Streams(Box<Traffic>),
+    /// Something that it also does by itself, or nothing if it does not know that.
+    Behavior {
+        /// The [name](crate::Behavior::name).
+        name: Arc<str>,
+        /// Tells the random numbers from those in its turns and in other changes.
+        key: u64,
+    },
 }
 
 /// The traffic that a phone has with a host. It serializes without sharing.
@@ -525,6 +536,10 @@ pub enum Timer {
     Burst(u8),
     /// Time to count what a host sends next in the stream with this number.
     Count(u8),
+    /// The turn of what the phone does by itself is over.
+    Turn,
+    /// The phone begins with what it does by itself.
+    Begin,
     /// Look further for the place where a stream that was hidden goes on.
     GoOn(u8),
     /// By now, something should have come of the stream with this number, which a host begins. If nothing did,
@@ -550,10 +565,14 @@ pub enum Timer {
     Silence,
     /// T3346: the core may have time for the phone now.
     CoreIsBusy,
+    /// T3526: a slice that was full may have room for the phone now.
+    FullSlice,
     /// T380: time for a phone that rests to tell its gNB that it is there.
     RestUpdate,
     /// T319: the gNB did not answer a phone that rested and wants to come back.
     Resume,
+    /// Something has waited too long for a gNB.
+    Patience,
 }
 
 /// Why a phone refuses a challenge that comes with EAP (TS 24.501 §5.4.1.2.2.4).
@@ -778,6 +797,14 @@ pub enum Event {
         /// Why.
         reason: SendFailure,
     },
+    /// The phone does this from now on, in a turn of its [habits](crate::Habits) or because it was told
+    /// to. It says so when it begins, and when it opens a data session after it had none.
+    Behaves {
+        /// What the behavior is called.
+        behavior: Arc<str>,
+        /// The part of its day, if that has a name. `None` if the phone was told to.
+        part: Option<Arc<str>>,
+    },
     /// The phone was told to have other traffic, or to go on with that of before.
     TrafficChanged {
         /// The [names](App::name) of all streams that it has now.
@@ -857,7 +884,7 @@ pub enum Event {
     Vanished,
     /// The phone is there again after it vanished.
     CameBack,
-    /// Something was sent to the phone, which does not hear it because it vanished.
+    /// Something was sent to the phone, which does not hear it because it vanished, or hears no gNB.
     NotHeard,
     /// The phone uses a second gNB, which has answered.
     UsesSecondGnb {
@@ -901,6 +928,8 @@ pub enum SendFailure {
     /// The session has no user plane, and the phone does not ask for one, because T3525 runs: the
     /// network did not answer its last service requests (TS 24.501 §5.6.1.7 a).
     Pausing,
+    /// The phone hears no gNB, and this waited for too long, or too much else did.
+    NoCell,
     /// The phone has no IPv4 address in the session.
     NoIpv4Address,
     /// The rules of the session do not say in which flow to send it.
@@ -914,6 +943,7 @@ impl fmt::Display for SendFailure {
             Self::NotOpen => "the session is not open",
             Self::NoUserPlane => "the session has no user plane",
             Self::Pausing => PAUSING,
+            Self::NoCell => "the phone hears no gNB",
             Self::NoIpv4Address => "the phone has no IPv4 address",
             Self::NoFlow => "the phone does not know which flow to use",
         })

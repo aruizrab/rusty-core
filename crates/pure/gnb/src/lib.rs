@@ -122,6 +122,7 @@ mod reset;
 mod rest;
 mod second;
 mod sessions;
+mod slice_rates;
 mod switch_off;
 mod user_plane;
 mod xn;
@@ -130,7 +131,7 @@ mod xn_handover;
 pub use forwarding::PassedOn;
 pub use message::{
     Command, Downlink, DropReason, Event, HandoverCause, HandoverPath, Message, Rate,
-    ReleaseReason, ResumeCause, Timer, Uplink, WhyNoHandover,
+    ReleaseReason, ResumeCause, Room, Timer, Uplink, WhyNoHandover,
 };
 pub use sessions::{DataSession, MoreFlows};
 

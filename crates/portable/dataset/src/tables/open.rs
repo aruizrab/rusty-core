@@ -128,6 +128,8 @@ impl<T: Copy> Open<T> {
                 self.known.retain(|_, known| known.only_for != Some(node));
                 self.remember(id, value, Some(node));
             }
+            // It sends nothing, and what phones do about it comes from what they measure.
+            FaultEffect::Weakened { .. } => {}
             FaultEffect::Failed | FaultEffect::SwitchedOff | FaultEffect::Started => {
                 self.known.retain(|_, known| known.only_for != Some(node));
                 self.failures.extend(value.map(|value| (id, value)));

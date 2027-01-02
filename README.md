@@ -10,7 +10,7 @@
 [![Rust version](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2Faruizrab%2Frusty-core%2Fmain%2FCargo.toml&query=%24.workspace.package.rust-version&style=flat-square&label=rust&suffix=%2B&labelColor=1c1e21&color=a84616)](Cargo.toml)
 [![License](https://img.shields.io/github/license/aruizrab/rusty-core?style=flat-square&labelColor=1c1e21&color=a84616)](LICENSE)
 
-**[Try it in your browser](https://aruizrab.github.io/rusty-core/)** · [Quick start](https://github.com/aruizrab/rusty-core/blob/v0.8.0/docs/quick-start.md) · [Read the docs](docs/README.md) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md)
+**[Try it in your browser](https://aruizrab.github.io/rusty-core/)** · [Quick start](https://github.com/aruizrab/rusty-core/blob/v0.9.0/docs/quick-start.md) · [Read the docs](docs/README.md) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md)
 
 </div>
 
@@ -44,10 +44,10 @@ base stations (gNBs), for research, for testing, and for data to train AI and ma
 
 | On `main` | Planned, not there yet |
 |---|---|
-| AMF, SMF, UPF, AUSF, UDM, NSSF and PCF | [AI agents that operate the core](docs/goals.md#ai-agents-operate-the-core) |
+| AMF, SMF, UPF, AUSF, UDM, NSSF, PCF and [NSACF](docs/scenarios.md#slices-that-are-full) | [AI agents that operate the core](docs/goals.md#ai-agents-operate-the-core) |
 | Registration with 5G-AKA or EAP-AKA', and encrypted identities | [The web console for a core on your machine](docs/goals.md#a-live-core-runs-in-the-browser) |
 | IPv4 data sessions with traffic, also with [a flow of its own and a guaranteed rate](docs/scenarios.md#flows-of-their-own), which can [go first](docs/scenarios.md#who-goes-first-in-a-full-cell) | [Sessions that take a way through several UPFs](docs/goals.md#traffic-takes-paths-through-several-upfs) |
-| Phones that move, with handovers over Xn and N2, phones that use [two gNBs at once](docs/scenarios.md#two-gnbs-at-once), and [gNBs that fail](docs/scenarios.md#gnbs-that-fail) | [Slices that take only so many phones](https://github.com/aruizrab/rusty-core/issues/775) |
+| Phones that move, with handovers over Xn and N2, phones that use [two gNBs at once](docs/scenarios.md#two-gnbs-at-once), and [gNBs that fail](docs/scenarios.md#gnbs-that-fail) | [Phones that change their contract](https://github.com/aruizrab/rusty-core/issues/1077) |
 | [Contracts](docs/scenarios.md#contracts) with rates and an amount of data, and [cells, links and core functions that get too much](docs/scenarios.md#limits-of-the-network) | [Comparing a run with a fork of it](https://github.com/aruizrab/rusty-core/issues/66) |
 | Recorded runs, and a core in your browser, in a [web console](docs/console.md), where you can also [build a network by hand](docs/console.md#build-a-network) | [Charging, with prices and balances](docs/goals.md#contracts-decide-speed-priority-and-cost) |
 | Outside simulators, which [connect to the core](docs/run.md) and whose phones can reach [real networks](docs/run.md#real-networks) | [One container for each function, on Kubernetes](docs/goals.md#the-core-runs-on-a-kubernetes-cluster) |
@@ -82,7 +82,7 @@ A phone registers, opens a data session and pings a host. This is how it ends:
 ```
 
 The dataset is now in `runs/first`. Without that name, the run is only printed. The
-[quick start](https://github.com/aruizrab/rusty-core/blob/v0.8.0/docs/quick-start.md) opens it in Wireshark, queries it as a table and adds a fault.
+[quick start](https://github.com/aruizrab/rusty-core/blob/v0.9.0/docs/quick-start.md) opens it in Wireshark, queries it as a table and adds a fault.
 
 There is also a [container image](docs/container.md). It should run on macOS and Windows with Docker too, but we have
 not tried that, and there are no [programs for them](https://github.com/aruizrab/rusty-core/issues/242) yet. To change
@@ -98,7 +98,7 @@ Before you run it, check that it was built from this repository. This needs the
 [GitHub CLI](https://cli.github.com), signed in to any account:
 
 ```sh
-tag=v0.8.0 # The release that you downloaded.
+tag=v0.9.0 # The release that you downloaded.
 file=rusty-core-$tag-x86_64-unknown-linux-musl.tar.gz
 gh attestation verify "$file" --repo aruizrab/rusty-core \
   --signer-workflow aruizrab/rusty-core/.github/workflows/release.yml \
@@ -117,13 +117,13 @@ The [container image](docs/container.md#verify) is signed in the same way. v0.2.
 ## Documentation
 
 The [documentation](docs/README.md) is in this repository, so each release has the one that fits it.
-[That of the newest release](https://github.com/aruizrab/rusty-core/blob/v0.8.0/docs/README.md) is for the program
+[That of the newest release](https://github.com/aruizrab/rusty-core/blob/v0.9.0/docs/README.md) is for the program
 that you downloaded above. These links stay on the branch that you are reading, and `main` can be ahead:
 
 | To | Read |
 |---|---|
 | Install, update or remove it | [Installing](docs/install.md) |
-| Try it | [Quick start](https://github.com/aruizrab/rusty-core/blob/v0.8.0/docs/quick-start.md) |
+| Try it | [Quick start](https://github.com/aruizrab/rusty-core/blob/v0.9.0/docs/quick-start.md) |
 | Write your own experiment | [Scenarios](docs/scenarios.md) |
 | Use the recorded data | [Datasets](docs/datasets.md) |
 | Let your AI agent use it | [Skill for AI agents](docs/ai-agents.md) |

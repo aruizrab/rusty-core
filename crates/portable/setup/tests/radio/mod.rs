@@ -87,9 +87,11 @@ pub(crate) fn add_phone(
         opc: keys.subscribers[&supi].opc.clone(),
         concealment_key,
         slices: vec![],
+        knows_full_slices: false,
         movement: None,
         enforces_rates: false,
         traffic: None,
+        habits: None,
     });
     let phone = AnyNode::Phone(Box::new(phone.unwrap()));
     radio.insert(id, phone, Time::ZERO).unwrap();

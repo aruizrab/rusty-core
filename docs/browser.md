@@ -14,11 +14,21 @@ cargo install wasm-bindgen-cli --version 0.2.130 --locked # The version of wasm-
 scripts/build-browser.sh target/browser
 ```
 
-The directory then has all that a page needs: `core.js`, which the page imports, and two workers with their
+The build also needs Node.js, which packs the programs. The directory then has all that a page needs: `core.js`, which the page imports, and two workers with their
 WebAssembly, `worker.js` for a live core and `recorder.js` for [recording](#record-a-dataset). A browser loads the second
 only when a page records. Keep all files together and serve them from the origin of the page, with the type
 `application/wasm` for those that end in `.wasm`. `licenses/` has our license and those of the crates and the standard
-library in both. They ask whoever passes the core on, as a public page does, to pass these texts on too.
+library in all of them. They ask whoever passes the core on, as a public page does, to pass these texts on too.
+
+### Packed files
+
+Many servers, such as GitHub Pages, compress only with gzip, so the build packs each of the two programs with Brotli
+(`*.wasm.brotli`), and `unpack.js` unpacks it in the worker. Firefox from 147 and Safari from 18.4 do that
+[themselves](https://developer.mozilla.org/en-US/docs/Web/API/DecompressionStream). Others load a small decoder of
+ours first, `rusty_core_unpack`. A visitor downloads about 30% less than with the plain program and gzip. If a packed
+file or the decoder is missing, or the file cannot be unpacked or instantiated, the plain `*.wasm` is loaded, and the
+console of the browser says why. So serve both. Brotli has no checksum, so damage that still gives a valid program
+goes unnoticed, and a packed file of another build can stop the core from starting. A server needs no setting for the packed files, and must not add `Content-Encoding: br` to them.
 
 ## Browsers
 
@@ -95,13 +105,13 @@ WebAssembly or the storage of the browser is full, so be careful with scenarios 
 
 ## How large a run can be
 
-Measured on 28 December 2026, the downloads on the 31st and the recording without JSONL on the 27th, in headless Chromium, in a virtual machine with 4 cores, with phones that all open a data session
+Measured on 28 December 2026, the downloads on 1 January 2027 (in a browser that needs the decoder) and the recording without JSONL on the 27th, in headless Chromium, in a virtual machine with 4 cores, with phones that all open a data session
 and use it like smartphones for up to a minute:
 
 | What | Measured | Limit in CI |
 | --- | --- | --- |
-| Download until the core answers, compressed with Brotli | 1.62 MB | 1.7 MB |
-| Download for the first recording, in addition | 1.76 MB | 1.9 MB |
+| Download until the core answers, compressed with Brotli | 1.73 MB | 2.0 MB |
+| Download for the first recording, in addition | 1.81 MB | 2.2 MB |
 | From `new Core()` to its first answer, files from the same machine | 0.07 s | 1 s |
 | 60 seconds of 2,000 phones, as fast as possible | 8 s | 30 s |
 | Slowest answer to another call meanwhile | 0.1 s | 0.3 s |

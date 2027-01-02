@@ -114,12 +114,15 @@ def same(what, known, taught):
     problems.extend(f"skills/rusty-core.md teaches {what} {name}, which the program does not have" for name in sorted(taught - known))
 option = r"(?<![\w-])--?[a-zA-Z][\w-]*"
 of_call = ask("call").split("\nCalls, each", 1)
-# In the usage, options of several commands have a paragraph of their own, which names these commands. `call` has its own help.
-usage = re.split(r"^(?:  rusty-core |    (?=--))", ask(), flags=re.M)[1:]
-shared = [part for part in usage if part.startswith("--max-")]
-known = {part.split()[0]: re.findall(option, part) for part in usage if not part.startswith("--") and part.split()[0] != "call"}
-alone = [name for part in usage if part.startswith("--") and part not in shared for name in re.findall(option, part)]
-known |= {"call": [], "none": [*alone, "--help"], "with each of these five": [name for part in shared for name in re.findall(option, part)]}
+# The commands are those of the overview, and the options of each are those that its own help has.
+names = re.findall(r"^  rusty-core (\S+)", ask(), re.M)
+commands = [name for name in names if re.fullmatch(r"[a-z]+", name)]
+def options(help):
+    return set(re.findall(r"^  (--[\w-]+)", help, re.M)) - {"--help"}
+has = {name: options(ask(name)) for name in commands if name != "call"}
+limits = {name for name in has["sim"] if name.startswith("--max-")}
+known = {name: every - limits for name, every in has.items()}
+known |= {"call": [], "none": [name for name in names if name.startswith("--")] + ["--help"], "with each of these five": limits}
 rows = cells("Command")
 taught = {name: options for names, options in rows for name in names}
 same("the command", known, taught)
@@ -127,8 +130,8 @@ for name in known.keys() & taught.keys():
     if known[name] or taught[name]:
         same(f"the option of `{name}`", known[name], taught[name])
 above = [name for names, _ in rows[:[names for names, _ in rows].index(["with each of these five"])] for name in names]
-same("the command with limits", re.findall(r"[a-z]+", re.search(r"With ([^:]+):", " ".join(shared))[1].replace(" and ", " ")), above)
-same("the option of `call`", set(re.findall(option, of_call[0])) | {"--help"}, re.findall(option, re.search(r"^Options of `call`:.*$", text, re.M)[0]))
+same("the command with limits", [name for name, every in has.items() if every & limits], above)
+same("the option of `call`", options(of_call[0]) | {"--help"}, re.findall(option, re.search(r"^Options of `call`:.*$", text, re.M)[0]))
 calls = {name: fields for (name,), fields in cells("Call")}
 same("the call", re.findall(r"^  (\S+)$", of_call[1], re.M), calls)
 for call in calls:

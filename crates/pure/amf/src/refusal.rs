@@ -1,23 +1,24 @@
 //! How the AMF refuses a phone, and with which cause (TS 24.501 §5.5.1.2.5).
 
-use alloc::vec::Vec;
-
 use rusty_core_codec::{
     eap,
-    nas::{AuthenticationReject, GmmCause, RefusedSlice, RegistrationReject},
+    nas::{AuthenticationReject, GmmCause, RegistrationReject},
     ngap::{AmfUeNgapId, Cause, CauseNas},
     sbi::{nausf, nudm},
 };
 use rusty_core_node::Ctx;
 use rusty_core_types::Snssai;
 
-use crate::{Amf, Event, Failure, phones::Step};
+use crate::{
+    Amf, Event, Failure,
+    phones::{Request, Step},
+};
 
 impl Amf {
     /// Ends a registration with a Registration Reject (§5.5.1.2.5). The phone has to
     /// start from the beginning.
     pub(crate) fn reject(&mut self, id: AmfUeNgapId, cause: GmmCause, ctx: &mut Ctx<'_, Self>) {
-        self.reject_slices(id, cause, Vec::new(), ctx);
+        self.reject_with(id, RegistrationReject::new(cause), ctx);
     }
 
     /// Like [`Self::reject`], and tells the phone which slices it may not use.
@@ -25,14 +26,25 @@ impl Amf {
         &mut self,
         id: AmfUeNgapId,
         cause: GmmCause,
-        refused_slices: Vec<RefusedSlice>,
+        request: &Request,
         ctx: &mut Ctx<'_, Self>,
     ) {
         let reject = RegistrationReject {
             cause,
-            refused_slices,
+            refused_slices: request.refused_slices.clone(),
+            extended_refusals: request.is_refused_at_length(),
             wait: None,
         };
+        self.reject_with(id, reject, ctx);
+    }
+
+    fn reject_with(
+        &mut self,
+        id: AmfUeNgapId,
+        reject: RegistrationReject,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let cause = reject.cause;
         self.send(id, reject, ctx);
         let reason = Failure::Rejected(cause);
         ctx.emit(|| Event::NotRegistered { phone: id, reason });

@@ -14,6 +14,7 @@ use serde_saphyr::Location;
 
 use super::contracts::into_mix;
 use super::groups::GroupFile;
+use super::habits::{BehaviorFile, BehaviorsFile, HabitsFile, MAX_BEHAVIORS, MAX_PARTS, PartFile};
 use super::open::Section;
 use super::radio::{MobilityFile, Place, belongs_into_group};
 use super::timeline::ActionWord;
@@ -38,9 +39,9 @@ use crate::{
 /// is a registration, or the opening of this data session by a step.
 type Beginnings<'a> = BTreeMap<(Name, Option<&'a ProfileName>, Option<PduSessionId>), Duration>;
 
-/// How many percent of the phones with these keys begin a stream in so many nanoseconds. Many groups
-/// can have the same profile, and working it out takes a while.
-type Shares = BTreeMap<(*const ProfileFile, Name, u64), u8>;
+/// How many percent of the phones with these keys begin a stream in so many nanoseconds, or send anything at all if
+/// they have habits. Many groups can have the same profile, and working it out takes a while.
+type Shares = BTreeMap<(*const ProfileFile, Option<Name>, u64), u8>;
 
 /// The section `profiles`.
 pub(super) type Profiles = BTreeMap<ProfileName, Spanned<ProfileFile>>;
@@ -96,6 +97,29 @@ macro_rules! with_profile_keys {
                 transform = without_default
             )]
             pub(super) traffic: Option<Spanned<TrafficFile>>,
+            /// What each phone does one after the other instead of `traffic`: up to 32 behaviors by name.
+            /// Which one, and how long, is random. Several need `habits`.
+            #[serde(default, deserialize_with = "present")]
+            #[schemars(
+                with = "crate::file::SchemaMap<Name, BehaviorFile>",
+                extend("minProperties" = 1, "maxProperties" = MAX_BEHAVIORS),
+                transform = without_default
+            )]
+            pub(super) behaviors: Option<Spanned<BehaviorsFile>>,
+            /// How much of its time each phone spends on each behavior, for each part of the day by name. One
+            /// part is enough if that is always the same.
+            #[serde(default, deserialize_with = "present")]
+            #[schemars(
+                with = "crate::file::SchemaMap<Name, PartFile>",
+                extend("minProperties" = 1, "maxProperties" = MAX_PARTS),
+                transform = without_default
+            )]
+            pub(super) habits: Option<Spanned<HabitsFile>>,
+            /// Each phone begins its day up to this much earlier or later than `habits` say, always by the
+            /// same random time. At most "12h". If absent, all are on time.
+            #[serde(default, deserialize_with = "present")]
+            #[schemars(with = "Time", transform = without_default)]
+            pub(super) early_or_late: Option<Spanned<Time>>,
             /// The server that the phones exchange this traffic with, by its name in `servers`. If absent,
             /// `internet`.
             #[serde(default, deserialize_with = "present")]
@@ -236,6 +260,13 @@ fn read_keys(profile: Node, presets: &mut Presets, problems: &mut Problems) -> O
             for (at, message) in &mut traffic.value.wrong {
                 merged.explain_missing(*at, message);
             }
+        }
+        let behaviors = keys.behaviors.iter_mut();
+        let behaviors = behaviors.flat_map(|behaviors| behaviors.value.wrong());
+        let habits = keys.habits.iter_mut();
+        let habits = habits.flat_map(|habits| &mut habits.value.wrong);
+        for (at, message) in behaviors.chain(habits) {
+            merged.explain_missing(*at, message);
         }
         keys
     });
@@ -444,6 +475,13 @@ impl<'a> PortionFile<'a> {
         slice.map(|slice| slice.value)
     }
 
+    /// What they ask for when they register.
+    pub(super) fn requested_slices(&self) -> impl Iterator<Item = Snssai> + use<'a> {
+        let requested = self.either(|keys| &keys.requested_slices);
+        let slices = requested.into_iter().flat_map(|slices| &slices.value);
+        slices.map(|slice| slice.value)
+    }
+
     /// Which contracts they have, if a key says it. That of the group is for all its phones together,
     /// and that of a profile for all phones with it.
     pub(super) fn contract(&self) -> Option<&'a Spanned<MixFile<Name>>> {
@@ -463,19 +501,20 @@ impl<'a> PortionFile<'a> {
     fn profile(&self, group: &GroupFile) -> Profile {
         let subscription = self.either(|keys| &keys.subscription);
         let authentication = self.either(|keys| &keys.authentication);
-        let streams = self.keys.streams();
         let real_packets = group.real_packets.as_ref();
+        let traffic = |streams| GroupTraffic {
+            streams,
+            real_percent: real_packets.map_or(100, |share| share.value.0),
+            server: chosen_server(self.server().cloned()),
+        };
         Profile {
             subscription: subscription.map_or_default(|word| word.value.0),
             authentication: authentication.map_or_default(|word| word.value.0),
             slice: self.only_slice(),
             requested_slices: requested_slices(self.either(|keys| &keys.requested_slices).cloned()),
             open_session_after: (self.keys.open_session_after.as_ref()).map(|wait| wait.value.0),
-            traffic: streams.map(|streams| GroupTraffic {
-                streams,
-                real_percent: real_packets.map_or(100, |share| share.value.0),
-                server: chosen_server(self.server().cloned()),
-            }),
+            traffic: self.keys.streams().map(traffic),
+            habits: self.keys.group_habits(traffic),
             mobility: group.place().and_then(|place| self.keys.mobility(place)),
             contract: into_mix(self.name.and(self.keys.contract.as_ref())),
         }
@@ -521,6 +560,9 @@ impl ProfileFile {
             requested_slices,
             open_session_after,
             traffic,
+            behaviors,
+            habits,
+            early_or_late,
             server,
             contract,
             mobility,
@@ -535,6 +577,9 @@ impl ProfileFile {
             ("requested_slices", place(requested_slices.as_ref())),
             ("open_session_after", place(open_session_after.as_ref())),
             ("traffic", place(traffic.as_ref())),
+            ("behaviors", place(behaviors.as_ref())),
+            ("habits", place(habits.as_ref())),
+            ("early_or_late", place(early_or_late.as_ref())),
             ("server", place(server.as_ref())),
             ("contract", place(contract.as_ref())),
             ("mobility", place(mobility.as_ref())),
@@ -543,8 +588,9 @@ impl ProfileFile {
     }
 
     /// Whether such phones send or get traffic.
-    pub(super) const fn sends(&self) -> bool {
-        self.traffic.is_some()
+    pub(super) fn sends(&self) -> bool {
+        let behaviors = self.behaviors.as_ref();
+        self.traffic.is_some() || behaviors.is_some_and(|behaviors| behaviors.value.send())
     }
 
     /// Whether they move by themselves if they have a place.
@@ -559,22 +605,30 @@ impl ProfileFile {
         used.any(|(_, session)| session == DEFAULT_SESSION)
     }
 
-    /// How many streams each of them has, before anybody looks whether that makes sense.
+    /// How many streams each of them has at most, before anybody looks whether that makes sense.
     pub(super) fn count_streams(&self) -> usize {
         let traffic = self.traffic.as_ref();
-        traffic.map_or(0, |traffic| traffic.value.count())
+        let traffic = traffic.map_or(0, |traffic| traffic.value.count());
+        let behaviors = self.behaviors.as_ref();
+        traffic.max(behaviors.map_or(0, |behaviors| behaviors.value.count_streams()))
     }
 
     /// The data sessions that the traffic uses, each with a place.
     pub(super) fn used_sessions(&self) -> Vec<(Location, PduSessionId)> {
         let traffic = self.traffic.iter();
         let sessions = traffic.flat_map(|traffic| traffic::sessions(&traffic.value));
-        sessions.collect()
+        let behaviors = self.behaviors.iter();
+        let behaviors = behaviors.flat_map(|behaviors| behaviors.value.sessions());
+        sessions.chain(behaviors).collect()
     }
 
     /// The key that says what they send.
     pub(super) fn traffic_place(&self) -> Option<Location> {
-        self.traffic.as_ref().map(|traffic| traffic.referenced)
+        let traffic = self.traffic.as_ref().map(|traffic| traffic.referenced);
+        traffic.or(self
+            .behaviors
+            .as_ref()
+            .map(|behaviors| behaviors.referenced))
     }
 
     /// What they send and get.
@@ -598,6 +652,7 @@ impl ProfileFile {
         if let Some(traffic) = &self.traffic {
             traffic::check((traffic.referenced, &traffic.value), problems);
         }
+        self.check_habits(problems);
     }
 
     /// How they move if they are there.
@@ -805,19 +860,25 @@ impl File {
                 .filter_map(|profile| beginnings.get(&(group.clone(), profile, session)).copied());
             found.min()
         };
-        for (name, stream) in portion.keys.streams().into_iter().flatten() {
+        let begins = |session: PduSessionId| {
             let wait = portion.keys.open_session_after.as_ref();
-            let wait = wait.filter(|_| stream.session == DEFAULT_SESSION);
+            let wait = wait.filter(|_| session == DEFAULT_SESSION);
             let by_itself =
                 wait.and_then(|wait| Some(earliest(None)?.saturating_add(wait.value.0)));
-            let by_step = earliest(Some(stream.session));
-            let Some(begins) = by_itself.into_iter().chain(by_step).min() else {
+            by_itself.into_iter().chain(earliest(Some(session))).min()
+        };
+        self.say_rare_habits(portion, begins, shares, hints);
+        for (name, stream) in portion.keys.streams().into_iter().flatten() {
+            let Some(begins) = begins(stream.session) else {
                 continue;
             };
             let left = self.traffic_end().saturating_sub(begins).as_nanos();
             let left = u64::try_from(left).unwrap_or(u64::MAX);
-            let key = (ptr::from_ref(portion.keys), name.clone(), left);
-            let percent = *(shares.entry(key)).or_insert_with(|| stream.begins_within(left));
+            let key = (ptr::from_ref(portion.keys), Some(name.clone()), left);
+            let percent = *(shares.entry(key)).or_insert_with(|| {
+                let percent = stream.begins_within(left) / 100;
+                u8::try_from(percent).unwrap_or(100)
+            });
             if percent < 10 {
                 let message = format!(
                     "the run is too short for the stream {name}: only about {} of these phones begin \
@@ -836,11 +897,55 @@ impl File {
         }
     }
 
+    /// Says it if hardly any of these phones send or get anything by habit before the run ends, which depends on the
+    /// time of day too.
+    fn say_rare_habits(
+        &self,
+        portion: &PortionFile<'_>,
+        begins: impl Fn(PduSessionId) -> Option<Duration>,
+        shares: &mut Shares,
+        hints: &mut Problems,
+    ) {
+        let Some(begins) = portion.keys.sessions_of_habits().filter_map(begins).min() else {
+            return;
+        };
+        let left = self.traffic_end().saturating_sub(begins);
+        let starts_at = self.starts_at.as_ref().map(|time| time.value.0);
+        let from = starts_at.unwrap_or_default().saturating_add(begins);
+        // Up to 0.2% more time, so that groups that begin one shortly after another share the result.
+        let left = u64::try_from(left.as_nanos()).unwrap_or(u64::MAX);
+        let step = 1 << left.checked_ilog2().unwrap_or(0).saturating_sub(9);
+        let key = left.checked_next_multiple_of(step).unwrap_or(left);
+        let left = Duration::from_nanos(key);
+        let key = (ptr::from_ref(portion.keys), None, key);
+        let percent = *(shares.entry(key)).or_insert_with(|| portion.keys.sends_within(from, left));
+        if percent < 10 {
+            let about = match percent {
+                0 => "1% or less".to_owned(),
+                _ => format!("{percent}%"),
+            };
+            let other_time = if portion.keys.follows_day() {
+                ", or another time of day in `starts_at`,"
+            } else {
+                ""
+            };
+            let message = format!(
+                "the run is too short for the habits of these phones: only about {about} of them send or get \
+                 anything by habit before the end. A longer run{other_time} helps"
+            );
+            hints.add(portion.at, message);
+        }
+    }
+
     /// What is not wrong, but probably not what somebody wants.
     pub(super) fn profile_hints(&self, hints: &mut Problems) {
         let beginnings = self.beginnings();
         let mut shares = Shares::new();
         for (group_name, group) in &self.groups {
+            for (behavior, stream) in group.own.cut_streams() {
+                let at = group.own.traffic_place().unwrap_or(group.gnbs.referenced);
+                hints.add(at, too_short(behavior, stream));
+            }
             let portions = group.portions(&self.profiles);
             for portion in &portions {
                 if let Some(name) = portion.name
@@ -904,6 +1009,13 @@ impl File {
                     hints.add(preset.referenced, message);
                 }
             }
+            for (behavior, stream) in profile.value.cut_streams() {
+                let message = too_short(behavior, stream);
+                hints.add(
+                    profile.value.traffic_place().unwrap_or(profile.referenced),
+                    message,
+                );
+            }
             if !used.contains(name) {
                 let message = format!("no phone has the profile {name}");
                 hints.add(profile.referenced, message);
@@ -912,12 +1024,29 @@ impl File {
     }
 }
 
+/// What to say about a stream that a behavior mostly ends before it begins.
+fn too_short(behavior: &Name, stream: &Name) -> String {
+    format!(
+        "most turns of the behavior {behavior} are over before the first burst of its stream {stream}, \
+         which starts over in each turn. A longer `lasts`, a shorter `first` or `{{each_time: {{average: \
+         ...}}}}` helps"
+    )
+}
+
+/// What to say if it matters when the day of the phones begins, but the file does not say it.
+pub(super) fn without_time_of_day() -> String {
+    "a time of day needs the key `starts_at` of the scenario, such as `starts_at: \"06:00\"`"
+        .to_owned()
+}
+
 /// What is wrong with a key about traffic if there is none.
 /// `whose` says whether this is about a group or a phone, if that has profiles.
 pub(super) fn without_traffic(key: &str, whose: Option<&str>) -> String {
     if let Some(whose) = whose {
-        format!("`{key}` needs a profile with the key `traffic` in this {whose}")
+        format!(
+            "`{key}` needs a profile in this {whose} that has `traffic`, also in one of its `behaviors`"
+        )
     } else {
-        format!("`{key}` needs the key `traffic`")
+        format!("`{key}` needs the key `traffic`, or `behaviors` of which one has `traffic`")
     }
 }

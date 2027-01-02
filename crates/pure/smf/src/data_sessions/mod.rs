@@ -1,6 +1,7 @@
 //! The data sessions of phones, as the AMF and the phones know them (TS 23.502 §4.3).
 //! Each one has a session in a UPF, which this module calls its user plane.
 
+mod counting;
 mod handover;
 mod modification;
 mod open;
@@ -26,6 +27,7 @@ use rusty_core_codec::{
     pfcp::{self, CreatedPdr, Seid, Tunnel},
     sbi::{
         AnsweredRequests, Arrival, Request, RequestId, Response, namf,
+        nnsacf::{self, Change as Admission, UpdateSessions},
         nsmf::{
             self, CreateError, NotifySmContextStatus, ReleaseError, SmContextCreated, SmContextRef,
             ToGnb, UpdateError, Updated,
@@ -112,6 +114,8 @@ struct DataSession {
     for_gnb: Option<Transfer>,
     /// The request that told the UDM that this SMF serves the session.
     registration: Option<RequestId>,
+    /// Whether the NSACF may count it.
+    is_counted: bool,
     /// What the PCF decided, if there is one.
     policy: Option<Box<Policy>>,
     /// A handover, which can only go on while the session can move ([`Stage::can_move`]).
@@ -124,6 +128,12 @@ struct DataSession {
 /// How far a data session is.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Stage {
+    /// The NSACF was asked whether the slice has room.
+    Counting {
+        /// The request of the AMF, which waits for an answer.
+        create: Asker,
+        wish: Wish,
+    },
     /// The UDM was asked what the phone may have.
     Checking {
         /// The request of the AMF, which waits for an answer.
@@ -731,6 +741,7 @@ impl Smf {
         };
         session.timer = None;
         match &session.stage {
+            Stage::Counting { .. } => self.skip_counting(id, ctx),
             Stage::Checking { .. } | Stage::Authorizing { .. } => self.answer_is_late(id, ctx),
             Stage::Active => self.change_is_late(id, ctx),
             Stage::Offering(_) => self.release_from_network(id, SmCause::NetworkFailure, ctx),
@@ -818,7 +829,8 @@ impl Smf {
                 self.release_from_network(id, SmCause::NetworkFailure, ctx);
             }
             // They have none.
-            Stage::Checking { .. }
+            Stage::Counting { .. }
+            | Stage::Checking { .. }
             | Stage::Authorizing { .. }
             | Stage::Waiting { .. }
             | Stage::Releasing(_) => {}
@@ -880,6 +892,20 @@ impl Smf {
         if let Some(policy) = data.policy.as_ref().filter(|_| !is_counted) {
             self.delete_policy(policy.reference, Vec::new(), ctx);
         }
+        if data.is_counted
+            && let Some(choice) = &self.config.nsacf
+        {
+            let operation = UpdateSessions {
+                supi,
+                session,
+                slice: data.slice,
+                change: Admission::Leave,
+                recovery_time: self.recovery_time,
+            };
+            let request = |id| nnsacf::Message::UpdateSessions(Request { id, operation }).into();
+            let nsacf = choice.nsacf;
+            self.tell_until_answered(nsacf, request, ctx);
+        }
         Some(*data)
     }
 
@@ -891,7 +917,9 @@ impl Smf {
         let (supi, session) = (data.supi, data.session);
         // Nobody must wait for an answer that never comes.
         match data.stage {
-            Stage::Checking { create, .. } | Stage::Authorizing { create, .. } => {
+            Stage::Counting { create, .. }
+            | Stage::Checking { create, .. }
+            | Stage::Authorizing { create, .. } => {
                 let error = nsmf::Error::SystemFailure;
                 self.answer_creation(create, Err((error, None)), ctx);
                 // This AMF never learned the name of the context.
