@@ -1214,7 +1214,7 @@ timeline:
   start: {{at: 1s, who: g, do: register}}
   {steps}
 capture: {{interfaces: []}}
-stop: {{at: 40s}}
+stop: {{at: 60s}}
 "
         );
     rows(&record(&yaml, ()))
