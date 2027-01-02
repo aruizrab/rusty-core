@@ -309,17 +309,57 @@ notes() { # version
   echo refused
 }
 printf '%s\n' '# Changelog' '## [Unreleased]' '- Later' '' '## [1.1.0] - 2027-02-01' '' 'Text that' 'wraps.' '' \
-  '### Added' '' '- One [file](docs/a.md)' '  and [more](docs/b.md#c), [web](https://example.com/x).' '- Two' '' \
-  '## [1.0.0]' '- No date' '## [0.9.0] - 2027-01-01' '### Added' '[1.1.0]: https://example.com' >"$specs/changelog.md"
+  '### Added' '' '- One [file](docs/a.md)' '  and [more](docs/b.md#c), [web](https://example.com/x).' '- Two' \
+  '  that runs' '' '  ```sh' '  one' '    two' '' '  # three' \
+  '  [0-9](\.[0-9])' '  ```` ' '  and goes' '  on.' '' \
+  '- ```sh' '  one' '  two' '      ```' "  \` \` \`" '  [0-9](a)' '  ```' '- One [file](docs/a.md)' '  more' '' \
+  '~~~~' a '~~~' b b '~~~~' '- Three' '````' '```' c c '````' '~~~' d '~~~' \
+  '## [1.0.0]' '- No date' '## [0.9.1] - 2027-01-02' '- One' '  ```sh' '  two' '## [0.9.0] - 2027-01-01' '### Added' '[1.1.0]: https://example.com' >"$specs/changelog.md"
 files=https://github.com/aruizrab/rusty-core/blob/v1.1.0
+space=' '
 expect "release notes are unwrapped, with links that work" "Text that wraps.
 
 ### Added
 
 - One [file]($files/docs/a.md) and [more]($files/docs/b.md#c), [web](https://example.com/x).
-- Two" "$(notes 1.1.0)"
+- Two that runs
+
+  \`\`\`sh
+  one
+    two
+
+  # three
+  [0-9](\.[0-9])
+  \`\`\`\`$space
+  and goes on.
+
+- \`\`\`sh
+  one
+  two
+      \`\`\`
+  \` \` \`
+  [0-9](a)
+  \`\`\`
+- One [file]($files/docs/a.md) more
+
+~~~~
+a
+~~~
+b
+b
+~~~~
+- Three
+\`\`\`\`
+\`\`\`
+c
+c
+\`\`\`\`
+~~~
+d
+~~~" "$(notes 1.1.0)"
 expect "a release without a date is refused" refused "$(notes 1.0.0)"
 expect "a release without changes is refused" refused "$(notes 0.9.0)"
+expect "a release with a block of code that does not end is refused" refused "$(notes 0.9.1)"
 expect "a release that the changelog does not have is refused" refused "$(notes 1.1)"
 
 expect "the entries for the next release can go into the changelog" "" "$(scripts/changelog-entries.sh 2>&1 >/dev/null)"
