@@ -34,9 +34,10 @@ pub const RETRIES: u8 = 5;
 /// and 2 seconds, and three times the longest.
 pub const GIVE_UP_AFTER: Duration = Duration::from_millis(12_500);
 
-/// How long to wait at most for an answer while the peer answers others. Then it is not gone but has much to do,
-/// and will come to this one too. It is not asked again meanwhile, because that would only be more to do. TS 29.244
-/// §6.4 leaves both times to us.
+/// How long to wait at most for an answer while the peer answers others, as long as it is never silent for
+/// [`GIVE_UP_AFTER`]. Then it is not gone but has much to do, and will come to this one too. It can be silent for some
+/// seconds while it works off messages that need no answer, such as our answers to it. It is not asked again meanwhile,
+/// because that would only be more to do. TS 29.244 §6.4 leaves both times to us.
 pub const BUSY_FOR: Duration = Duration::from_secs(60);
 
 /// How long an answer is kept for copies of its request. A peer waits for at most the first two of these times for
@@ -242,7 +243,7 @@ impl<P> Delivery<P> {
         }
         let now = ctx.now();
         let last = self.answered.get(&request.to);
-        let is_busy = last.is_some_and(|&last| now.since(last) < LONGEST_PAUSE);
+        let is_busy = last.is_some_and(|&last| now.since(last) < GIVE_UP_AFTER);
         if is_busy && now.since(request.since) < BUSY_FOR {
             request.timer = ctx.set_timer(LONGEST_PAUSE, timer.into());
             return None;

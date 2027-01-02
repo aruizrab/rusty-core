@@ -2337,7 +2337,7 @@ reduce their requests (TS 29.500 §6.4.3, and TS 29.244 §6.2.4 for UPFs). Funct
   lost for that.
 - **If a UPF restarts and no other one has room, sessions wait for it.** All that waited go on at once. That can be too much
   for a slow one, or for another one if the UPF never comes back. A real SMF has the same problem.
-- **A UPF that is far too full is lost anyway.** While it answers something at least every 3 seconds, the SMF waits up to a
+- **A UPF that is far too full is lost anyway.** While it answers something at least every 12 seconds, the SMF waits up to a
   minute for each answer. If one takes longer, the SMF takes the UPF for dead and ends its sessions. A far too full SMF
   does that too, because the answers of the UPF wait in its own queue.
 - **An AUSF asks the UDM as before**, because the AMF has already held back for both. An AMF asks nobody, because it has
@@ -2357,7 +2357,8 @@ With `none`, the answers come so late that the AMF rejects the phones. They come
 For a UPF that needs `10ms`, when 600 phones come within 4 seconds, about 160 have a data session after 5 minutes, and all after
 40. With `none`, all of them have one after 5 minutes, because the SMF waits for the UPF. So the wait of `30min` can cost
 more than it helps. With `30ms` it is the other way round: with `none`, the SMF loses the UPF and all sessions there
-after 67 seconds, and otherwise 141 phones have a data session after 4 minutes and keep it.
+after 67 seconds. By then it has thousands of requests to work off, so nobody has a data session for some minutes, and
+after 10 minutes not all have one yet. Otherwise 141 phones have one after 4 minutes and keep it.
 
 ### Limits that change
 

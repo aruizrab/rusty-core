@@ -453,8 +453,23 @@ fn a_request_without_an_answer_is_given_up_in_the_end() {
     let (_, events) = keep_changing(&mut network, session, BUSY_FOR / 2);
     assert_eq!(events, []);
     network.fate = Box::new(|_, _| Vec::new());
-    let (smf, _) = network.after(2 * LONGEST_PAUSE);
+    let (smf, _) = network.after(GIVE_UP_AFTER + LONGEST_PAUSE);
     assert_eq!(smf[0], lost);
+}
+
+/// For some seconds, it has only messages to work off that need no answer.
+#[test]
+fn a_busy_upf_can_be_silent_for_a_while() {
+    let (mut network, session) = with_session();
+    network.fate = slow_to_create(Some(SECOND * 20));
+    let late = network.establish(new_session()).unwrap();
+    // It answers this one, and then nothing for 12 seconds.
+    network.after(SECOND * 8);
+    modify(&mut network, session, 77).unwrap();
+    let (events, _) = network.after(SECOND * 12);
+    let lost = |event: &smf::Event| matches!(event, smf::Event::AssociationLost { .. });
+    assert!(!events.iter().any(lost), "{events:?}");
+    assert_eq!(network.sessions_of_upf(), [session, late]);
 }
 
 #[test]
