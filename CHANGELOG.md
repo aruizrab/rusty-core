@@ -8,6 +8,37 @@ says how a new section is made.
 
 ## [Unreleased]
 
+A core function that has more to do than it can now defends itself as 3GPP describes: it
+[turns phones away](docs/scenarios.md#phones-that-the-core-turns-away) or [refuses data sessions](docs/scenarios.md#data-sessions-that-the-core-refuses)
+for a while, and [asks others to hold back](docs/scenarios.md#functions-that-ask-others-to-hold-back). Phones that lost their only slice
+for a while now come back.
+
+**If you used 0.10.0:**
+
+- **Make some datasets again.** Before, a phone with `requested_slices` could stay away for the rest of the run after all its slices
+  were [away](docs/scenarios.md#slices-that-go-away) or [full](docs/scenarios.md#slices-that-are-full), although one had room again. The
+  recording still counted as valid, and the exit code was 0. It happened if the phone wanted to send something meanwhile, if the slices were away for more
+  than 12 minutes, or if it came for the first time while they were away. Recordings of 0.9.0 have the same fault. Also, a phone that left or
+  vanished while it had to wait for a data session in a full slice could forget that it wants one. This lists the recordings in `runs`, also those of
+  `batch`, that can be concerned:
+
+  ```sql
+  SELECT DISTINCT filename FROM read_parquet('runs/**/events.parquet', filename = true)
+  WHERE kind = 'reported' AND (
+    (name IN ('RegistrationFailed', 'RegistrationUpdateFailed') AND data LIKE '%NoNetworkSlicesAvailable%')
+    OR (name = 'SessionNotOpened' AND data LIKE '%InsufficientSliceResources%'));
+  ```
+
+  Run their files again with this version. Not each of them changes.
+- **Files with `time` or `times` for a core function,** also in a `change_limits` step, can end with far fewer or far more phones and data sessions
+  than before, with exit code 0 and without a message. Recordings that you have are not wrong: they show a core without a defense. But don't mix
+  them with new ones. A new recording in which no function was full has no row named `Overloaded`, and its phones did the same as before, unless
+  the query above finds it. The entry with **Changed** below says how to turn the defense off.
+- **Programs that read the event tables:** the columns stay the same. Busy functions have new rows, and `SessionReport` has one more field in `data`.
+- **Snapshots** that 0.10.0 saved cannot be restored.
+
+Everything that is new or different:
+
 ## [0.10.0] - 2027-01-02
 
 Phones can live a day: with [habits](docs/scenarios.md#habits) they rest, browse and stream in turns, also by the time of day, and five new
