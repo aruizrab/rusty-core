@@ -156,7 +156,7 @@ expect "and one that is not on main" "$beside is not on main" "$(did start-relea
 expect "a version that is not under way cannot go on" "no release 0.3.0 is under way, but none" "$(did start-release.sh --version 0.3.0)"
 expect "nothing of this made a branch or a candidate" "" "$(git ls-remote origin 'refs/heads/release/*' 'refs/tags/v0.3*')"
 
-# The start of a release. Main has an open release pull request. Runs for a pull request or of others do not count.
+# The start of a release. Runs for a pull request or of others do not count.
 printf '%s\n' "$cut security push success" "$cut cluster pull_request failure" "$cut nightly push failure" \
   "$insecure security push failure" >"$CALLS.runs"
 survives "a start that fails anywhere is finished by the next run" start-release.sh --without-introduction

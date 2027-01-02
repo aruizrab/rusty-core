@@ -43,7 +43,7 @@ file that it signs fails the [check in the readme](../README.md#download-and-ver
 ## Make a release
 
 The branch is called `release/<version>`, such as `release/0.10.0`. It is cut from `main`, makes one release, and is then
-deleted. Only fixes come to it after the cut, and each of them lands on `main` first. [GOVERNANCE.md](../GOVERNANCE.md#merging)
+deleted. Only fixes come to it after the cut, and the introduction if it was late. Each of them lands on `main` first. [GOVERNANCE.md](../GOVERNANCE.md#merging)
 says who may publish it and when.
 
 ### 1. Write the introduction
@@ -102,8 +102,8 @@ with the version, such as `0.10.0`. That makes the next candidate. Try it again.
 
 ### 4. Publish it
 
-CI opens the pull request `chore: release <version>` into the branch once the introduction is there, or at once if the release needs
-none. It follows the branch by itself. Its description ends with the notes of the release, which cannot be corrected by an
+The pull request `chore: release <version>` into the branch is there from the start, but merge it only after the candidate was
+tried. If the introduction was late, CI opens it once that is on the branch. It follows the branch by itself. Its description ends with the notes of the release, which cannot be corrected by an
 agent once they are published, so read them there first.
 
 1. Open it and tap **Approve workflows to run**. GitHub asks for this because a workflow wrote the pull request.
