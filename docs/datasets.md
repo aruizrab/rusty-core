@@ -630,7 +630,8 @@ label, and neither has what follows from that. Its `cause` still leads back to w
 
 - the traffic of a phone: its next burst (`Burst`), that of a server (`Push`), and `Count`. If a `change_traffic` with
   `fault: true` gives a phone its traffic, that is the fault. Each time has the label of the step for as long as the phone
-  has that traffic, also if another step hides it for a while, or if the phone opens a data session later or anew
+  has that traffic, also if another step hides it for a while, or if the phone opens a data session later or anew.
+  The `TrafficChanged` or `TrafficOrdered` row with which it comes back then has the label of its own cause, if that has one
 - what nodes do again and again: `Heartbeat`, `Measurement`, `PeriodicUpdate`, `RestUpdate`, `Renew`, `Period`, and the looks
   whether something has been quiet or has lasted for too long (`Inactivity`, `Rest`, `Silence` of a UPF, `UsageTime`). So if a
   gNB lets a quiet phone go, that has no label
