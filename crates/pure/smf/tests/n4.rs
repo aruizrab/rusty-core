@@ -183,7 +183,8 @@ fn lost_messages_are_repeated_without_a_second_effect() {
 #[test]
 fn a_late_copy_gets_the_same_answer_and_changes_nothing() {
     let (mut network, session) = with_session();
-    let late = ANSWER_LIFETIME.saturating_sub(Duration::from_secs(1));
+    // As long as the SMF waits for a busy UPF, and some seconds more.
+    let late = Duration::from_secs(75);
     network.fate = Box::new(move |_, octets| match octets[1] {
         MODIFICATION => vec![Duration::ZERO, late],
         _ => vec![Duration::ZERO],
