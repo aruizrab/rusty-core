@@ -1,8 +1,6 @@
 //! Registered phones get other slices when the NSSF takes some away or brings them back
 //! (TS 24.501 §5.4.4, TS 23.501 §5.15.5.2.2).
 
-use std::time::Duration;
-
 use rusty_core_amf::{Event, Message as Sent};
 use rusty_core_codec::{
     nas::{
@@ -11,10 +9,7 @@ use rusty_core_codec::{
         RegistrationRequest, SecurityContext, SliceRefusal, UlNasTransport,
     },
     ngap::{self, Cause, CauseNas},
-    sbi::{
-        RecoveryTime,
-        nsmf::{self, ReleaseCause, SmContextRef, UpdateError, Updated},
-    },
+    sbi::nsmf::{ReleaseCause, SmContextRef},
 };
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_types::collections::BTreeSet;
@@ -22,14 +17,13 @@ use rusty_core_types::collections::BTreeSet;
 use crate::{
     data_sessions::{
         self, FIRST, SECOND, activated, answer_creation, answer_update, assert_sent_back, creation,
-        given_up, gnb_set_up, items, later, offer, releases, say, wish,
+        given_up, gnb_set_up, items, offer, releases, say, wish,
     },
     deregistration,
     handover::{answer_all, arrived, commanded, let_go, prepare, updates},
     network::*,
     path_switch::{done, moved},
     recovery::{PHONE_TIMEOUT, age, offer_new_keys, protected},
-    repeating::GIVES_UP,
     service,
     slice_selection::{answer, refused, reported, selected, settle, settled, there},
     update::changed,
@@ -157,50 +151,6 @@ fn a_phone_and_its_sessions_follow_the_slices() {
     // Nothing changes for the phone.
     let log = only(&mut network, &["1", "2", "3", "4"]);
     log.assert_silent();
-}
-
-/// The wish to end a session in a slice that is away gets lost, or reaches the SMF after something later. The SMF still
-/// has the session, but the phone may not keep it.
-#[test]
-fn a_session_in_a_slice_that_is_away_ends_although_the_wish_came_too_late() {
-    for is_lost in [true, false] {
-        let (mut network, mut phone) = registered(&["1", "2"]);
-        open(&mut network, &mut phone, 5, "1");
-        network.smfs.are_silent = true;
-        only(&mut network, &["2"]);
-        let wish = confirm(&mut network, &mut phone);
-        assert_eq!(to_release(&wish.smf), [SmContextRef(5)]);
-        let other = say(&mut network, &mut phone, later(5, 0xC1));
-        let done = answer_update(
-            &mut network,
-            data_sessions::update(&other.smf),
-            Ok(Updated::default()),
-        );
-        done.assert_silent();
-
-        let log = if is_lost {
-            network.wait(Duration::from_secs(GIVES_UP))
-        } else {
-            let too_late = UpdateError {
-                error: nsmf::Error::TimedOutRequest,
-                nas: None,
-                gnb: None,
-                recovery_time: RecoveryTime::ZERO,
-            };
-            answer_update(
-                &mut network,
-                data_sessions::update(&wish.smf),
-                Err(too_late),
-            )
-        };
-        assert_eq!(log.reported, []);
-        let again: Vec<_> = log
-            .smf
-            .into_iter()
-            .filter(|it| *it != wish.smf[0])
-            .collect();
-        assert_eq!(to_release(&again), [SmContextRef(5)], "{is_lost}");
-    }
 }
 
 /// The phone asks for nothing, so it gets a default slice, and nobody names slices to it.

@@ -8,15 +8,12 @@ use rusty_core_codec::sbi::{
     nsmf::{self, SmContextRef},
 };
 use rusty_core_node::{NodeId, TimerId};
-use rusty_core_types::{
-    PduSessionId, SmallMap, Snssai, Supi,
-    collections::{BTreeMap, BTreeSet},
-};
+use rusty_core_types::{PduSessionId, SmallMap, Snssai, Supi, collections::BTreeMap};
 use serde::{Deserialize, Serialize};
 
 /// Names a session at the SMF that serves it. A phone can use a number again for another
 /// session, but this stays unique.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Owner {
     pub smf: NodeId,
     pub context: SmContextRef,
@@ -64,21 +61,6 @@ pub(crate) struct Question {
     /// Goes off when it has to be repeated.
     pub timer: TimerId,
     pub expiries: u8,
-    /// Whether the SMF has answered a later question about the same session.
-    pub is_outdated: bool,
-}
-
-impl Question {
-    /// `None` if it is not about a session that the SMF has.
-    const fn owner(&self) -> Option<Owner> {
-        match self.topic {
-            Topic::Update(_, _, context) => Some(Owner {
-                smf: self.smf,
-                context,
-            }),
-            Topic::Creation(..) | Topic::Release => None,
-        }
-    }
 }
 
 /// What a question to an SMF is about.
@@ -100,8 +82,6 @@ pub(crate) struct Sessions {
     /// have one, so it takes no memory for the others.
     failed_at: BTreeMap<Supi, SmallMap<PduSessionId, NodeId>>,
     questions: BTreeMap<RequestId, Question>,
-    /// Those about sessions that an SMF has, to find the earlier ones about the same session quickly.
-    updates: BTreeSet<(Owner, RequestId)>,
     /// Contexts that are gone already, although the SMF has not named them yet, by the question that
     /// it may answer with one of them.
     pub(crate) gone: BTreeMap<RequestId, Vec<SmContextRef>>,
@@ -248,8 +228,6 @@ impl Sessions {
     }
 
     pub(crate) fn asked(&mut self, id: RequestId, question: Question) {
-        self.updates
-            .extend(question.owner().map(|owner| (owner, id)));
         self.questions.insert(id, question);
     }
 
@@ -261,16 +239,6 @@ impl Sessions {
     /// What this SMF answers. Each question has one answer.
     pub(crate) fn answered(&mut self, smf: NodeId, id: RequestId) -> Option<Question> {
         self.questions.get(&id).filter(|asked| asked.smf == smf)?;
-        let answered = self.questions.remove(&id)?;
-        if let Some(owner) = answered.owner() {
-            self.updates.remove(&(owner, id));
-            let earlier = self.updates.range(..(owner, id)).rev();
-            for (_, earlier) in earlier.take_while(|(of, _)| *of == owner) {
-                if let Some(question) = self.questions.get_mut(earlier) {
-                    question.is_outdated = true;
-                }
-            }
-        }
-        Some(answered)
+        self.questions.remove(&id)
     }
 }

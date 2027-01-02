@@ -126,61 +126,6 @@ fn a_session_ends_if_its_smf_does_not_answer() {
     assert_eq!(log.reported, [Event::Ignored]);
 }
 
-/// The SMF has the session, although it never got one of the questions.
-#[test]
-fn a_session_stays_if_its_smf_answers_a_later_question() {
-    // Before the first copy of the other question, and after the last one.
-    for seconds in [1, 20] {
-        stays_after_a_later_answer(Duration::from_secs(seconds));
-    }
-}
-
-#[track_caller]
-fn stays_after_a_later_answer(pause: Duration) {
-    let (mut network, mut phone) = registered();
-    open(&mut network, &mut phone, 5, FIRST);
-    let lost = say(&mut network, &mut phone, later(5, 0xD1));
-    network.wait(pause);
-    let answered = say(&mut network, &mut phone, later(5, 0xC1));
-    let done = answer_update(&mut network, update(&answered.smf), Ok(Updated::default()));
-    done.assert_silent();
-    let mut log = network.wait(Duration::from_secs(GIVES_UP));
-    log.smf.retain(|message| *message != lost.smf[0]);
-    log.assert_silent();
-    assert_eq!(log.reported, []);
-    assert!(is_known(&network));
-    // Its late answer is not needed any more.
-    let log = answer_update(&mut network, update(&lost.smf), Ok(Updated::default()));
-    assert_eq!(log.reported, [Event::Ignored]);
-
-    // An answer to an earlier question says nothing about a later one.
-    let earlier = say(&mut network, &mut phone, later(5, 0xD1));
-    network.wait(Duration::from_secs(5));
-    say(&mut network, &mut phone, later(5, 0xC1));
-    network.wait(Duration::from_secs(5));
-    answer_update(&mut network, update(&earlier.smf), Ok(Updated::default()));
-    let log = network.wait(Duration::from_secs(GIVES_UP));
-    assert_eq!(log.reported[0], silent(5));
-    assert!(!is_known(&network));
-}
-
-/// The SMF may have forgotten one session and know the other, whichever it got first.
-#[test]
-fn an_answer_about_one_session_says_nothing_about_another() {
-    for (silent_one, other) in [(5, 6), (6, 5)] {
-        let (mut network, mut phone) = registered();
-        open(&mut network, &mut phone, 5, FIRST);
-        open(&mut network, &mut phone, 6, SECOND);
-        say(&mut network, &mut phone, later(silent_one, 0xD1));
-        network.wait(Duration::from_secs(5));
-        let answered = say(&mut network, &mut phone, later(other, 0xC1));
-        answer_update(&mut network, update(&answered.smf), Ok(Updated::default()));
-        let log = network.wait(Duration::from_secs(GIVES_UP - 5));
-        assert_eq!(log.reported[0], silent(silent_one));
-        assert_eq!(network.amf().data_sessions().count(), 1);
-    }
-}
-
 /// Such as the wish to release it. The phone forgets the session then (TS 24.501 §6.4.3.5).
 #[test]
 fn a_phone_gets_its_message_back() {
@@ -232,7 +177,6 @@ fn nothing_adds_up_if_an_smf_never_answers() {
         network.wait(SECOND_LONG);
         let of = sessions(&network);
         assert_eq!(of["questions"], serde_json::json!({}));
-        assert_eq!(of["updates"], serde_json::json!([]));
         assert_eq!(of["gone"], serde_json::json!({}));
         let mut saved = of.to_string();
         // Without the counters.

@@ -54,7 +54,6 @@ impl Amf {
             message,
             timer: ctx.set_timer(FIRST_PAUSE, Timer::Smf(id)),
             expiries: 0,
-            is_outdated: false,
         };
         self.sessions.asked(id, question);
         id
@@ -75,8 +74,7 @@ impl Amf {
     /// The question or the answer may be lost.
     ///
     /// If the SMF stays silent, the AMF does not know what it did, so the session ends on both sides.
-    /// The SMF learns it if it comes back, and the phone when it wants to use the session. If the SMF has
-    /// answered something later about the session, it knows it, so that the session stays.
+    /// The SMF learns it if it comes back, and the phone when it wants to use the session.
     pub(crate) fn smf_is_silent(&mut self, id: RequestId, ctx: &mut Ctx<'_, Self>) {
         let Some(question) = self.sessions.question(id) else {
             return;
@@ -99,7 +97,6 @@ impl Amf {
             smf,
             topic,
             message,
-            is_outdated,
             ..
         } = question.clone();
         match topic {
@@ -116,19 +113,14 @@ impl Amf {
             }
             Topic::Update(supi, session, context) => {
                 let owner = Owner { smf, context };
-                if !is_outdated && self.sessions.is_current(supi, session, owner) {
+                if self.sessions.is_current(supi, session, owner) {
                     ctx.emit(|| Event::SmfSilent { supi, session });
                     self.return_message(supi, session, message, ctx);
                     self.release_context(owner, ctx);
                 }
-                // As if the SMF had said that it does not have the session, or that this came too late.
-                let error = if is_outdated {
-                    nsmf::Error::TimedOutRequest
-                } else {
-                    nsmf::Error::ContextNotFound
-                };
+                // As if the SMF had said that it does not have the session.
                 let result = Err(UpdateError {
-                    error,
+                    error: nsmf::Error::ContextNotFound,
                     nas: None,
                     gnb: None,
                     recovery_time: self.recovery_time,
