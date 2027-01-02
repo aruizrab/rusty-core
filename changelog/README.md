@@ -11,6 +11,6 @@ If users need to know more about a change than the title of its pull request say
 - Write a list. Lines that belong to the entry above them start with two spaces.
 - Write links as in [CHANGELOG.md](../CHANGELOG.md), so without `../`. They do not work here, but in the changelog.
 - To change an entry that is not released yet, edit its file, or its text under `Unreleased` in the changelog. While
-  a branch `release/<version>` exists, first read [what may change](../docs/releasing.md#2-write-the-introduction).
+  a branch `release/<version>` exists, first read [what may change](../docs/releasing.md#1-write-the-introduction).
 
 [Preparing a release](../docs/releasing.md#version-and-changelog) moves the files into the changelog, sorted by name.

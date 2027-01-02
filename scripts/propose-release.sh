@@ -45,7 +45,7 @@ repository=https://github.com/aruizrab/rusty-core
   echo "**Merging this publishes v$version.** [GOVERNANCE.md]($repository/blob/main/GOVERNANCE.md#merging) says who may do that, and when."
   echo
   echo "1. Tap **Approve workflows to run** below, and wait until the checks have passed."
-  echo "2. Tap **Squash and merge**, and keep the title. After about half an hour the release is on the [releases page]($repository/releases)."
+  echo "2. Tap **Squash and merge**, and keep the title. After about 40 minutes the release is on the [releases page]($repository/releases)."
   echo
   echo "This pull request changes only the version, the changelog and the skill for AI agents, and a check compares it with what the scripts make. It follows \`$base\` by itself, so do not edit it. [How releases work]($repository/blob/main/docs/releasing.md)"
   echo
