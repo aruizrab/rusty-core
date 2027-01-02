@@ -3,7 +3,7 @@
 use rusty_core_gnb as gnb;
 use rusty_core_node::{EventId, EventKind, NodeId, RunEvent};
 use rusty_core_scenario::NamedStep;
-use rusty_core_setup::{Event, Limit, LimitEvent, Message, StepEvent, Timer};
+use rusty_core_setup::{Event, Limit, LimitEvent, Message, Repeated, StepEvent, Timer};
 use rusty_core_types::collections::{BTreeMap, BTreeSet};
 use rusty_core_ue as ue;
 
@@ -15,6 +15,9 @@ use super::open::Open;
 /// report of a phone that it misbehaves, or what the timeline said about a step that is a fault
 /// in another way. That one can have a label too. It only comes from
 /// causes, and never from what an event looks like.
+///
+/// What goes on by the clock ends the trail. Otherwise, everything that a node does would have the label of a message that
+/// came late once, until the end of the run.
 #[derive(Clone, Default)]
 pub(super) struct Labels {
     /// The names of the steps that do something that says so itself.
@@ -29,6 +32,10 @@ pub(super) struct Labels {
     told: BTreeMap<NodeId, u64>,
     /// What was said about steps that are faults, but do nothing that says so itself.
     steps: BTreeSet<u64>,
+    /// The names of the steps that give phones other traffic.
+    change_traffic: BTreeSet<String>,
+    /// Those of [`Self::steps`] with which such a step begins or goes on. The traffic is the fault then.
+    traffic: BTreeSet<u64>,
     /// What tells a phone to misbehave although that is no fault: the beginning of such a step, and
     /// the messages because of it that are under way.
     harmless: BTreeSet<u64>,
@@ -42,6 +49,9 @@ impl Labels {
         let shown = steps.iter().filter(|step| step.shows_itself);
         self.show_themselves
             .extend(shown.map(|step| step.name.clone()));
+        let change_traffic = steps.iter().filter(|step| step.changes_traffic);
+        self.change_traffic
+            .extend(change_traffic.map(|step| step.name.clone()));
     }
 
     /// The label of the next event. Has to see every event of a run, in their order. `from_limit` is that of the step
@@ -62,7 +72,15 @@ impl Labels {
                 of_step.or_else(|| self.pending.get(cause))
             }),
         };
-        let label = from_limit.or(label);
+        let label = from_limit.or(label).filter(|label| match &event.kind {
+            // What is due at once still belongs to what came late.
+            EventKind::TimerSet { at, timer } if *at > event.time => match timer.repeats() {
+                Some(Repeated::Traffic) => self.traffic.contains(label),
+                Some(Repeated::Upkeep) => false,
+                None => true,
+            },
+            _ => true,
+        });
         match &event.kind {
             // It is about a whole interval, and not only about its cause.
             EventKind::Reported(Event::Measured(_)) => return None,
@@ -121,7 +139,12 @@ impl Labels {
             (StepEvent::Undone(_), true) => _ = self.steps.insert(id),
             (StepEvent::Undone(_), false) => {}
             // It begins, or goes on.
-            (_, true) if !shows_itself => _ = self.steps.insert(id),
+            (_, true) if !shows_itself => {
+                self.steps.insert(id);
+                if self.change_traffic.contains(&name.step) {
+                    self.traffic.insert(id);
+                }
+            }
             (_, false) if shows_itself => _ = self.harmless.insert(id),
             _ => {}
         }

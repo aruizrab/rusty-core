@@ -1060,6 +1060,107 @@ stop: {{at: 1min}}
     }
 }
 
+/// What goes on by the clock is no part of a fault that came before it, or a short fault would have its label on nearly
+/// everything until the end.
+#[test]
+fn what_goes_on_by_the_clock_is_no_part_of_an_earlier_fault() {
+    let run = |faults: &str| {
+        let yaml = format!(
+            "
+format: 2
+seed: 7
+network: {{plmn: 999-70, slices: [\"1\"]}}
+radio: {{environment: urban_macro}}
+gnbs: {{town: {{id: 000001/24, tracking_area: \"000001\", inactivity_timer: 5s, position: {{x: 0, y: 0}}}}}}
+phones: {{}}
+groups:
+  g:
+    count: 3
+    first_supi: imsi-999700000001001
+    gnbs: [town]
+    area: {{from: {{x: 0, y: 0}}, to: {{x: 50, y: 50}}}}
+    open_session_after: 1s
+    traffic: {{ask: {{every: 1s, uplink: {{size: 1kB}}}}, push: {{every: 1s, downlink: {{size: 2kB}}}}}}
+timeline:
+  start: {{at: 1s, who: g, do: register}}
+  quiet: {{at: 70s, who: g, do: change_traffic, traffic: none}}
+  {faults}
+capture: {{interfaces: []}}
+stop: {{at: 80s}}
+"
+        );
+        rows(&record(&yaml, ()))
+    };
+    let late = run(
+        "radio: {at: 0s, for: 3s, who: {interface: radio}, do: delay, by: 200ms}
+  n3: {at: 0s, for: 3s, who: {interface: n3}, do: delay, by: 200ms}
+  n4: {at: 0s, for: 12s, who: {interface: n4}, do: delay, by: 20ms}",
+    );
+    let named = |name: &'static str| {
+        let rows = late.iter().filter(move |row| row["name"] == name);
+        rows.filter(|row: &&Value| row["kind"] == "timer_set" || row["kind"] == "reported")
+    };
+    let goes_on = ["Burst", "Push", "Inactivity", "Heartbeat", "Measurement"];
+    for name in goes_on
+        .into_iter()
+        .chain(["PeriodicUpdate", "BurstSent", "PhoneReleased"])
+    {
+        assert!(named(name).count() >= 3, "{name}");
+        // The trail is still there.
+        assert!(named(name).all(|row| row.get("cause").is_some()), "{name}");
+        let labelled = named(name).find(|row| row.get("label").is_some());
+        assert_eq!(labelled, None, "{name}");
+    }
+    // What a fault does to single messages, and what soon follows from that.
+    for name in ["Registered", "SessionOpened"] {
+        let labelled = named(name).filter(|row| row.get("label").is_some());
+        assert!(labelled.count() >= 3, "{name}");
+    }
+    let time = |row: &Value| row["time_ns"].as_u64().unwrap();
+    let last = late
+        .iter()
+        .filter(|row| row.get("label").is_some())
+        .map(time)
+        .max();
+    assert!(last.unwrap() < 20_000_000_000, "{last:?}");
+
+    // If the traffic is the fault, it has the label until the step is undone.
+    let flood = run(
+        "flood: {at: 20500ms, for: 10300ms, who: g, do: change_traffic, fault: true,
+    traffic: {ask: {every: 1s, uplink: {size: 9kB}}, push: {every: 1s, downlink: {size: 9kB}}}}",
+    );
+    let began = flood
+        .iter()
+        .find(|row| row["name"] == "Began" && row["data"]["step"] == "flood");
+    let began = began.unwrap()["id"].clone();
+    for name in ["Burst", "Push"] {
+        let set = flood
+            .iter()
+            .filter(|row| row["name"] == name && row["kind"] == "timer_set");
+        let (during, others): (Vec<_>, _) =
+            set.partition(|row| (20_500_000_000..30_800_000_000).contains(&time(row)));
+        assert!(during.len() >= 30, "{name}");
+        assert!(
+            during.iter().all(|row| row["label"] == began),
+            "{name} {during:?}"
+        );
+        let others: Vec<_> = others;
+        assert!(others.len() >= 100, "{name}");
+        let labelled = others.iter().find(|row| row.get("label").is_some());
+        assert_eq!(labelled, None, "{name}");
+    }
+    for name in ["Inactivity", "Heartbeat", "Measurement"] {
+        let set = flood
+            .iter()
+            .filter(|row| row["name"] == name && row["kind"] == "timer_set");
+        assert_eq!(
+            set.filter(|row| row.get("label").is_some()).count(),
+            0,
+            "{name}"
+        );
+    }
+}
+
 /// The same happens, but `fault: false` leaves no mark.
 #[test]
 fn a_fault_can_belong_to_the_plan() {
@@ -1130,6 +1231,12 @@ fn labels_follow_the_causes() {
                 let injected = (origin["kind"] == "fault").then_some(cause);
                 injected.or(misbehaves.get(&cause).copied()).or(label)
             });
+            // What goes on by the clock ends the trail, unless it is due at once.
+            let goes_on = row["kind"] == "timer_set"
+                && row["expires_ns"].as_u64() > row["time_ns"].as_u64()
+                && ["Burst", "Inactivity", "Heartbeat", "PeriodicUpdate"]
+                    .contains(&row["name"].as_str().unwrap());
+            let expected = expected.filter(|_| !goes_on);
             assert_eq!(row["label"].as_u64(), expected, "{row}");
             known.insert(id, (row, expected));
             if row["name"] == "Misbehaves" {

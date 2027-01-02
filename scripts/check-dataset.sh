@@ -110,7 +110,7 @@ nothing("a dropped message arrived", """FROM events AS arrived JOIN events AS dr
     ON dropped.name = 'Dropped' AND dropped.kind = 'fault'
     AND arrived.cause IN (dropped.id, dropped.cause) WHERE arrived.kind = 'received'""")
 
-# Every label is what docs/datasets.md says, from causes alone.
+# Every label is what docs/datasets.md says, from causes alone. What goes on by the clock has none, unless it is due at once.
 nothing("a label is wrong", """
     WITH misbehaves AS (SELECT id, cause FROM events WHERE name = 'Misbehaves'),
     before AS (SELECT event.id, max(misbehaves.id) AS source FROM events AS event
@@ -120,7 +120,11 @@ nothing("a label is wrong", """
     LEFT JOIN events AS cause ON cause.id = event.cause
     LEFT JOIN before ON before.id = event.id
     WHERE event.label IS DISTINCT FROM
-        CASE WHEN event.kind = 'measured' THEN NULL WHEN cause.kind = 'fault' THEN cause.id ELSE coalesce(before.source, cause.label) END""")
+        CASE WHEN event.kind = 'measured' THEN NULL
+            WHEN event.kind = 'timer_set' AND event.expires_ns > event.time_ns AND (event.name IN ('Burst', 'Push', 'Count',
+                'Inactivity', 'Rest', 'Heartbeat', 'Measurement', 'PeriodicUpdate', 'RestUpdate', 'Renew', 'Period', 'UsageTime')
+                OR event.name = 'Silence' AND event.node = 'upf') THEN NULL
+            WHEN cause.kind = 'fault' THEN cause.id ELSE coalesce(before.source, cause.label) END""")
 
 
 def tshark(capture, *arguments):

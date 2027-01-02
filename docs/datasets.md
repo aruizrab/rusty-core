@@ -623,6 +623,19 @@ message of a phone that misbehaves. Follow it to find all of them.
 A [measurement](#measurements) has no label, because it is about more than the event that is its
 cause.
 
+**What goes on by the clock has no label either**, because it would go on without the fault too. Otherwise, one message that
+came late at the start would leave its label on all traffic until the end. So the `timer_set` row for the next time has no
+label, and neither has what follows from that. Its `cause` still leads back to what began it. These timers are meant:
+
+- the traffic of a phone: its next burst (`Burst`), that of a server (`Push`), and `Count`. If a `change_traffic` with
+  `fault: true` gives a phone its traffic, that is the fault, and has the label of the step until it is undone. But if the
+  phone loses its data session meanwhile, what it sends in the next one has no label
+- what nodes do again and again: `Heartbeat`, `Measurement`, `PeriodicUpdate`, `RestUpdate`, `Renew`, `Period`, and the looks
+  whether something has been quiet or has lasted for too long (`Inactivity`, `Rest`, `Silence` of a UPF, `UsageTime`). So if a
+  gNB lets a quiet phone go, that has no label
+
+What is due at once keeps its label, such as a burst of a server that is overdue because its order came late.
+
 A label also marks what would have followed without it, such as
 the answer to a message that was only late. It misses what has no such trail:
 

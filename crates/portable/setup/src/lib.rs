@@ -52,7 +52,7 @@ pub use limits::{CellLimits, Limit, LimitEvent, LinkKind, LinkLimits, NetworkLim
 pub use live::{LiveCore, outside_address, outside_name};
 pub use measurements::{Measured, Measurement, Part};
 pub use memory::{describe_size, memory, memory_besides, memory_of, named_phones};
-pub use nodes::{AnyNode, Event, Message, Timer};
+pub use nodes::{AnyNode, Event, Message, Repeated, Timer};
 pub use outcome::{Totals, cut_short};
 pub use simulation::{Network, SetupError, Simulation, phone_supi, signaling_address};
 pub use subscribers::subscribers;

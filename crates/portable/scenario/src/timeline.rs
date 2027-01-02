@@ -285,6 +285,10 @@ pub enum RateChange {
 /// How the recording of a run calls a step.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a question of its own, and all combinations can occur"
+)]
 pub struct NamedStep {
     /// Its name in the scenario.
     pub name: String,
@@ -299,6 +303,8 @@ pub struct NamedStep {
     pub rates: Option<RateChange>,
     /// As [`Step::interferes`], but not if it changes a limit.
     pub interferes: bool,
+    /// Whether it gives phones other traffic.
+    pub changes_traffic: bool,
 }
 
 impl Step {
@@ -429,6 +435,13 @@ impl Scenario {
             },
             rates: step.sets_rate(),
             interferes: step.interferes() && !matches!(step.what, What::ChangeLimits(_)),
+            changes_traffic: matches!(
+                step.what,
+                What::Phones {
+                    action: Action::ChangeTraffic(_) | Action::Behave(_),
+                    ..
+                }
+            ),
             shows_itself: match step.what {
                 What::Phones {
                     action: Action::Misbehave(_),
