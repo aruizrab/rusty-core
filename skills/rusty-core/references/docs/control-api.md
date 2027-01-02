@@ -4,7 +4,7 @@
 let them play and pause, record them, and read the state of each node and every event while it happens. The API is the same over gRPC and REST.
 
 **It can still change with every release.** What it will do in the end is in the
-[goals](https://github.com/aruizrab/rusty-core/blob/v0.9.0/docs/goals.md#a-live-core-runs-in-the-browser).
+[goals](https://github.com/aruizrab/rusty-core/blob/v0.10.0/docs/goals.md#a-live-core-runs-in-the-browser).
 
 ## Try it
 
@@ -232,7 +232,7 @@ starts again, a phone that sends nonsense. These also tell something:
 ### Command line
 
 `rusty-core call` makes any of these calls, on any core that you have the token of. It knows them from the definition, so
-`rusty-core call --help` lists them all, and `rusty-core call step --help` explains one with its fields:
+`rusty-core call --help` lists them all, and `rusty-core call step --help` explains one with its fields and its answer:
 
 ```sh
 (umask 077 && cat >token)      # Paste the token here, then Enter and Ctrl+D. Or use a token_file, see below.
