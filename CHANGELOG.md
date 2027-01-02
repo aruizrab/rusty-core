@@ -8,6 +8,40 @@ says how a new section is made.
 
 ## [Unreleased]
 
+One line gives a network [ready-made limits](docs/presets.md#ready-made-limits): those of a stadium, of a normal day, or of a core on a
+small computer. A short fault no longer leaves its [label](docs/datasets.md#labels) on ordinary traffic until the end of the run. And the core
+waits longer for a busy UPF before it [takes it for dead](docs/scenarios.md#functions-that-ask-others-to-hold-back), so more data
+sessions stay open in most cases.
+
+**If you used 0.11.0:**
+
+- **If you train on `label`, make datasets with faults or misbehaving phones again.** After a short fault, ordinary traffic and other things that
+  go on by the clock could keep its label until the end of the run, in 0.11.0 and every version before.
+  Only the column `label` was wrong. This lists the recordings in `runs`, also those of `batch`, that can be concerned:
+
+  ```sql
+  SELECT DISTINCT filename FROM read_parquet('runs/**/events.parquet', filename = true)
+  WHERE label IS NOT NULL AND (name = 'TrafficChanged' OR kind = 'timer_set' AND name IN ('Burst', 'Push', 'Count',
+    'Inactivity', 'Heartbeat', 'Measurement', 'PeriodicUpdate', 'RestUpdate', 'Renew', 'Rest', 'Period', 'Silence', 'UsageTime'));
+  ```
+
+- **Files with `time` or `times` for a UPF, an SMF or an AMF,** or a slow link for `n4` or `sbi`, also in a `change_limits` step: some
+  datasets are worth making again. When one of these was very busy, the core could end data sessions although the UPF and the SMF still worked,
+  even all of a UPF at once. That happened in 0.10.0 and before too. This lists the
+  recordings in which the core gave up a UPF or an SMF, for this reason or because it was really gone:
+
+  ```sql
+  SELECT DISTINCT filename FROM read_parquet('runs/**/events.parquet', filename = true)
+  WHERE kind = 'reported' AND name IN ('AssociationLost', 'SmfSilent');
+  ```
+
+  Not each of them gets better: a UPF that is far too slow is still lost, only later, and then fewer data sessions can be open than before.
+- **Files in which messages on `n4` or `sbi` get lost or come late,** for example by a fault, can give another result, because the core waits longer for an
+  answer. Don't mix recordings that you have with new ones.
+- **Snapshots** that 0.11.0 saved cannot be restored.
+
+Everything that is new or different:
+
 ## [0.11.0] - 2027-01-02
 
 A core function that has more to do than it can now defends itself as 3GPP describes: it
