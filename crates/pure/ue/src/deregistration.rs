@@ -81,6 +81,8 @@ impl Phone {
         let known = match state {
             State::Deregistered(mut deregistered) => {
                 deregistered.stop_waiting(ctx);
+                // As if it left now. Otherwise it would depend on the last registration what it asks for next.
+                self.slices.left();
                 ctx.emit(|| Event::NothingToLeave);
                 return State::Deregistered(deregistered);
             }

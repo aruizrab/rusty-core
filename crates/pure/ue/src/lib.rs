@@ -28,7 +28,8 @@
 //! After most failures, the phone tries again by itself: up to five times with ten
 //! seconds in between, and then again after twelve minutes (TS 24.501 §5.5.1.2.7). It
 //! keeps its keys and its temporary identity until the fifth failure. It stops if the
-//! network told it to, or did not prove that it is genuine.
+//! network told it to, or did not prove that it is genuine. If a slice that it asks for is not
+//! available in its area and it gets no other, it tries again every twelve minutes.
 //!
 //! Anyone can refuse a phone in a message without protection. Then the phone stops too, but
 //! tries again after 30 to 60 minutes. Only after ten such refusals that are about its SIM or
@@ -916,10 +917,7 @@ impl Phone {
         }
         self.advance(ctx, |phone, state, ctx| match (state, timer) {
             (State::Deregistered(deregistered), Timer::ShortPause | Timer::LongPause) => {
-                if timer == Timer::LongPause {
-                    phone.reset_attempts(ctx);
-                }
-                phone.register(deregistered.known, ctx)
+                phone.register_after_pause(deregistered.known, timer, ctx)
             }
             (state, Timer::Refusal) => {
                 phone.refusals.expired();
