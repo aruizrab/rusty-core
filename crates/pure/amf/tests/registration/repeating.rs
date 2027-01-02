@@ -155,6 +155,23 @@ fn a_session_stays_if_its_smf_answers_a_later_question() {
     assert!(!is_known(&network));
 }
 
+/// The SMF may have forgotten one session and know the other, whichever it got first.
+#[test]
+fn an_answer_about_one_session_says_nothing_about_another() {
+    for (silent_one, other) in [(5, 6), (6, 5)] {
+        let (mut network, mut phone) = registered();
+        open(&mut network, &mut phone, 5, FIRST);
+        open(&mut network, &mut phone, 6, SECOND);
+        say(&mut network, &mut phone, later(silent_one, 0xD1));
+        network.wait(Duration::from_secs(5));
+        let answered = say(&mut network, &mut phone, later(other, 0xC1));
+        answer_update(&mut network, update(&answered.smf), Ok(Updated::default()));
+        let log = network.wait(Duration::from_secs(GIVES_UP - 5));
+        assert_eq!(log.reported[0], silent(silent_one));
+        assert_eq!(network.amf().data_sessions().count(), 1);
+    }
+}
+
 /// Such as the wish to release it. The phone forgets the session then (TS 24.501 §6.4.3.5).
 #[test]
 fn a_phone_gets_its_message_back() {
@@ -200,9 +217,13 @@ fn nothing_adds_up_if_an_smf_never_answers() {
         assert_eq!(of["questions"].as_object().unwrap().len(), 2);
         assert_eq!(of["gone"].as_object().unwrap().len(), 1);
         // The end of the second session is repeated once the AMF has given it up.
-        network.wait(Duration::from_secs(GIVES_UP + 510));
+        network.wait(Duration::from_secs(GIVES_UP + 509));
+        let of = sessions(&network);
+        assert_eq!(of["questions"].as_object().unwrap().len(), 1);
+        network.wait(SECOND_LONG);
         let of = sessions(&network);
         assert_eq!(of["questions"], serde_json::json!({}));
+        assert_eq!(of["repeated"], serde_json::json!([]));
         assert_eq!(of["gone"], serde_json::json!({}));
         let mut saved = of.to_string();
         // Without the counters.

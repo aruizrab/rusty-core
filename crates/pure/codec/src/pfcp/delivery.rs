@@ -13,7 +13,7 @@ use alloc::{collections::VecDeque, vec::Vec};
 use core::time::Duration;
 
 use rusty_core_node::{Ctx, HideKeys, Node, NodeId, Time, TimerId};
-use rusty_core_types::collections::{BTreeMap, btree_map::Entry};
+use rusty_core_types::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::{Body, DecodeError, EncodeError, Header, Message, Received, Seid, messages};
@@ -80,20 +80,11 @@ pub struct Delivery<P> {
     next_sequence: u32,
     /// Requests without an answer, by sequence number.
     requests: BTreeMap<u32, Request<P>>,
-    /// The peers that have not answered all of these requests.
+    /// When each peer last answered any of them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    busy: BTreeMap<NodeId, Busy>,
+    answered: BTreeMap<NodeId, Time>,
     /// Answers for copies of requests, by peer.
     answers: BTreeMap<NodeId, Answers>,
-}
-
-/// A peer that has requests to answer.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-struct Busy {
-    /// How many.
-    with: usize,
-    /// When it last answered another one.
-    answered: Option<Time>,
 }
 
 /// The last answers to one peer.
@@ -177,7 +168,7 @@ impl<P> Default for Delivery<P> {
         Self {
             next_sequence: 0,
             requests: BTreeMap::new(),
-            busy: BTreeMap::new(),
+            answered: BTreeMap::new(),
             answers: BTreeMap::new(),
         }
     }
@@ -229,7 +220,6 @@ impl<P> Delivery<P> {
             timer: ctx.set_timer(ANSWER_TIMEOUT, Unanswered(sequence).into()),
         };
         self.requests.insert(sequence, request);
-        self.busy.entry(to).or_default().with += 1;
         Ok(())
     }
 
@@ -251,27 +241,14 @@ impl<P> Delivery<P> {
             return None;
         }
         let now = ctx.now();
-        let last = self.busy.get(&request.to).and_then(|busy| busy.answered);
-        let is_busy = last.is_some_and(|last| now.since(last) < LONGEST_PAUSE);
+        let last = self.answered.get(&request.to);
+        let is_busy = last.is_some_and(|&last| now.since(last) < LONGEST_PAUSE);
         if is_busy && now.since(request.since) < BUSY_FOR {
             request.timer = ctx.set_timer(LONGEST_PAUSE, timer.into());
             return None;
         }
         let request = self.requests.remove(&sequence)?;
-        self.has_less(request.to, None);
         Some((request.to, request.purpose))
-    }
-
-    /// One request less waits for this peer, because of an answer at this time or without one.
-    fn has_less(&mut self, peer: NodeId, answered: Option<Time>) {
-        if let Entry::Occupied(mut entry) = self.busy.entry(peer) {
-            let busy = entry.get_mut();
-            busy.with = busy.with.saturating_sub(1);
-            busy.answered = answered.or(busy.answered);
-            if busy.with == 0 {
-                entry.remove();
-            }
-        }
     }
 
     /// Whether a request with such a purpose has no answer yet.
@@ -283,7 +260,6 @@ impl<P> Delivery<P> {
 
     /// Stops waiting for any answer of a peer. An answer that still comes is discarded.
     pub fn give_up<N: Endpoint>(&mut self, peer: NodeId, ctx: &mut Ctx<'_, N>) {
-        self.busy.remove(&peer);
         self.requests.retain(|_, request| {
             let keep = request.to != peer;
             if !keep {
@@ -350,9 +326,10 @@ impl<P> Delivery<P> {
             response.map_or(Arrival::Discarded, Arrival::Unasked)
         };
         let Some(request) = self.requests.get(&sequence) else {
-            // It may answer a copy of a request that it has answered already. That shows too that it works.
-            if let Some(busy) = self.busy.get_mut(&from) {
-                busy.answered = Some(ctx.now());
+            // It may answer a copy of a request that it has answered already. That shows too that it works. A
+            // stranger has answered nothing before.
+            if let Some(last) = self.answered.get_mut(&from) {
+                *last = ctx.now();
             }
             return unasked(response);
         };
@@ -370,7 +347,7 @@ impl<P> Delivery<P> {
         };
         // One that cannot be read ends the request too (TS 29.244 §7.6.1).
         ctx.cancel_timer(request.timer);
-        self.has_less(from, Some(ctx.now()));
+        self.answered.insert(from, ctx.now());
         let result = match response.map(|received| received.message.body) {
             Ok(Body::VersionNotSupportedResponse(_)) => Err(Failure::Version),
             Ok(body) => Ok(body),

@@ -100,7 +100,7 @@ pub(crate) struct Sessions {
     /// have one, so it takes no memory for the others.
     failed_at: BTreeMap<Supi, SmallMap<PduSessionId, NodeId>>,
     questions: BTreeMap<RequestId, Question>,
-    /// Those about sessions of an SMF that had to be repeated, and are not outdated.
+    /// Those about sessions of an SMF that had to be repeated, to find the outdated ones quickly.
     repeated: BTreeSet<(Owner, RequestId)>,
     /// Contexts that are gone already, although the SMF has not named them yet, by the question that
     /// it may answer with one of them.
@@ -258,7 +258,7 @@ impl Sessions {
 
     /// The SMF did not answer this question in time.
     pub(crate) fn was_repeated(&mut self, id: RequestId) {
-        let question = self.questions.get(&id).filter(|asked| !asked.is_outdated);
+        let question = self.questions.get(&id);
         let owner = question.and_then(Question::owner);
         self.repeated.extend(owner.map(|owner| (owner, id)));
     }
@@ -267,15 +267,11 @@ impl Sessions {
     pub(crate) fn answered(&mut self, smf: NodeId, id: RequestId) -> Option<Question> {
         self.questions.get(&id).filter(|asked| asked.smf == smf)?;
         let answered = self.questions.remove(&id)?;
-        if let Some(owner) = answered.owner()
-            && !self.repeated.is_empty()
-        {
+        if let Some(owner) = answered.owner() {
             self.repeated.remove(&(owner, id));
             let earlier = self.repeated.range(..(owner, id)).rev();
-            let earlier = earlier.take_while(|(of, _)| *of == owner).copied();
-            for earlier in earlier.collect::<Vec<_>>() {
-                self.repeated.remove(&earlier);
-                if let Some(question) = self.questions.get_mut(&earlier.1) {
+            for (_, earlier) in earlier.take_while(|(of, _)| *of == owner) {
+                if let Some(question) = self.questions.get_mut(earlier) {
                     question.is_outdated = true;
                 }
             }
