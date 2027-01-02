@@ -8,6 +8,39 @@ says how a new section is made.
 
 ## [Unreleased]
 
+Phones can live a day: with [habits](docs/scenarios.md#habits) they rest, browse and stream in turns, also by the time of day, and five new
+[presets](docs/presets.md) of people, watches and cars already do. A gNB can [get weaker](docs/scenarios.md#gnbs-that-get-weaker) for a while, so that
+phones at its edge go to another one or lose their network. A [slice can be full](docs/scenarios.md#slices-that-are-full), and a contract can
+limit how fast a phone is [in each slice](docs/scenarios.md#contracts). With [`scale`](docs/scenarios.md#limits-of-the-network), a run with
+few phones shows what happens to a big place. And [every command explains itself](docs/command-line.md#what-each-command-says) with `--help`.
+
+**If you used 0.9.0:**
+
+- **Scenario files** stay in `format: 2`, but the same file can give another result than before. Above all, look at these:
+  - **Files with the section `radio`.** A phone only uses a gNB now that it hears well enough. So a phone that is far away, or behind something, can have no network, or
+    lose it for a moment on its way from one gNB to the next. With the usual `power`, this can already happen at 400 m in
+    `urban_macro` and at 300 m in `urban_micro`, and it happens more often farther away.
+    It depends on the seed, so look at every run and not at one for each file. An exit code of 0 is not enough, and `batch` does not
+    say it. The event tables have rows named `NoCell` and `RadioLinkFailed` for it, which 0.9.0 wrote only if a gNB was off.
+    This counts them for each recording in `runs`:
+
+    ```sql
+    SELECT filename, count(*) FROM read_parquet('runs/*/events.parquet', filename = true)
+    WHERE kind = 'reported' AND name IN ('NoCell', 'RadioLinkFailed') GROUP BY ALL;
+    ```
+
+  - **Files in which phones have no gNB for a while,** because of this or because a gNB fails. A phone drops a ping or a burst now
+    that it could not send within 1.5 seconds. Before, it sent up to 32 of them late. So steps with `when` can begin at another time there, or not
+    at all.
+
+  The entries with **Changed** below say what else to look for, and what you can do.
+- **Programs that read the event tables:** the columns stay the same. But some events have other content in `data`, for example
+  `ChangeTraffic` and `FlowRefused`, and files with `radio` can have new rows, for example of a timer `Silence`.
+- **Snapshots** that 0.9.0 saved cannot be restored.
+- **Web pages with the core** need more files than before. Serve the [whole directory](docs/browser.md) that the build makes.
+
+Everything that is new or different:
+
 ## [0.9.0] - 2027-01-01
 
 A full cell sends [what is more important first](docs/scenarios.md#who-goes-first-in-a-full-cell), such as calls before downloads, and
