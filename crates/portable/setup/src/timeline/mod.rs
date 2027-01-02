@@ -327,7 +327,8 @@ pub(crate) struct Timeline {
     /// When a gNB last started that was off.
     #[serde(default)]
     started_at: BTreeMap<NodeId, Time>,
-    /// The gNBs that phones do not hear any more from this moment on, or hear again, with the event.
+    /// The gNBs that phones do not hear any more from this moment on, or hear again, or that begin to let them go, with the
+    /// event.
     #[serde(default)]
     news: BTreeMap<NodeId, EventId>,
 }
@@ -1944,6 +1945,7 @@ impl Timeline {
                 self.started_at.insert(gnb, now);
                 return;
             }
+            EventKind::Reported(Event::Gnb(gnb::Event::SwitchingOff)) => event.id,
             EventKind::Reported(Event::Gnb(gnb::Event::SetupComplete { .. })) => {
                 let Some(started) = self.starting_gnbs.remove(&gnb) else {
                     return;
@@ -1982,6 +1984,11 @@ impl Timeline {
                 if let Some(&cause) = news.get(&gnb)
                     && !self.starting_gnbs.contains_key(&gnb)
                 {
+                    if self.is_leaving(gnb) {
+                        // It is still there, and tells the phones itself.
+                        expected.loses_gnb(id, self.now);
+                        continue;
+                    }
                     let signal = if self.off.contains(&gnb) {
                         Downlink::Silence
                     } else {
@@ -2070,8 +2077,13 @@ impl Timeline {
         let contact = Contact {
             asks_at_once: state.is_some_and(|state| state.asks_at_once()),
             has_to_be_called: state.is_none_or(|state| state.is_resting() || !state.asks_at_once()),
+            is_busy: state.is_some_and(|state| state.is_busy()),
             reach,
         };
+        if let Order::Phone(Command::Vanish { .. }) = order {
+            let waiting = state.map_or(0, |state| state.waiting_pings());
+            expected.absences.forgets_pings(phone, waiting, self.now);
+        }
         expected.told((self.now, is_reaction), (phone, contact), order);
         if let Some(command) = order.for_phone() {
             self.due.push_back(Due::Told {

@@ -1,17 +1,21 @@
 //! When phones heard no gNB, and what they missed because of that.
 
+use std::time::Duration;
+
 use rusty_core_node::{NodeId, Time};
 use rusty_core_types::collections::BTreeMap;
 use rusty_core_ue::PING_TIMEOUT;
 use serde::{Deserialize, Serialize};
+
+/// How long a phone may need to do what it was told before. An answer that got lost can take 16 s (T3580, TS 24.501
+/// §10.3), and the next attempt follows up to 10 s later (T3511, §10.2). The rest is for what follows then. Our choice.
+const CATCHES_UP_WITHIN: Duration = Duration::from_secs(30);
 
 /// The phones that heard no gNB at some time.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Absences {
     /// Until when that was, the last time. `None` if it goes on.
     until: BTreeMap<NodeId, Option<Time>>,
-    /// When those last registered without being told to shortly before.
-    caught_up: BTreeMap<NodeId, Time>,
     /// Those that may still lack what they were told to do meanwhile, with the moment in which they were told to register
     /// while they heard a gNB. Then that is over, as soon as they have dropped everything.
     behind: BTreeMap<NodeId, Option<Time>>,
@@ -25,18 +29,11 @@ impl Absences {
         self.behind.insert(phone, None);
     }
 
-    /// Also if it only lost its connection, and may hear another gNB at once.
+    /// Also if it only lost its connection, and may hear another gNB at once. And if its gNB is about to go, goes, or is on
+    /// again, whether the phone notices or not.
     pub(crate) fn end(&mut self, phone: NodeId, now: Time) {
         self.until.insert(phone, Some(now));
         self.behind.insert(phone, None);
-    }
-
-    /// A gNB of the phone goes off or is on again. That can be over before the phone notices, and still cost it an answer.
-    pub(crate) fn blinks(&mut self, phone: NodeId, now: Time) {
-        // It may hear none since longer.
-        if self.until.get(&phone) != Some(&None) {
-            self.end(phone, now);
-        }
     }
 
     /// The phone is told to register, and hears a gNB.
@@ -56,27 +53,19 @@ impl Absences {
         self.until.contains_key(&phone)
     }
 
-    /// The phone could register, perhaps long after the last one, because it waits after it tried in vain.
-    pub(crate) fn registered(&mut self, phone: NodeId, now: Time) {
-        if self.had_one(phone) {
-            self.caught_up.insert(phone, now);
-        }
-    }
-
-    /// When the phone last began to do what it could not do during the last one. `None` if that goes on, or if there
-    /// was none.
-    pub(crate) fn catches_up_since(&self, phone: NodeId) -> Option<Time> {
-        let end = self.until.get(&phone).copied().flatten()?;
-        let registered = self.caught_up.get(&phone).copied();
-        Some(registered.map_or(end, |registered| registered.max(end)))
-    }
-
     /// A ping of the phone had no answer, or could not be sent.
     pub(crate) fn ping_failed(&mut self, phone: NodeId, is_sent: bool, now: Time) {
         // Its data session can open long after the last one. Whether it is open at the end is checked.
         let is_too_early = !is_sent && self.is_behind(phone, now);
         if is_too_early || self.was_away_lately(phone, now) {
             *self.pings.entry(phone).or_default() += 1;
+        }
+    }
+
+    /// The phone vanishes, and forgets the pings that could still get an answer.
+    pub(crate) fn forgets_pings(&mut self, phone: NodeId, waiting: usize, now: Time) {
+        if waiting > 0 && self.was_away_lately(phone, now) {
+            *self.pings.entry(phone).or_default() += waiting as u64;
         }
     }
 
@@ -89,6 +78,12 @@ impl Absences {
             0
         };
         excused + under_way as u64
+    }
+
+    /// Whether the phone may not be done yet with what it was told before the last one.
+    pub(crate) fn may_catch_up(&self, phone: NodeId, now: Time) -> bool {
+        let until = self.until.get(&phone);
+        until.is_some_and(|until| until.is_none_or(|until| until.after(CATCHES_UP_WITHIN) >= now))
     }
 
     /// Whether the phone heard no gNB at some time while a ping was under way that is given up now, or up to ten seconds

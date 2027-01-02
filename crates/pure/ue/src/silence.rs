@@ -4,6 +4,10 @@
 //! measures. But whoever switches the gNB off tells the phones that use it ([`Downlink::Silence`]), because no message can say so, and the same when it is on again
 //! ([`Downlink::Signal`]). All others see it when they look for a gNB.
 //!
+//! A phone that asks for a connection then has nobody to answer it, so its attempt ends at once (TS 38.331 §5.3.3.6 and
+//! §5.3.13.6), also if the gNB was off for so short a time that the phone only hears that it is on again. It still wants
+//! what it asked for. Nothing that the gNB sent before counts any more.
+//!
 //! A phone with a connection waits for T310 and then gives it up (TS 38.331 §5.3.10.3). A real one would
 //! look for another gNB at once and ask that to go on with the connection (§5.3.7). This one asks for a
 //! new connection when it needs one, as after a handover that failed. The time that it takes to count bad
@@ -19,7 +23,10 @@ use core::time::Duration;
 
 use rusty_core_node::NodeId;
 
-use crate::{Ctx, Downlink, Event, Message, Phone, Reach, State, Timer, Uplink};
+use crate::{
+    Ctx, Departure, Downlink, Event, Failure, Message, Phone, Reach, State, Timer, Uplink,
+    deregistration::gone,
+};
 
 /// T310. The value that applies if a gNB names none (TS 38.331 §9.2.3).
 const T310: Duration = Duration::from_secs(1);
@@ -58,6 +65,7 @@ impl Phone {
             return;
         }
         if self.gnb == gnb {
+            self.stop_connecting(ctx);
             self.loses_signal(ctx);
         } else {
             self.lose_second(ctx);
@@ -89,6 +97,7 @@ impl Phone {
         if self.gnb == gnb && !ctx.is_silent(gnb) {
             // The gNB does not know who listens.
             self.listening = None;
+            self.stop_connecting(ctx);
             // It can have got weaker while it was off.
             self.look_again(ctx);
             if self.has_weak_gnb() {
@@ -96,10 +105,30 @@ impl Phone {
             }
             self.hears_its_gnb(ctx);
             self.find_cell(ctx);
-            // T302 does not last longer than the cell in which it began (TS 38.331 §7.1.1).
-            if matches!(self.reach, Reach::Full(_)) {
-                self.try_again(ctx);
-            }
+            self.try_again(ctx);
+        }
+    }
+
+    /// The gNB has gone off, and is perhaps on again. Whatever the phone asked it is over (T300 and T319, TS 38.331 §7.1.1).
+    /// The same is true if the gNB turned it away (T302), for which [`Self::try_again`] is enough.
+    fn stop_connecting(&mut self, ctx: &mut Ctx<'_>) {
+        if self.is_resting() && !self.rests_quietly() {
+            self.not_resumed(ctx);
+        } else if self.attempt.is_unanswered {
+            self.attempt.is_unanswered = false;
+            self.attempt.drops(self.gnb);
+            self.advance(ctx, |phone, state, ctx| match state {
+                State::Registering(registration) => {
+                    phone.fail(registration, Failure::ConnectionLost, ctx)
+                }
+                State::Registered(mut registered) if !registered.connected => {
+                    registered.postpone_service(ctx);
+                    State::Registered(phone.disconnected(registered, ctx))
+                }
+                // TS 24.501 §5.5.2.2.6 a.
+                State::Leaving(leaving) => gone(leaving.end(ctx), Departure::Wanted, ctx),
+                other => other,
+            });
         }
     }
 
@@ -145,9 +174,7 @@ impl Phone {
             self.lose_cell(ctx);
             return;
         }
-        if matches!(self.reach, Reach::Full(_)) {
-            self.try_again(ctx);
-        }
+        self.try_again(ctx);
         self.check_area(ctx);
         self.may_have_left(ctx);
     }

@@ -142,6 +142,8 @@ pub(crate) struct Contact {
     pub(crate) asks_at_once: bool,
     /// Whether the network has to call it first, because it has no connection or rests.
     pub(crate) has_to_be_called: bool,
+    /// Whether it still does something that it was told.
+    pub(crate) is_busy: bool,
     pub(crate) reach: Reach,
 }
 
@@ -416,14 +418,12 @@ impl Expected {
             // It sends the ping when it hears a gNB again, if that is soon. If not, the absence excuses it.
             return false;
         }
-        let back = self.absences.catches_up_since(node);
-        // If it lost the gNB while it registered, it tries again only after ten seconds.
+        // If it lost the gNB while it did what it was told, it tries again only after a while. Then this meets that.
         let is_late = self.absences.is_behind(node, now)
             && self.registered.contains(&node)
-            && contact.reach == Reach::Near
+            && contact.is_busy
             && !matches!(order, Order::Phone(Command::Register));
-        if is_late || back.is_some_and(|back| self.settling.may_go_on(back, now)) {
-            // With delays, it is still busy with what it wanted to do while it was away.
+        if is_late {
             self.expect_anything(node);
             return true;
         }
@@ -544,10 +544,19 @@ impl Expected {
         self.uncounted_traffic.insert(phone);
     }
 
-    /// A gNB of this phone goes off or is on again. Nobody can say how many packets that costs. Pings without an answer
-    /// are excused only for some time.
+    /// A gNB of this phone is about to go and may let it go, is off, or is on again. The phone goes on with what it was
+    /// told, but may not hear what the core does in this moment.
+    pub(crate) fn loses_gnb(&mut self, phone: NodeId, now: Time) {
+        self.absences.end(phone, now);
+        let changed = self.changed_by_core.get(&phone);
+        if changed.is_some_and(|&changed| self.settling.may_go_on(changed, now)) {
+            self.interrupt(phone);
+        }
+    }
+
+    /// The same, and nobody can say how many packets that costs.
     pub(crate) fn gnb_comes_or_goes(&mut self, phone: NodeId, now: Time) {
-        self.absences.blinks(phone, now);
+        self.loses_gnb(phone, now);
         self.uncounted_traffic.insert(phone);
     }
 
@@ -561,15 +570,6 @@ impl Expected {
     pub(crate) fn loses_link(&mut self, phone: NodeId, now: Time) {
         self.uncounted_traffic.insert(phone);
         self.absences.end(phone, now);
-    }
-
-    /// The phone has registered.
-    pub(crate) fn registered(&mut self, phone: NodeId, now: Time) {
-        let told = self.told_lately.get(&phone);
-        let is_told = told.is_some_and(|told| self.settling.may_go_on(told.time, now));
-        if !is_told && !self.settling.within().is_zero() {
-            self.absences.registered(phone, now);
-        }
     }
 
     /// Whether the phone may still be in the middle of something, because messages need time, so that nobody can
@@ -785,6 +785,7 @@ mod tests {
     const CONTACT: Contact = Contact {
         asks_at_once: true,
         has_to_be_called: false,
+        is_busy: false,
         reach: Reach::Registered,
     };
 
@@ -828,6 +829,7 @@ mod tests {
     fn a_phone_that_registers_late_is_open() {
         let late = Contact {
             reach: Reach::Near,
+            is_busy: true,
             ..CONTACT
         };
         let close = || Command::CloseSession(session());

@@ -47,8 +47,11 @@ A run fails if, at the end:
 Nobody can say how it ends for a phone that reached a gNB, even if that turned it away, and then heard none that it may use. So this does not fail the
 run:
 
-- that it is not registered or has no data session at the end, if it is out of range then, or was less than 20 seconds before and still has to register anew, or if a step told it something else than a
-  ping while it was. That stays so if it was switched off and on again meanwhile, and
+- that it is not registered, or has other data sessions than it should, if it is out of range at the end, or was less than 30
+  seconds before and still registers or opens or closes sessions. A phone whose gNB was [switched off](#gnbs-that-come-and-go)
+  has the same 30 seconds;
+- the same, if a step told it something else than a ping while it was out of range, or while it still did such things
+  afterwards. That stays so if it was switched off and on again meanwhile, and
   until a step makes it `register` again. Until then, whatever later steps do to its sessions does not fail the run either;
 - that it did not hear what the network ended, if it was out of range some time before and had no active connection then;
 - pings without an answer that were under way at that time, and those that were sent up to 10 seconds after it, because the
@@ -970,16 +973,20 @@ gNBs are on from the start, unless they have `on_at_start: false`. `for` undoes 
   the gNB waits for 100 ms more, so that they get what it sent last. If the AMF does not answer, or a phone that rests
   does not hear the call, it waits for 5 seconds, and then for the same 100 ms. Then it is off, and the AMF knows that
   at once. All these times are our choice.
-- **A data session that the core still sets up then** fails, because the gNB takes none any more. The phone asks again once it is
-  connected.
+- **What a phone asks for around that time can take longer.** The gNB takes no new data sessions while it lets its phones go,
+  and what is on its way to a gNB that is off gets lost. The phone still wants it, and asks again once it is connected,
+  often at once, but after up to 30 seconds if an answer got lost (T3580 and T3511, TS 24.501 §10.2 and §10.3). Only a
+  phone that wanted to close a session can still have it, and one that wanted to leave is gone.
 - **Phones look for another gNB at once**, and connect there if they still have something to send. Without one they report `NoCell`,
   stay registered and wait, as after a failure. They have no connection then, so a phone that `network_deregister` removes
   before it connects again [does not learn of it](#run) and can register again by itself.
 - **The gNB does not hand phones over first**, as a real one may (TS 38.300 §15.4.2.1), and does not tell its neighbors. Some
   packets on their way get lost.
 - **It is no fault**: `sim` still checks at the end that phones have what the steps promise. It leaves out what nobody can
-  say, such as pings that got lost then, phones that hear no gNB any more, and all that a phone is told while it hears none,
-  until it is told to register again. It does not count the packets of [traffic](#traffic) any more of phones whose gNB went
+  say, such as pings that got lost from the beginning of the `switch_off` until 10 seconds after it, phones that hear no gNB any more, and
+  phones that are [still busy](#phones-that-go-out-of-range) with what they were told before. If a phone is told something else than a ping while it
+  hears no gNB or is still busy, or if the network removes it or ends its session right before the gNB lets it go, nothing is
+  checked until it is told to register again. It does not count the packets of [traffic](#traffic) any more of phones whose gNB went
   off or came on again, for the rest of the run. A phone that is told to register and never reaches a gNB at all fails the run.
 - **The newest step counts.** When its `for` is over, the gNB is again what the other steps want that still last, or else what
   it was before all of them. So a gNB that fails for five seconds during a `switch_on` is back after them, and still goes off when the
@@ -987,7 +994,7 @@ gNBs are on from the start, unless they have `on_at_start: false`. `for` undoes 
 - **Of steps with the same word, only the newest lasts.** A second `switch_on` moves the end of the first one, to its own `for` or to
   never.
 - **If a gNB is wanted again while it lets its phones go**, it goes off and starts again at once. Phones that it
-  turned away meanwhile do not wait any longer then.
+  turned away meanwhile do not wait any longer then, and what it said before does not count any more.
 - **A `switch_on` with `for` leaves a gNB alone that is on for good.** It is not switched off after that time.
 - **A gNB that is off on purpose** cannot fail, restart or lose its link. If it fails or restarts while it lets its phones go, it is off
   at once, and stays off for as long as the `switch_off` says.
@@ -2263,8 +2270,8 @@ as in a real network. So these are not checked:
 - **A phone that opens or closes a data session while it goes to another gNB**, also if a `ping` makes it ask for the
   session again. The message can get lost between the two gNBs, and the phone asks again only after 16 s (T3580 and T3582, TS 24.501
   §10.3). Nothing is checked either, until it is told to register again.
-- **What a phone does shortly after it heard no gNB**, or before it has registered again, because it still has to do what it
-  was told meanwhile. If it is told something else then, nothing is checked until it is told to register again.
+- **What a phone is told while it is still busy**, because it heard no gNB or lost its gNB before. Then nothing is checked until it
+  is told to register again.
 - **Whether the gNBs are connected**, shortly after the start, or after you added the first phones that move.
 - **A phone that comes before the network is ready**, shortly after the start. Its gNB turns it away until it
   has reached the core, and the phone tries again after 10 s. Then too, nothing is checked until it is told to register again.
@@ -2563,7 +2570,7 @@ reaches it.
 - **Phones notice after a second.** That is the time of T310 in this simulation, after which a phone declares that its radio
   link failed (TS 38.331 §5.3.10.3). It reports `RadioLinkFailed`, and its connection is over. If it [moves](#movement), it
   goes to the gNB that it then hears best, and connects there when it has something to send. A phone without a connection goes
-  there at once, and so does one that [rests](#quiet-phones).
+  there at once, also if it was just asking for one, and so does one that [rests](#quiet-phones).
 - **Without another gNB, a phone waits.** It reports `NoCell`, stays registered (TS 24.501 §5.2.3.2.6), and goes on when a gNB is
   back or it comes to another one. In a scenario without `radio`, a phone knows no gNB but its own.
 - **What a phone wants to send then waits for 1.5 seconds at most.** After that it drops the ping or the burst, with

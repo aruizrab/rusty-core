@@ -776,12 +776,12 @@ fn a_phone_that_rests_hears_no_gnb() {
     // It tells the core that it is there again (TS 24.501 §5.5.1.3.2 f).
     assert_eq!(log.times("phone-1", "registered"), [1000, 40_000]);
 
-    // Also if it wants to say something at the very moment when the gNB fails.
+    // Also if it wants to say something at the very moment when the gNB fails. T319 ends with the cell (TS 38.331 §5.3.13.6).
     let at_once = "at-once: {at: 10s, who: phone-1, do: ping}";
     let (_, log) = run_in(&resting, &[FAIL, at_once, after]);
     assert_eq!(log.times("phone-1", "no cell"), [10_000]);
     assert_eq!(log.times("phone-1", "link failed"), [0; 0]);
-    assert_eq!(log.times("phone-1", "not resumed"), [12_000]);
+    assert_eq!(log.times("phone-1", "not resumed"), [10_000]);
     assert_eq!(log.times("phone-1", "cell found"), [40_000]);
 }
 

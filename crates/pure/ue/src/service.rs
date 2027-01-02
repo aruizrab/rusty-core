@@ -254,6 +254,12 @@ impl Registered {
         errands.any(|errand| matches!(errand, Errand::Repeat(it) if *it == session))
     }
 
+    /// Whether the phone has yet to ask for something about a session, apart from a user plane.
+    pub(crate) fn has_errands(&self) -> bool {
+        let service = self.service.as_ref();
+        service.is_some_and(|service| !service.errands.is_empty())
+    }
+
     /// The phone does not want any more to open a session for which it has not asked yet.
     pub(crate) fn withdraw(&mut self, session: PduSessionId) {
         if let Some(service) = &mut self.service {

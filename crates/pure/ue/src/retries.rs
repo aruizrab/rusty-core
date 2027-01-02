@@ -52,6 +52,10 @@ impl Retries {
         self.0.push(Retry { wanted, due: None });
     }
 
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// Takes a session out, for which the phone does not ask again then.
     pub(crate) fn withdraw(&mut self, session: PduSessionId, ctx: &mut Ctx<'_>) -> Option<Wanted> {
         let Retry { wanted, due } = self.take(session)?;

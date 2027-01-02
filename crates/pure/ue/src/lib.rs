@@ -545,6 +545,19 @@ impl Phone {
         matches!(&self.state, State::Registered(registered) if registered.may_use_connection())
     }
 
+    /// Whether the phone still registers or leaves, or opens or closes data sessions, or is going to do so by itself.
+    #[must_use]
+    pub fn is_busy(&self) -> bool {
+        let is_busy = match &self.state {
+            State::Registered(registered) => {
+                registered.sessions.wait_for_answer() || registered.has_errands()
+            }
+            State::Leaving(_) => true,
+            state => self.will_register(state),
+        };
+        is_busy || !self.retries.is_empty()
+    }
+
     /// The gNB that it is connected to, or that it used last.
     #[must_use]
     pub const fn gnb(&self) -> NodeId {

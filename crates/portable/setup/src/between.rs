@@ -137,9 +137,6 @@ impl Hook<AnyNode> for Between {
             EventKind::Reported(Event::Phone(ue::Event::RadioLinkFailed { .. })) => {
                 self.expected.loses_link(event.node, event.time);
             }
-            EventKind::Reported(Event::Phone(ue::Event::Registered { .. })) => {
-                self.expected.registered(event.node, event.time);
-            }
             EventKind::Reported(Event::Phone(ue::Event::NoCell)) => {
                 self.expected.goes_away(event.node);
             }
@@ -166,8 +163,7 @@ impl Hook<AnyNode> for Between {
             EventKind::Reported(Event::Gnb(gnb::Event::PhoneReleased { phone, .. }))
                 if self.timeline.is_leaving(event.node) =>
             {
-                // What the phone was told may come to nothing.
-                self.expected.absences.end(*phone, event.time);
+                self.expected.loses_gnb(*phone, event.time);
             }
             EventKind::Reported(report) if report.is_above_rate() => {
                 self.expected.has_dropped = true;

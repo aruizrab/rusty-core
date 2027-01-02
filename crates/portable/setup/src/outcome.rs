@@ -115,13 +115,13 @@ fn missing_neighbors(simulation: &Simulation, id: NodeId, gnb: &Gnb) -> Option<S
     (!missing.is_empty()).then(|| missing.join(", "))
 }
 
-/// Whether it is clear if this phone should be registered. Nobody can say when the core gives up one that hears no gNB,
-/// also because that is off.
+/// Whether it is clear if this phone should be registered, and which data sessions it should have. Nobody can say when the
+/// core gives up one that hears no gNB, also because that is off. One that lost its gNB may still be busy.
 fn is_predictable(simulation: &Simulation, (id, phone): (NodeId, &Phone)) -> bool {
     let expected = simulation.expected();
     let now = simulation.sim.now();
-    let may_still_register = !phone.is_registered() && expected.absences.was_away_lately(id, now);
-    phone.is_in_reach() && !may_still_register && !expected.unpredictable.contains(&id)
+    let catches_up = phone.is_busy() && expected.absences.may_catch_up(id, now);
+    phone.is_in_reach() && !catches_up && !expected.unpredictable.contains(&id)
 }
 
 /// What is wrong if a phone is registered although it should not be, or the other way round.
