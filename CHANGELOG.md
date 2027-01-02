@@ -17,12 +17,21 @@ few phones shows what happens to a big place. And [every command explains itself
 **If you used 0.9.0:**
 
 - **Scenario files** stay in `format: 2`, but the same file can give another result than before. Above all, look at files with the section `radio`:
-  - A phone only uses a gNB now that it hears well enough. With the usual `power`, for example, a phone can be
-    too far away at 1.5 km in `urban_macro`, and at 800 m in `urban_micro`. It can also lose its network for a moment on its way from one gNB to the next.
-  - Run each of these files once, and look for `hears no gNB that it may use` and `lost its connection, because it hears nothing of`
-    in what `sim` prints. An exit code of 0 is not enough. Under **Changed** below is what else to look for, and what you can do.
-- **Programs that read the event tables:** the columns stay the same, but some events have other content in `data`, for example
-  `ChangeTraffic` and `FlowRefused`.
+  - A phone only uses a gNB now that it hears well enough. So a phone that is far away, or behind something, can have no network, or
+    lose it for a moment on its way from one gNB to the next. With the usual `power`, this can already happen at 400 m in
+    `urban_macro` and at 300 m in `urban_micro`, and it happens more often farther away.
+  - It depends on the seed, so look at every run and not at one for each file. An exit code of 0 is not enough, and `batch` does not
+    say it. The event tables have rows named `NoCell` and `RadioLinkFailed` for it, which 0.9.0 wrote only if a gNB was off.
+    This counts them for each recording in `runs`:
+
+    ```sql
+    SELECT filename, count(*) FROM read_parquet('runs/*/events.parquet', filename = true)
+    WHERE kind = 'reported' AND name IN ('NoCell', 'RadioLinkFailed') GROUP BY ALL;
+    ```
+
+  - Under **Changed** below is what else to look for, and what you can do.
+- **Programs that read the event tables:** the columns stay the same. But some events have other content in `data`, for example
+  `ChangeTraffic` and `FlowRefused`, and files with `radio` can have new rows, for example of a timer `Silence`.
 - **Snapshots** that 0.9.0 saved cannot be restored.
 
 Everything that is new or different:
