@@ -80,7 +80,7 @@ the documents and never commit or paste their text, which is copyrighted.
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
-scripts/run-tests.sh          # All tests, side by side. Needs jq. `cargo test` runs the same one by one.
+scripts/run-tests.sh          # All tests, side by side. Needs Linux and jq. `cargo test` runs the same one by one.
 scripts/check-layers.sh
 scripts/check-specs.sh        # After changing a reference to a specification.
 cargo shear --deny-warnings    # Needs cargo-shear.
