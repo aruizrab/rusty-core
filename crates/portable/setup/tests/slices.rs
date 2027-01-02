@@ -348,6 +348,50 @@ stop: {at: 20s}
     }
 }
 
+/// What the phone wants meanwhile waits for its next update, which comes after 12 minutes. Otherwise it would
+/// register anew while the slice is away, and never come back (#1291).
+#[test]
+fn a_phone_that_wants_something_while_its_only_slice_is_away_comes_back() {
+    const SCENARIO: &str = r#"format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1"], nssf: {}}
+gnbs: {west: {id: 000001/24, tracking_area: "000001"}}
+phones:
+  w-1: {supi: imsi-999700000000001, gnb: west, requested_slices: ["1"], open_session_after: 1s}
+timeline:
+  join: {at: 1s, who: w-1, do: register}
+  away: {at: 10s, for: 2s, who: nssf, do: withdraw_slice, slice: "1"}
+  wish: {at: 11s, who: w-1, do: ping}
+  later: {at: 13s, who: w-1, do: ping}
+capture: {interfaces: [], export_keys: false}
+stop: {at: 800s}
+"#;
+    let traffic = "open_session_after: 1s, traffic: {data: {every: 5s, uplink: {packets: 1, octets: 200}}}}\ntimeline";
+    for (from, to, sessions) in [
+        ("do: ping", "do: ping", 1),
+        (
+            "do: ping}\n  later",
+            "do: open_session, session: 2}\n  later",
+            2,
+        ),
+        ("do: ping}\n  later", "do: close_session}\n  later", 0),
+        ("open_session_after: 1s}\ntimeline", traffic, 1),
+    ] {
+        let yaml = SCENARIO.replace(from, to);
+        let scenario = Scenario::parse(&yaml).unwrap();
+        let mut simulation = Simulation::new(&scenario).unwrap();
+        let end = Time::ZERO.after(scenario.stop.at);
+        simulation.sim.run_until(end, &mut ());
+        let phone = simulation.names.iter().find(|(_, name)| *name == "w-1");
+        let Some(AnyNode::Phone(phone)) = simulation.sim.node(*phone.unwrap().0) else {
+            panic!("no phone");
+        };
+        assert!(phone.is_registered(), "{to}");
+        assert_eq!(phone.data_sessions().count(), sessions, "{to}");
+        assert_eq!(allowed_at_the_end(&yaml), ["1"], "{to}");
+    }
+}
+
 /// The slices of the only phone at the end, as the AMF knows them.
 fn allowed_at_the_end(yaml: &str) -> Vec<String> {
     let scenario = Scenario::parse(yaml).unwrap();

@@ -328,6 +328,53 @@ fn a_phone_that_got_no_slice_registers_again_after_some_time() {
     assert_eq!(bench.wait(Duration::from_mins(100)), []);
 }
 
+/// Until the network accepts an update, the phone asks for nothing else (§5.1.3.2.1.4.4 and §5.5.1.3.5, cause 62).
+/// How long that takes depends on why it got no slice.
+#[test]
+fn a_registered_phone_that_got_no_slice_only_updates() {
+    let back_off = Some(Timer::Seconds(40));
+    for (reason, seconds) in [
+        (SliceRefusal::TooManyPhones { back_off }, 40),
+        (SliceRefusal::NotInArea, 720),
+    ] {
+        let (mut bench, _) = told_of_full(accept_with_full(&[1], &[]));
+        bench.protected(register_again());
+        let did = bench.radio(Downlink::Release);
+        updates_with(&mut bench, &did);
+        let did = bench.protected(RegistrationReject {
+            cause: REFUSED,
+            refused_slices: [1, 2, 3].map(|slice| refused(slice, reason)).to_vec(),
+            extended_refusals: true,
+            wait: None,
+        });
+        let after = Duration::from_secs(seconds);
+        assert_eq!(did.last(), Some(&Did::Reported(Event::WillRetry { after })));
+        bench.radio(Downlink::Release);
+        let did = bench.send(USER, Message::Command(open_session()));
+        assert_eq!(did, [], "{reason:?}");
+        assert_eq!(bench.wait(Duration::from_secs(seconds - 1)), []);
+        let did = bench.wait(Duration::from_secs(1));
+        assert!(matches!(did[..], [Did::Connected(..)]), "{did:?}");
+        let did = bench.protected(accept_with(&[1], &[]));
+        assert!(did.contains(&UPDATED));
+        let session = did.last();
+        assert!(matches!(session, Some(Did::Said(Nas::UlNasTransport(_)))));
+    }
+}
+
+/// Anyone could have sent that, so the phone may go on as before (§5.3.20.2, item 8).
+#[test]
+fn a_reject_without_protection_does_not_silence_a_registered_phone() {
+    let mut bench = Bench::registered();
+    bench.protected(register_again());
+    let did = bench.radio(Downlink::Release);
+    updates_with(&mut bench, &did);
+    bench.plain(RegistrationReject::new(REFUSED));
+    bench.radio(Downlink::Release);
+    let did = bench.send(USER, Message::Command(open_session()));
+    assert!(matches!(did[..], [Did::Connected(..)]), "{did:?}");
+}
+
 /// The network may name no time, or one that is over at once (§5.5.1.2.4).
 #[test]
 fn the_time_of_a_full_slice_can_be_absent_or_nothing() {
