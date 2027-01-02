@@ -1,96 +1,9 @@
 #!/usr/bin/env bash
-# Tests versions, changelogs and what the release workflows do, in a small repository in a
-# temporary directory, with a local directory as its origin. Nothing reaches GitHub.
+# Tests versions, changelogs and what the release workflows do with main, and what may be released from a branch.
+# scripts/release-branch-tests.sh has what they do with such a branch.
 set -euo pipefail
-cd "$(dirname "$0")/.."
-
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/bin" "$work/main/fuzz"
-cp -R scripts "$work/main/"
-cd "$work/main"
-
-# Nothing of the machine that runs this may matter, and no credentials may be used.
-unset GH_TOKEN GITHUB_TOKEN
-export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
-export GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.org
-export GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.org
-export GITHUB_REPOSITORY=o/r GITHUB_STEP_SUMMARY=/dev/null CALLS=$work/calls
-
-expect() { # name, expected, actual
-  if [[ $2 != "$3" ]]; then
-    echo "FAIL $1: expected '$2', got '$3'" >&2
-    exit 1
-  fi
-  echo "ok   $1"
-}
-
-# A gh that only notes what it is asked.
-cat >"$work/bin/gh" <<'EOF'
-#!/usr/bin/env bash
-echo "$*" | sed -E 's/ --body-file [^ ]+//' >>"$CALLS"
-case "$1 $2" in
-  'api '*/pulls/*) jq -r "$4" "$CALLS.pull.${2##*/}" ;;
-  'api '*/check-runs*) if grep -qsF "$(cut -d / -f 5 <<<"$2")" "$CALLS.failed"; then echo failure; else echo success; fi ;;
-  'pr list') cat "$CALLS.number" ;;
-  'release list') cat "$CALLS.published" ;;
-  workflow*) [[ ! -e $CALLS.broken ]] ;;
-esac
-EOF
-chmod +x "$work/bin/gh"
-
-package() { printf '[[package]]\nname = "%s"\nversion = "%s"\n' "$1" "$2"; }
-printf '[workspace.package]\nversion = "0.2.0-dev"\n' >Cargo.toml
-{ package rusty-core 0.2.0-dev; package rusty 0.2.0-dev; } >Cargo.lock
-{ package rusty-core-types 0.2.0-dev; package rusty-core-fuzz 0.0.0; } >fuzz/Cargo.lock
-printf '%s\n' '# Changelog' '' '## [Unreleased]' '' 'Text.' '' '[Unreleased]: https://example.com' >CHANGELOG.md
-# Entries in files of their own, one without an end of its last line.
-mkdir changelog
-echo 'How to write them.' >changelog/README.md
-printf '%s\n' '- Entry of 10,' '  which goes on.' >changelog/10.md
-printf '%s\n' '- Entry of 9.' '- Another.' | head -c -1 >changelog/9.md
-# Pages that say how to get the newest release, and one link to another version that stays.
-mkdir -p docs site deploy/batch
-printf '%s\n' 'tag=v0.1.0 # That one.' '[a](https://github.com/aruizrab/rusty-core/blob/v0.1.0/docs/a.md)' \
-  '[b](https://github.com/aruizrab/rusty-core/blob/v0.1.0/README.md)' >README.md
-echo 'tag=v0.1.0-rc.3' >docs/quick-start.md
-echo 'Pull ghcr.io/aruizrab/rusty-core:v0.1.0, or latest.' >docs/container.md
-echo '<a href="https://github.com/aruizrab/rusty-core/blob/v0.1.0/docs/a.md">' >site/index.html
-echo 'image: ghcr.io/aruizrab/rusty-core:v0.1.0' >deploy/batch/job.yaml
-# What the skill for AI agents is made of.
-mkdir -p docs skills scenarios crates/portable/control/proto/rusty_core/control/v1alpha1
-touch LICENSE scenarios/a.yaml crates/portable/control/proto/rusty_core/control/v1alpha1/control.proto
-printf '%s\n' '## Use it' '- [A](a.md)' '## Follow and change it' '- [B](b.md)' >docs/README.md
-echo 'See [b](b.md#c), [this](README.md) and [that](https://example.org/b.md).' >docs/a.md
-echo B >docs/b.md
-echo 'For {version}.' >skills/rusty-core.md
-git init -q --bare "$work/origin"
-git init -q -b main
-git remote add origin "$work/origin"
-
-land() { # title
-  git commit -q --allow-empty -m "$1"
-  git push -q origin main
-}
-run() { # script, which leaves main and all tags like the next run finds them
-  : >"$CALLS"
-  PATH=$work/bin:$PATH "scripts/$1" >"$work/log" 2>&1 || echo failed
-  git checkout -q main
-  git fetch -q --tags origin
-  cat "$CALLS"
-}
-prepared() { # commit
-  if scripts/check-prepared.sh "$1" >/dev/null 2>&1; then echo pass; else echo fail; fi
-}
-released() { # tag, commit
-  : >"$CALLS"
-  if PATH=$work/bin:$PATH scripts/check-release.sh "$1" "$2" 2>"$work/log"; then echo pass; else sed 's/^error: //' "$work/log"; fi
-}
-policy() { # head, author, branch
-  if PR_TITLE='chore: release 0.2.0' PR_BODY='' PR_AUTHOR=$2 PR_BRANCH=$3 PR_IS_FORK=false \
-    BASE_SHA=main HEAD_SHA=$1 scripts/check-pull-request.sh >/dev/null 2>&1; then echo pass; else echo fail; fi
-}
-versions() { sed -n 's/^version = "\(.*\)"/\1/p' | paste -sd ' '; }
+# shellcheck source=scripts/release-tests-repo.sh
+source "$(dirname "$0")/release-tests-repo.sh"
 
 git add .
 land 'docs: start'
@@ -138,8 +51,8 @@ expect "whose links lead to them or to GitHub" \
 expect "it is what the scripts make" pass "$(prepared "$release")"
 expect "another commit is not" fail "$(prepared HEAD)"
 expect "it needs no issue" pass "$(policy "$release" 'github-actions[bot]' automation/release)"
-expect "one of another author does" fail "$(policy "$release" alex automation/release)"
-expect "one from another branch does" fail "$(policy "$release" 'github-actions[bot]' other)"
+expect "one of another author does" "$(only_ours automation/release)" "$(policy "$release" alex automation/release)"
+expect "one from another branch does" "Link the issue this closes in the description, for example 'Closes #12'." "$(policy "$release" 'github-actions[bot]' other)"
 changed=$(
   git checkout -q "$release"
   echo '# more' >>Cargo.toml
@@ -147,7 +60,7 @@ changed=$(
   git rev-parse HEAD
   git checkout -q main
 )
-expect "a change under it is noticed" fail "$(
+expect "a change under it is noticed" "$(only_by update-release.sh)" "$(
   git checkout -q --detach
   git commit -q --allow-empty -m 'chore: hide something'
   scripts/commit-release.sh 0.2.0 >/dev/null
@@ -169,7 +82,7 @@ expect "an entry that would break the changelog stops it" "refused, and nothing 
   git commit -q -m 'docs: break it'
   scripts/prepare-release.sh 0.2.0 2027-01-01 >/dev/null 2>&1 || echo "refused, and $(git diff --quiet && echo nothing) changed"
   git checkout -qf main)"
-expect "a change in it is noticed" fail "$(policy "$changed" 'github-actions[bot]' automation/release)"
+expect "a change in it is noticed" "$(only_by update-release.sh)" "$(policy "$changed" 'github-actions[bot]' automation/release)"
 
 edited=$(
   git checkout -q "$release"
@@ -511,6 +424,8 @@ official "$before" 0.3.0 only_hide >/dev/null
 hidden=$(<"$work/release")
 git tag v0.3.0 "$hidden"
 expect_back "nor one that hides something" "${hidden:0:12} is not what scripts/prepare-release.sh makes of its parent"
+expect "also without asking for CI" "${hidden:0:12} is not what scripts/prepare-release.sh makes of its parent" \
+  "$(bring_back 0.3.0 --without-ci)"
 expect "and nothing of it ran" no "$([[ -e $work/ran ]] && echo yes || echo no)"
 git tag --force v0.3.0 "$release" >/dev/null
 git push -q --force origin "$release:refs/heads/release/0.3.0"
@@ -563,6 +478,14 @@ expect "another text under Unreleased stops it" \
 expect "so does another entry that was released" \
   "changelog/20.md was changed after v0.3.0 was made from it. Take it back, and write what is new into another file" \
   "$(on_main sed -i 's/20/21/' changelog/20.md)"
+expect "so does one under another name" "changelog/99.md is changelog/20.md, which v0.3.0 was made from. Give it its name back" \
+  "$(on_main git mv changelog/20.md changelog/99.md)"
+expect "a failed try changes nothing" "" "$(
+  sed -i 's/20/21/' changelog/20.md
+  PATH=$work/bin:$PATH scripts/bring-back.sh 0.3.0 >/dev/null 2>&1 || true
+  git checkout -q changelog/20.md
+  git status --porcelain
+)"
 expect "one that is gone does not" "chore: bring 0.3.0 back" "$(git show --no-patch --format=%s "$(on_main rm changelog/20.md)")"
 expect "what the skill no longer has goes" "$(git rev-parse v0.3.0:skills/rusty-core)" \
   "$(git rev-parse "$(on_main touch skills/rusty-core/references/old.md):skills/rusty-core")"
@@ -572,6 +495,7 @@ versions_after() { # version that main chose
   echo "$(git show "$back:Cargo.toml" | versions) $(git show "$back:docs/quick-start.md")"
 }
 expect "a higher version that main chose stays" "1.0.0-dev tag=v0.3.0" "$(versions_after 1.0.0-dev)"
+expect "also if it is higher only as a number" "0.10.0-dev tag=v0.3.0" "$(versions_after 0.10.0-dev)"
 expect "the same one is done" "0.3.0 tag=v0.3.0" "$(versions_after 0.3.0-dev)"
 git reset -q --hard "$back"
 git commit -q --amend -m 'chore: bring 0.3.0 back (#23)'
