@@ -9,7 +9,7 @@ description: >-
   directory with events.parquet and manifest.json.
 license: Apache-2.0
 metadata:
-  version: "0.10.0"
+  version: "0.11.0"
 ---
 
 # Rusty Core
@@ -18,7 +18,7 @@ One program, `rusty-core`, simulates a whole 5G network: core functions, base st
 **scenario** says what happens. A run of it can be recorded as a **dataset**. The same scenario, seed and version give the
 same bytes, so a run is an experiment that anybody can repeat.
 
-This skill is for **Rusty Core 0.10.0**. `references/` has the whole documentation of that version. Paths below start at the
+This skill is for **Rusty Core 0.11.0**. `references/` has the whole documentation of that version. Paths below start at the
 directory of this file.
 
 ## 1. Check the program
@@ -27,7 +27,7 @@ directory of this file.
 rusty-core --version    # Prints the version and the commit. It may also be ./rusty-core, or target/release/rusty-core in a clone.
 ```
 
-It has to be `0.10.0`, alone or with a `+` and a commit after it.
+It has to be `0.11.0`, alone or with a `+` and a commit after it.
 Otherwise the references can be wrong about formats, options and columns, because all of
 them change between versions until 1.0. Tell the user. Then use what fits the installed program: `rusty-core --help`,
 `rusty-core schema`, the errors of `validate`, and the `docs/` of its own version. Each release archive after
@@ -36,17 +36,17 @@ program or this skill only if the user agrees.
 
 If it is not installed, take the first of these that works here:
 
-1. **Release archive**, for Linux on x86-64 and ARM64, from <https://github.com/aruizrab/rusty-core/releases/tag/v0.10.0>.
+1. **Release archive**, for Linux on x86-64 and ARM64, from <https://github.com/aruizrab/rusty-core/releases/tag/v0.11.0>.
    Verify it with `gh attestation verify`, as "Download and verify" in `references/README.md` shows, **before** you run it.
    `SHA256SUMS` finds a broken download, but does not prove who made the file. If that fails or a
    network blocks it, say so and let the user decide. Do not work around it silently.
 2. **Container image**, where Docker is allowed: `references/docs/container.md`, which says how to verify it too.
-3. **From source**, only if neither works, as on other systems: clone the tag `v0.10.0` and run `cargo build --release --locked`. It needs Git, rustup and a C linker,
+3. **From source**, only if neither works, as on other systems: clone the tag `v0.11.0` and run `cargo build --release --locked`. It needs Git, rustup and a C linker,
    and downloads and runs code of dependencies.
 
 These stay in your working directory. Only if the user wants `rusty-core` as a command in every terminal, use the install script of that
-version, which changes their home directory. Save `https://raw.githubusercontent.com/aruizrab/rusty-core/v0.10.0/install.sh`, read it, and
-run `sh install.sh --version v0.10.0 --verify`. `references/docs/install.md` says what it changes and checks.
+version, which changes their home directory. Save `https://raw.githubusercontent.com/aruizrab/rusty-core/v0.11.0/install.sh`, read it, and
+run `sh install.sh --version v0.11.0 --verify`. `references/docs/install.md` says what it changes and checks.
 
 Nothing here needs root, so never use it to install or simulate. Only `run`, with radios outside, can need one extra right.
 That is up to the user: show them `references/docs/run.md` and let them do it.
