@@ -19,11 +19,7 @@ has() { git show "$1:CHANGELOG.md" | grep -F "## [$2] - " >/dev/null; }
 makes() { has "$HEAD_SHA" "$1" && ! has "$HEAD_SHA^" "$1"; }
 ours=false
 [[ $PR_AUTHOR != 'github-actions[bot]' || $PR_IS_FORK != false ]] || ours=true
-if [[ $ours == true && ${PR_BRANCH:-} == automation/release && ${PR_BASE:-main} == main ]]; then
-  { under_way=$("$scripts/release-under-way.sh") && [[ -z $under_way ]]; } || fail "A release is under way on a branch of its own, so main makes none."
-  { on_base && "$scripts/check-prepared.sh" "$HEAD_SHA"; } ||
-    fail "Only scripts/update-release.sh may write this pull request."
-elif [[ $ours == true && ${PR_BRANCH:-} == automation/release-* && ${PR_BASE:-main} == "release/${PR_BRANCH#automation/release-}" ]]; then
+if [[ $ours == true && ${PR_BRANCH:-} == automation/release-* && ${PR_BASE:-main} == "release/${PR_BRANCH#automation/release-}" ]]; then
   { on_base && makes "${PR_BRANCH#automation/release-}" && "$scripts/check-prepared.sh" "$HEAD_SHA"; } ||
     fail "Only scripts/propose-release.sh may write this pull request."
 elif [[ $ours == true && ${PR_BRANCH:-} == automation/back-* && ${PR_BASE:-main} == main ]]; then

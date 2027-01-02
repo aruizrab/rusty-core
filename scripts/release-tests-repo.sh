@@ -49,7 +49,7 @@ case "$1 $2" in
   'api '*/check-runs*) if grep -qsF "$(cut -d / -f 5 <<<"$2")" "$CALLS.failed"; then echo failure; else echo success; fi ;;
   'pr list') # Each branch has a number of its own.
     head=$(sed -nE 's,.* --head ([^ ]+) .*,\1,p' <<<"$*")
-    if [[ $head == automation/release ]]; then cat "$CALLS.number"; else cat "$CALLS.open.${head//\//-}" 2>/dev/null || true; fi ;;
+    cat "$CALLS.open.${head//\//-}" 2>/dev/null || true ;;
   'api '*/release.yml/runs*) # The file has lines with a status and a title.
     { cat "$CALLS.building" 2>/dev/null || true; } |
       jq -Rn '{workflow_runs: [inputs | {status: split(" ")[0], display_title: sub("^[^ ]+ "; "")}]}' | jq -r "$4" ;;
