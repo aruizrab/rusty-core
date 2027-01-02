@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Print the notes of a release: its section of the changelog.
 # GitHub shows each line break of a release, and resolves no relative links in it, so
-# wrapped lines are joined and links lead to the files at the tag.
+# wrapped lines are joined and links lead to the files at the tag. Blocks of code stay as they are.
 # Usage: scripts/release-notes.sh <version> [changelog]
 set -euo pipefail
 
@@ -20,8 +20,10 @@ notes=$(
     $0 == heading { on = 1; next }
     /^## / || /^\[[^]]+\]: / { on = 0 }
     !on { next }
+    /^ *```/ { code = !code; print line; line = $0; next }
+    code { print line; line = $0; next }
     /^ *$/ || /^#/ || /^ *[-*] / { print line; line = $0; next }
-    line == "" { print line; line = $0; next }
+    line == "" || line ~ /^ *```$/ { print line; line = $0; next }
     { sub(/^ +/, ""); line = line " " $0 }
     END { print line }
   ' "$changelog" |
