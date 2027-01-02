@@ -54,7 +54,7 @@ limits: {preset: crowded_place/1}
 | One phone downloads as fast as it can, in speed tests of [one](https://arxiv.org/abs/2310.11000) study and of [another](https://www.cs.princeton.edu/courses/archive/spring21/cos563/papers/5G_measurement.pdf) | 819 and 880 Mbit/s | about 800 Mbit/s with `normal_day/1`. Its number comes from these studies, so this only shows that it arrives |
 | Sending a picture of 1 MB [during a football game](https://arxiv.org/abs/2607.16008), in the median | 14.9 and 16.9 s with two operators | 14.4 s with `crowded_place/1`, if 36 phones send at once. How many it were at the game is not known, and 36 is our choice |
 | The same without a game | 1.4 s | 0.1 s with `normal_day/1`, if one phone sends. **Ours is much too fast**: every phone has the best signal unless it [moves](scenarios.md#movement), and nothing waits for answers of a server |
-| Phones that register, [with a core for research](https://arxiv.org/abs/2603.27618) on four processors | all of them, at 50 per second | all of them, at 50 per second with `small_core/1`. That takes a phone 67 ms. If 500 come at 300 per second, 343 get in, in 0.8 s in the median, and the AMF [turns the others away](scenarios.md#phones-that-the-core-turns-away) for 15 to 30 minutes |
+| Phones that register, [with a core for research](https://arxiv.org/abs/2603.27618) on four processors | all of them, at 50 per second | all of them, at 50 per second with `small_core/1`. That takes a phone 67 ms. If 500 come at 300 per second, about 330 get in, in 0.8 s in the median, and the AMF [turns the others away](scenarios.md#phones-that-the-core-turns-away) for 15 to 30 minutes |
 
 **What they cannot show:**
 
