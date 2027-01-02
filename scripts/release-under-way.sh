@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Print the version of each release that is under way on a branch of its own: the branch exists, or the
-# release has its tag. It is over once it has its tag and main has its changelog. The changelog alone can also come
-# from a release pull request of main that was merged all the same. Meanwhile, main makes no other.
+# release has its tag. It is over once it has its tag and main has its changelog. The changelog alone can only
+# come from somebody who wrote it there by hand. Meanwhile, no other release can start, and main makes no candidate.
 # Reads what was fetched last. Needs all branches and tags.
 # Usage: scripts/release-under-way.sh
 set -euo pipefail

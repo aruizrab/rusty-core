@@ -7,17 +7,12 @@ source "$(dirname "$0")/release-tests-repo.sh"
 
 git add .
 land 'docs: start'
-touch "$CALLS.number" "$CALLS.published"
-expect "a change that users do not notice is no release" "" "$(run update-release.sh)"
+touch "$CALLS.published"
+expect "a change that users do not notice is no release" "" "$(scripts/next-version.sh)"
 land 'feat(amf): add a (#1)'
 land 'fix: mend b (#2)'
 expect "the version that Cargo.toml chose counts" 0.2.0 "$(scripts/next-version.sh)"
-expect "a release pull request is opened" "pr create --head automation/release --base main --title chore: release 0.2.0" \
-  "$(run update-release.sh | tail -n 1)"
-echo 7 >"$CALLS.number"
-expect "it is updated after that" "pr edit 7 --title chore: release 0.2.0" "$(run update-release.sh | tail -n 1)"
-git fetch -q origin
-release=$(git rev-parse origin/automation/release)
+release=$(scripts/commit-release.sh 0.2.0; git rev-parse HEAD; git checkout -q main)
 git show "$release:CHANGELOG.md" >"$work/changelog"
 expect "it has the text and the commits in the changelog" "Text.
 - Entry of 9.
@@ -50,8 +45,8 @@ expect "whose links lead to them or to GitHub" \
   "$(git show "$release:skills/rusty-core/references/docs/a.md")"
 expect "it is what the scripts make" pass "$(prepared "$release")"
 expect "another commit is not" fail "$(prepared HEAD)"
-expect "it needs no issue" pass "$(policy "$release" 'github-actions[bot]' automation/release)"
-expect "one of another author does" "$(only_ours automation/release)" "$(policy "$release" alex automation/release)"
+expect "it needs no issue" pass "$(policy "$release" 'github-actions[bot]' automation/release-0.2.0 release/0.2.0)"
+expect "one of another author does" "$(only_ours automation/release-0.2.0)" "$(policy "$release" alex automation/release-0.2.0 release/0.2.0)"
 expect "one from another branch does" "Link the issue this closes in the description, for example 'Closes #12'." "$(policy "$release" 'github-actions[bot]' other)"
 changed=$(
   git checkout -q "$release"
@@ -60,12 +55,12 @@ changed=$(
   git rev-parse HEAD
   git checkout -q main
 )
-expect "a change under it is noticed" "$(only_by update-release.sh)" "$(
+expect "a change under it is noticed" "$(only_by propose-release.sh)" "$(
   git checkout -q --detach
   git commit -q --allow-empty -m 'chore: hide something'
   scripts/commit-release.sh 0.2.0 >/dev/null
   scripts/check-prepared.sh HEAD >/dev/null 2>&1 || echo "not even prepared"
-  policy "$(git rev-parse HEAD)" 'github-actions[bot]' automation/release
+  policy "$(git rev-parse HEAD)" 'github-actions[bot]' automation/release-0.2.0 release/0.2.0
   git checkout -q main)"
 expect "the skill of a pull request has the entries, so their links are checked" "- See [a](docs/a.md)., then
 refused" "$(
@@ -82,7 +77,7 @@ expect "an entry that would break the changelog stops it" "refused, and nothing 
   git commit -q -m 'docs: break it'
   scripts/prepare-release.sh 0.2.0 2027-01-01 >/dev/null 2>&1 || echo "refused, and $(git diff --quiet && echo nothing) changed"
   git checkout -qf main)"
-expect "a change in it is noticed" "$(only_by update-release.sh)" "$(policy "$changed" 'github-actions[bot]' automation/release)"
+expect "a change in it is noticed" "$(only_by propose-release.sh)" "$(policy "$changed" 'github-actions[bot]' automation/release-0.2.0 release/0.2.0)"
 
 edited=$(
   git checkout -q "$release"
@@ -140,18 +135,19 @@ expect "a candidate leaves main alone" 0.2.0-dev "$(versions <Cargo.toml)"
 
 git merge -q --squash "$release" >/dev/null
 land 'chore: release 0.2.0 (#7)'
-touch "$CALLS.broken"
-expect "a build that does not start is noticed" failed "$(run update-release.sh | head -n 1)"
-rm "$CALLS.broken"
-expect "a merged release is tagged, and built on the next try" "workflow run release.yml --ref refs/heads/main --field tag=v0.2.0" \
-  "$(run update-release.sh | tail -n 1)"
-expect "a merged release can be released from main" pass "$(released v0.2.0 'v0.2.0^{commit}')"
-expect "after that, its candidates cannot" "v0.2.0 is released, so it needs no more candidates" "$(released v0.2.0-rc.1 "$candidate")"
-expect "a changed one cannot" "$changed is not on main" "$(released v0.2.0 "$changed")"
+expect "a release on main is refused, because it has no branch" "there is no release/0.2.0, and a release comes only from there" \
+  "$(released v0.2.0 HEAD)"
+git push -q origin HEAD:refs/heads/release/0.2.0
+git fetch -q origin
+jq -n --arg commit "$(git rev-parse HEAD)" '{merged: true, merge_commit_sha: $commit, base: {ref: "main"}}' >"$CALLS.pull.7"
+expect "also if somebody makes one there" "$(git rev-parse HEAD) did not come through a pull request into release/0.2.0" \
+  "$(released v0.2.0 HEAD)"
+git push -q origin :refs/heads/release/0.2.0
+git fetch -q --prune origin
+git tag v0.2.0 # Those before 0.10.0 were made on main.
+expect "after a release, its candidates cannot be released" "v0.2.0 is released, so it needs no more candidates" \
+  "$(released v0.2.0-rc.1 "$candidate")"
 echo v0.2.0 >"$CALLS.published"
-expect "its tag is on main" "$(git rev-parse HEAD)" "$(git rev-parse 'v0.2.0^{commit}')"
-expect "it is not released twice" "release list --exclude-drafts --limit 100 --json tagName --jq .[].tagName" \
-  "$(run update-release.sh)"
 expect "a candidate without changes is refused" failed "$(run start-candidate.sh)"
 land 'Merge commit from fork'
 expect "a merge from the private fork of an advisory is a patch" 0.2.1 "$(scripts/next-version.sh)"
@@ -182,32 +178,7 @@ expect "a release has only what is new" "### Breaking changes
 - mend c ([#12](https://github.com/aruizrab/rusty-core/pull/12))" "$(scripts/release-notes.sh 0.3.0 CHANGELOG.md)"
 git checkout -q -- .
 
-# A release that is never published is taken back: first one that has a tag because only its
-# build fails, then one without because its CI fails.
-run update-release.sh >/dev/null
-git merge -q --squash origin/automation/release >/dev/null
-land 'chore: release 0.3.0 (#16)'
-run update-release.sh >/dev/null
-expect "a release whose build fails has a tag" "$(git rev-parse HEAD)" "$(git rev-parse 'v0.3.0^{commit}')"
-git push -q origin :refs/tags/v0.3.0
-git tag -d v0.3.0 >/dev/null
-git revert --no-commit HEAD
-land 'fix: mend i (#17)'
-expect "after its tag is deleted, the version comes again" "pr edit 7 --title chore: release 0.3.0" \
-  "$(run update-release.sh | tail -n 1)"
-run update-release.sh >/dev/null
-git merge -q --squash origin/automation/release >/dev/null
-land 'chore: release 0.3.0 (#13)'
-land 'fix: mend g (#14)'
-expect "a release that was left out is noticed" failed "$(run update-release.sh)"
-git revert --no-commit HEAD~
 land 'fix: mend h (#15)'
-expect "after it is taken back, the next one has everything" "pr edit 7 --title chore: release 0.3.0" \
-  "$(run update-release.sh | tail -n 1)"
-git fetch -q origin
-git show origin/automation/release:CHANGELOG.md >"$work/changelog"
-expect "with what was in it" "add d mend h mend g mend i mend c" "$(scripts/release-notes.sh 0.3.0 "$work/changelog" |
-  sed -nE 's/^- ((add|mend) .) .*#(9|8|14|15|17)\].*/\1/p' | paste -sd ' ')"
 
 # A release from a branch of its own, while main goes on.
 git checkout -q main

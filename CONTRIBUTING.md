@@ -80,7 +80,7 @@ the documents and never commit or paste their text, which is copyrighted.
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo test --workspace --all-features
+scripts/run-tests.sh          # All tests, side by side. Needs Linux and jq. `cargo test` runs the same one by one.
 scripts/check-layers.sh
 scripts/check-specs.sh        # After changing a reference to a specification.
 cargo shear --deny-warnings    # Needs cargo-shear.
@@ -88,7 +88,7 @@ scripts/random-scenarios.py target/debug/rusty-core # After changing what phones
 scripts/check-layers-tests.sh # After changing a rule.
 scripts/install-tests.sh      # After changing install.sh. Also with other shells: dash "busybox sh".
 scripts/release-tests.sh      # After changing how versions and changelogs are made.
-scripts/release-branch-tests.sh  # The same for a release on a branch of its own.
+scripts/release-branch-tests.sh  # The same for the branch of a release.
 scripts/version-tests.sh      # After changing crates/portable/dataset/build.rs.
 scripts/isolated-tests.sh     # After changing scripts/isolated.sh. Also as root. Needs bubblewrap and Python.
 scripts/check-repeatable.sh   # Needs Node.js and wasm-bindgen-cli.

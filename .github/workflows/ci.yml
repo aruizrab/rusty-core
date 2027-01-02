@@ -47,8 +47,28 @@ jobs:
       - run: cargo fmt --manifest-path fuzz/Cargo.toml --check
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: scripts/version-tests.sh
-      - run: cargo test --workspace --all-features --locked
+      - run: scripts/run-tests.sh --workspace --exclude rusty-core-setup # Those have the next job.
       - run: scripts/check-presets.sh
+
+  # Half of the time of all tests goes into those that run whole networks, so they have a machine of their own.
+  networks:
+    name: Tests of whole networks
+    concurrency:
+      group: ci-networks-${{ github.event.pull_request.number || github.run_id }}-${{ github.event.pull_request.draft }}
+      cancel-in-progress: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install # Reads rust-toolchain.toml.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: scripts/run-tests.sh --package rusty-core-setup
 
   # Apart from the tests, because both together came close to the limit on GitHub's slower machines.
   examples:
@@ -417,7 +437,7 @@ jobs:
   ci:
     name: ${{ github.event.pull_request.draft && 'quick checks of a draft' || 'ci' }}
     if: always()
-    needs: [rust, examples, codec, sctp, repeatable, browser, console, scale, container, unused, dependencies, workflows]
+    needs: [rust, networks, examples, codec, sctp, repeatable, browser, console, scale, container, unused, dependencies, workflows]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}

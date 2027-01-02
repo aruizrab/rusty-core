@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Check that a commit can be released under a tag: it is on main or on the branch of the release, or is a
-# candidate made from there, it is newer than all releases, scripts/prepare-release.sh made it, and CI
+# Check that a commit can be released under a tag: it is on the branch of the release, or is a
+# candidate made from there or from main, it is newer than all releases, scripts/prepare-release.sh made it, and CI
 # passed. Whoever can push may have made the commit, so nothing of it runs before it is known to come from main.
 # Needs the full history and the gh CLI.
 # Usage: scripts/check-release.sh <tag> [commit] [--without-ci], which leaves out CI. Nothing may be signed after that
@@ -19,9 +19,13 @@ version=$(git show "$commit:Cargo.toml" | sed -nE 's/^version = "(.*)"$/\1/p')
 tested=$commit
 [[ $version != *-* ]] || tested=$(git rev-parse --verify "$commit^")
 # In full, because a tag named origin/main would come first. A commit that came with a merge was never the state of main.
-if ! grep -qxF "$tested" <<<"$(git rev-list --first-parent refs/remotes/origin/main)"; then
+# An official release comes only from its branch.
+if [[ $version != *-* ]] || ! grep -qxF "$tested" <<<"$(git rev-list --first-parent refs/remotes/origin/main)"; then
   branch=${version%-*}
-  git rev-parse --verify --quiet "refs/remotes/origin/release/$branch" >/dev/null || fail "$tested is not on main"
+  if ! git rev-parse --verify --quiet "refs/remotes/origin/release/$branch" >/dev/null; then
+    [[ $version == *-* ]] || fail "there is no release/$branch, and a release comes only from there"
+    fail "$tested is not on main"
+  fi
   if [[ $version == *-* ]]; then
     scripts/check-release-branch.sh "$branch" "$tested"
   else
