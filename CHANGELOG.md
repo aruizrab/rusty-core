@@ -22,7 +22,7 @@ its data sessions stay open.
   ```sql
   SELECT DISTINCT filename FROM read_parquet('runs/**/events.parquet', filename = true)
   WHERE label IS NOT NULL AND (name = 'TrafficChanged' OR kind = 'timer_set' AND name IN ('Burst', 'Push', 'Count',
-    'Inactivity', 'Heartbeat', 'Measurement', 'PeriodicUpdate', 'RestUpdate', 'Renew', 'Rest', 'Period', 'UsageTime'));
+    'Inactivity', 'Heartbeat', 'Measurement', 'PeriodicUpdate', 'RestUpdate', 'Renew', 'Rest', 'Period', 'Silence', 'UsageTime'));
   ```
 
 - **Files with `time` or `times` for a UPF or an SMF,** also in a `change_limits` step: some datasets are worth making again. When one of
