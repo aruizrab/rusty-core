@@ -10,7 +10,7 @@ use rusty_core_codec::{
     },
     ngap::{
         self, Cause, CauseNas, InitialUeMessage, NasPdu, OverloadAction, OverloadResponse,
-        RrcEstablishmentCause,
+        RrcEstablishmentCause, UplinkNasTransport,
     },
     sbi::{
         OverloadControl, RecoveryTime, RequestId, Response, VALIDITY, nausf, neir, nnsacf, nnssf,
@@ -23,8 +23,9 @@ use rusty_core_node::NodeId;
 use rusty_core_types::collections::BTreeSet;
 
 use crate::{
-    data_sessions::{later, open, read, registered_in, say, wish, with_sessions},
+    data_sessions::{creation, later, open, read, registered_in, say, wish, with_sessions},
     deregistration::OPERATOR,
+    handover,
     network::*,
     paging::packets_wait,
     service,
@@ -444,6 +445,74 @@ fn phones_that_want_a_slice_are_held_back_for_the_nsacf() {
             network.assert_released();
         }
     }
+}
+
+/// Also once the AMF knows which slices it wants, and if it wants a data session later. But a call is only for what
+/// waits, not for a new session.
+#[test]
+fn urgent_phones_are_not_held_back_for_others() {
+    use RrcEstablishmentCause as Why;
+    for (cause, registers, has_priority) in [
+        (Why::Emergency, true, true),
+        (Why::HighPriorityAccess, true, true),
+        (Why::MpsPriorityAccess, true, true),
+        (Why::McsPriorityAccess, true, true),
+        (Why::MtAccess, true, false),
+        (Why::MoSignalling, false, false),
+    ] {
+        let mut network = Network::with_config(Config {
+            nsacf: Some(NsacfChoice {
+                nsacf: NSACF,
+                slices: slices(&["1"]).into_iter().collect(),
+            }),
+            ..config()
+        });
+        network.cause = cause;
+        let (mut network, mut phone) = network.secure();
+        tells(&mut network, NSACF, 100);
+        let wants = RegistrationRequest {
+            requested_slices: Some(slices(&["1"])),
+            ..request()
+        };
+        let complete = SecurityModeComplete {
+            container: Some(nas::NasContainer(encoded(wants))),
+        };
+        let log = network.finish(&mut phone, complete);
+        assert_eq!(log.nsacf.len(), usize::from(registers), "{cause:?}");
+        assert_eq!(is_refused(&log), !registers, "{cause:?}");
+
+        let mut network = Network::new();
+        network.cause = cause;
+        let (mut network, mut phone) = network.register();
+        tells(&mut network, SMF, 100);
+        let log = say(&mut network, &mut phone, wish(5));
+        assert_eq!(log.smf.len(), usize::from(has_priority), "{cause:?}");
+        if has_priority {
+            assert!(creation(&log.smf).operation.has_priority);
+        }
+    }
+}
+
+/// The new gNB does not say why the phone once connected.
+#[test]
+fn a_phone_keeps_its_priority_in_another_cell() {
+    let mut network = Network::new();
+    network.cause = RrcEstablishmentCause::HighPriorityAccess;
+    let (mut network, mut phone) = handover::with_sessions_in(network);
+    let id = handover::commanded(&mut network);
+    network.n2_from(OTHER_GNB, handover::arrived(id));
+    tells(&mut network, SMF, 100);
+    let message = UplinkNasTransport {
+        amf_ue_id: id,
+        ran_ue_id: handover::NEW_RAN_ID,
+        nas: NasPdu(phone.protect(&wish(9).into()).unwrap()),
+        location: Some(location(2)),
+    };
+    let log = network.n2_from(OTHER_GNB, message);
+    let asked = log.smf.iter().any(|sent| {
+        matches!(sent, Sent::Nsmf(nsmf::Message::CreateSmContext(request)) if request.operation.has_priority)
+    });
+    assert!(asked, "{:?}", log.smf);
 }
 
 /// A phone that is registered keeps what it has, and can want another slice.

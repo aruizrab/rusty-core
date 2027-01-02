@@ -71,6 +71,7 @@ impl Smf {
             dnn,
             nas,
             gnb,
+            has_priority,
             recovery_time,
         } = request.operation;
         match self.amfs.heard(amf, recovery_time) {
@@ -98,8 +99,8 @@ impl Smf {
         let network = networks.and_then(|networks| networks.get_key_value(&dnn));
         let network = network.ok_or_else(|| self.unknown_network(&dnn));
         let network = network.and_then(|(dnn, _)| match self.congestion(slice, ctx) {
-            Some(refusal) => Err(refusal),
-            None => Ok(dnn),
+            Some(refusal) if !has_priority => Err(refusal),
+            _ => Ok(dnn),
         });
         let dnn = match network {
             Ok(dnn) => dnn.clone(),
@@ -128,6 +129,7 @@ impl Smf {
             dnn,
             plmn: guami.plmn,
             gnb,
+            has_priority,
             transaction,
             stage: Stage::Checking { create, wish },
             timer: None,
@@ -283,7 +285,7 @@ impl Smf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         let until = ctx.now().after(PATIENCE);
-        let full = self.full_upfs(ctx);
+        let full = self.full_upfs(id, ctx);
         let stage = terms.and_then(|terms| self.create_or_wait(id, terms, until, &full, ctx));
         match stage {
             Ok(stage) => {
@@ -436,7 +438,7 @@ impl Smf {
         if is_possible {
             let (terms, until) = (terms.clone(), *until);
             self.forget_counting(id);
-            let full = self.full_upfs(ctx);
+            let full = self.full_upfs(id, ctx);
             self.create_again(id, terms, until, &full, ctx);
         }
         is_possible
@@ -492,7 +494,7 @@ impl Smf {
             _ => None,
         });
         for (id, terms, until) in waiting.collect::<Vec<_>>() {
-            let full = self.full_upfs(ctx);
+            let full = self.full_upfs(id, ctx);
             if !self.has_to_wait(id, &full) {
                 // It is refused if there is still no UPF.
                 self.create_again(id, terms, until, &full, ctx);

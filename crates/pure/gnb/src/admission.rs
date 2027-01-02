@@ -87,9 +87,11 @@ impl Gnb {
             })
         });
         ctx.emit(|| {
-            message.map_or(Event::AmfRecovered, |message| Event::AmfOverloaded {
-                reduction: message.reduction.map(LoadReduction::percent),
-            })
+            let reduction = |overload: Overload| overload.reduction.map(LoadReduction::percent);
+            self.overload
+                .map_or(Event::AmfRecovered, |overload| Event::AmfOverloaded {
+                    reduction: reduction(overload),
+                })
         });
         self.report_ignored((None, None), ignored, ctx);
     }
@@ -113,8 +115,8 @@ impl Gnb {
     }
 }
 
-/// Turns a phone away because the cell is full or the AMF has too much to do. It may try again after a while, which is random so that not
-/// all come back at once.
+/// Turns a phone away because the cell is full or the AMF has too much to do. It may try again after a while, which is
+/// random so that not all come back at once.
 pub(crate) fn turn_away(phone: NodeId, ctx: &mut Ctx<'_>) {
     let wait = u8::try_from(1 + ctx.random_below(LONGEST_WAIT)).unwrap_or(u8::MAX);
     let reject = Downlink::Reject { wait: Some(wait) };

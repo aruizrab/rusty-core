@@ -21,6 +21,7 @@ use rusty_core_codec::{
 };
 use rusty_core_node::{Ctx, NodeId};
 use rusty_core_types::Supi;
+use serde::{Deserialize, Serialize};
 
 use crate::{Amf, Config, Event, Failure, Timer, n2::send_ngap};
 
@@ -43,28 +44,46 @@ pub(crate) enum Wish {
     Service(ServiceType),
 }
 
+/// How much what a phone came for matters while there is too much to do.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Urgency {
+    /// It can be refused.
+    #[default]
+    None,
+    /// The network calls the phone.
+    Called,
+    /// An emergency, or a phone that goes before others.
+    Priority,
+}
+
 impl Wish {
-    /// Whether it should not be refused because of congestion (§5.3.9 a, b, c, e and f).
-    pub(crate) const fn is_urgent(self, cause: Option<RrcEstablishmentCause>) -> bool {
-        matches!(
-            cause,
-            Some(
-                RrcEstablishmentCause::Emergency
-                    | RrcEstablishmentCause::HighPriorityAccess
-                    | RrcEstablishmentCause::MpsPriorityAccess
-                    | RrcEstablishmentCause::McsPriorityAccess
-                    | RrcEstablishmentCause::MtAccess
+    /// What should not be refused because of congestion is not [`Urgency::None`] (§5.3.9 a, b, c, e and f).
+    pub(crate) const fn urgency(self, cause: Option<RrcEstablishmentCause>) -> Urgency {
+        use RrcEstablishmentCause as Why;
+        match (cause, self) {
+            (
+                Some(
+                    Why::Emergency
+                    | Why::HighPriorityAccess
+                    | Why::MpsPriorityAccess
+                    | Why::McsPriorityAccess,
+                ),
+                _,
             )
-        ) || matches!(
-            self,
-            Self::Registration(RegistrationKind::Emergency)
+            | (
+                _,
+                Self::Registration(RegistrationKind::Emergency)
                 | Self::Service(
-                    ServiceType::MobileTerminated
-                        | ServiceType::Emergency
-                        | ServiceType::EmergencyFallback
-                        | ServiceType::HighPriority
-                )
-        )
+                    ServiceType::Emergency
+                    | ServiceType::EmergencyFallback
+                    | ServiceType::HighPriority,
+                ),
+            ) => Urgency::Priority,
+            (Some(Why::MtAccess), _) | (_, Self::Service(ServiceType::MobileTerminated)) => {
+                Urgency::Called
+            }
+            _ => Urgency::None,
+        }
     }
 }
 
@@ -129,7 +148,8 @@ impl Amf {
         }
     }
 
-    /// What the gNBs have to do now. The phones that they may turn away are those that the AMF would refuse too.
+    /// What the gNBs have to do now. They may turn away those that the AMF would refuse too, and phones that want to leave,
+    /// because a phone does not tell its gNB more than that it has something to say to the AMF.
     fn asks(&self) -> Option<ngap::Message> {
         let percent = REDUCTIONS.get(self.asked_of_gnbs.checked_sub(1)?)?;
         let start = OverloadStart {
@@ -149,6 +169,9 @@ impl Amf {
         let Some(most) = self.config.back_off else {
             return false;
         };
+        if self.phones.urgency(id) != Urgency::None {
+            return false;
+        }
         // Only this needs the others from the start.
         let registers = matches!(wish, Wish::Registration(RegistrationKind::Initial));
         let is_too_much =
@@ -176,7 +199,8 @@ impl Amf {
         let Some(most) = self.config.back_off else {
             return false;
         };
-        let is_too_much = self.holds_back(nsacf, ctx);
+        let may_wait = self.phones.urgency(id) == Urgency::None;
+        let is_too_much = may_wait && self.holds_back(nsacf, ctx);
         if is_too_much {
             let wish = Wish::Registration(RegistrationKind::Initial);
             self.send_away(id, wish, most, ctx);
@@ -220,9 +244,15 @@ impl Amf {
     }
 
     /// How many seconds a phone has to wait before it asks for a data session again, if this SMF should not be asked now.
-    pub(crate) fn holds_session_back(&self, smf: NodeId, ctx: &mut Ctx<'_, Self>) -> Option<u64> {
+    /// Phones with priority do not wait (TS 23.501 §5.19.7.1).
+    pub(crate) fn holds_session_back(
+        &self,
+        id: AmfUeNgapId,
+        smf: NodeId,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> Option<u64> {
         let most = self.config.back_off?;
-        if !self.holds_back([smf], ctx) {
+        if self.phones.has_priority(id) || !self.holds_back([smf], ctx) {
             return None;
         }
         let count = u64::try_from(BackOff::waits(most).count()).unwrap_or(u64::MAX);

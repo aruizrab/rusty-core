@@ -273,6 +273,8 @@ pub(crate) struct Network {
     pub id: AmfUeNgapId,
     /// How often a phone connected.
     pub connections: u64,
+    /// Why phones connect.
+    pub cause: RrcEstablishmentCause,
     /// The number of the last subscription to the slices.
     pub subscription: Option<sbi::RequestId>,
     pub smfs: Smfs,
@@ -405,6 +407,7 @@ impl Network {
             sim,
             id: 1.try_into().unwrap(),
             connections: 0,
+            cause: RrcEstablishmentCause::MoSignalling,
             subscription: None,
             smfs: Smfs::default(),
         };
@@ -517,6 +520,7 @@ impl Network {
         let expected = self.connections.try_into().unwrap();
         let log = self.n2(InitialUeMessage {
             ran_ue_id: ran_id(expected),
+            establishment_cause: Some(self.cause),
             ..first_message(area, nas)
         });
         let Some(Event::PhoneConnected { phone, gnb: GNB }) = log.reported.first() else {

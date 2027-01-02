@@ -76,7 +76,7 @@ impl Amf {
                     default_dnn,
                     needs_gnb,
                 } = choice;
-                if let Some(wait) = self.holds_session_back(smf, ctx) {
+                if let Some(wait) = self.holds_session_back(id, smf, ctx) {
                     let congested = (GmmCause::Congestion, Some(wait));
                     return self.send_back(id, supi, session, payload, congested, ctx);
                 }
@@ -88,6 +88,7 @@ impl Amf {
                     dnn: dnn.unwrap_or(default_dnn),
                     nas: payload,
                     gnb: self.gnb_of(id).filter(|_| needs_gnb),
+                    has_priority: self.phones.has_priority(id),
                     recovery_time: self.recovery_time,
                 };
                 let topic = Topic::Creation(supi, session);

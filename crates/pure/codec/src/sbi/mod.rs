@@ -183,3 +183,11 @@ impl fmt::Debug for Challenge {
         write!(f, "Challenge {{ rand: {rand:032x}, autn: {autn:032x} }}")
     }
 }
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes a reference"
+)]
+const fn is_false(it: &bool) -> bool {
+    !*it
+}

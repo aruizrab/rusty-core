@@ -11,7 +11,8 @@ use rusty_core_types::{Dnn, Guami, PduSessionId, Plmn, Snssai, Supi};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Operation, RecoveryTime, Request, Response, ResponseTo, nsmf::SmContextRef, nudm::DefaultQos,
+    Operation, RecoveryTime, Request, Response, ResponseTo, is_false, nsmf::SmContextRef,
+    nudm::DefaultQos,
 };
 use crate::session::{Ambr, FlowRates, PacketsOf, SessionType};
 
@@ -267,14 +268,6 @@ pub struct SmPolicy {
     /// `pccRules`: what gets a flow of its own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub flows: Vec<FlowRule>,
-}
-
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "serde passes a reference"
-)]
-const fn is_false(it: &bool) -> bool {
-    !*it
 }
 
 /// A `UsageMonitoringData` for a whole session (TS 29.512 §5.6.2.12).

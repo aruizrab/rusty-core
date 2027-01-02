@@ -252,6 +252,8 @@ struct Core {
     network: Network,
     last: u64,
     amf_started: RecoveryTime,
+    /// Whether the phones go before others.
+    have_priority: bool,
     /// What the AMF passed on last, which the phone and the gNB answer.
     passed_on: Option<RequestId>,
     /// Whether nobody answers what it says about the end of a session.
@@ -272,6 +274,7 @@ impl Core {
             network,
             last: 0,
             amf_started: RecoveryTime::ZERO,
+            have_priority: false,
             passed_on: None,
             confirms_nothing: false,
         }
@@ -368,6 +371,7 @@ impl Core {
             dnn: dnn.parse().unwrap(),
             nas,
             gnb: Some("000001/24".parse().unwrap()),
+            has_priority: self.have_priority,
             recovery_time: self.amf_started,
         };
         let id = self.next();
@@ -1204,6 +1208,42 @@ fn a_upf_with_too_much_to_do_gets_fewer_sessions() {
     core.sent();
     core.reported();
     core.opened(3);
+}
+
+/// Whoever it is that has too much to do (TS 23.501 §5.19.7.1, TS 29.244 §6.2.4.5.1).
+#[test]
+fn sessions_with_priority_are_not_held_back() {
+    for has_priority in [true, false] {
+        for upf_is_busy in [true, false] {
+            let mut core = Core::with(smf::Config {
+                back_off: Some(Duration::from_mins(10)),
+                ..config()
+            });
+            core.have_priority = has_priority;
+            if upf_is_busy {
+                let now = core.network.now;
+                let overload = core.network.upf.overload();
+                *overload = OwnOverload::new(Some(Duration::from_millis(10)));
+                overload.set(true, now);
+                core.network.run(SECONDS);
+                // The SMF hears of it with the answer about this one.
+                core.opened(1);
+                core.sent();
+            } else {
+                core.network
+                    .arrive_at_smf(OPERATOR, Message::Overloaded(true));
+            }
+            if has_priority {
+                core.opened(2);
+                continue;
+            }
+            core.create(2);
+            if upf_is_busy {
+                core.answer_question(Ok(subscription()));
+            }
+            core.assert_told_to_wait();
+        }
+    }
 }
 
 /// It also says so when a packet waits for a phone.

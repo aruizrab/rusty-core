@@ -53,15 +53,17 @@ impl Amf {
                     kind,
                     is_repeated: false,
                 });
-                let may_wait = !Wish::Registration(kind).is_urgent(cause);
-                self.begin(id, octets, (&request, was_protected), may_wait, ctx);
+                let urgency = Wish::Registration(kind).urgency(cause);
+                self.phones.comes_for(id, urgency);
+                self.begin(id, octets, (&request, was_protected), true, ctx);
             }
             Ok((nas::Message::DeregistrationRequest(request), _)) => {
                 self.leave_from_idle(id, octets, &request, ctx);
             }
             Ok((nas::Message::ServiceRequest(request), _)) => {
-                let may_wait = !Wish::Service(request.kind).is_urgent(cause);
-                self.begin_service(id, octets, &request, may_wait, ctx);
+                let urgency = Wish::Service(request.kind).urgency(cause);
+                self.phones.comes_for(id, urgency);
+                self.begin_service(id, octets, &request, ctx);
             }
             Ok(_) => {
                 ctx.emit(|| Event::UnexpectedNas(id));
@@ -73,19 +75,19 @@ impl Amf {
         }
     }
 
-    /// Begins with a request on a connection that is not protected yet. If it `may_wait`, the AMF can turn the phone
-    /// away.
+    /// Begins with a request on a connection that is not protected yet. If it `is_first` there, the AMF can turn the
+    /// phone away.
     fn begin(
         &mut self,
         id: AmfUeNgapId,
         octets: &[u8],
         (request, was_protected): (&RegistrationRequest, bool),
-        may_wait: bool,
+        is_first: bool,
         ctx: &mut Ctx<'_, Self>,
     ) {
         let tmsi = self.tmsi_in(&request.identity);
         let recognized = self.recognize(id, octets, tmsi, request.key_set, ctx);
-        if may_wait && self.turns_away(id, Wish::Registration(request.kind), ctx) {
+        if is_first && self.turns_away(id, Wish::Registration(request.kind), ctx) {
             return;
         }
         if let Some((InitialMessage::Registration(request), key_set)) = recognized {

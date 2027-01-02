@@ -665,7 +665,7 @@ pub enum Event {
         #[serde(skip_serializing_if = "Option::is_none")]
         reduction: Option<u8>,
     },
-    /// The AMF takes all phones again.
+    /// The AMF takes all phones again, or did not say which ones it does not want.
     AmfRecovered,
     /// The gNB has what it needs from the AMF to serve a phone.
     PhoneContextSetUp {

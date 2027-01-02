@@ -17,7 +17,7 @@ use crate::{
 };
 
 impl Amf {
-    /// Handles a service request that starts a connection. If it `may_wait`, the AMF can turn the phone away.
+    /// Handles a service request that starts a connection. The AMF can turn the phone away.
     ///
     /// If the AMF cannot tell with its keys who that is, or the phone is not registered, the
     /// phone has to register from the start (§5.6.1.5). What the AMF knows about the phone
@@ -27,7 +27,6 @@ impl Amf {
         id: AmfUeNgapId,
         octets: &[u8],
         request: &ServiceRequest,
-        may_wait: bool,
         ctx: &mut Ctx<'_, Self>,
     ) {
         let kind = request.kind;
@@ -36,7 +35,7 @@ impl Amf {
         let identity = request.identity;
         let tmsi = self.tmsi_of_service(request);
         let recognized = self.recognize(id, octets, tmsi, request.key_set, ctx);
-        if may_wait && self.turns_away(id, congestion::Wish::Service(kind), ctx) {
+        if self.turns_away(id, congestion::Wish::Service(kind), ctx) {
             return;
         }
         let (Some((InitialMessage::Service(request), key_set)), Some(supi)) =

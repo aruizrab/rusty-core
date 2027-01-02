@@ -319,6 +319,7 @@ fn passes_messages_between_phone_gnb_and_smf() {
         dnn: "internet".parse().unwrap(),
         nas: container(0xC1),
         gnb: Some("000001/24".parse().unwrap()),
+        has_priority: false,
         recovery_time: RecoveryTime::ZERO,
     };
     assert_eq!(request.operation, expected);

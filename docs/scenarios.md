@@ -2230,7 +2230,7 @@ a time for which they stay away (TS 24.501 §5.3.9).
   time. So let a run last longer than 30 minutes if you want to see all of them come back.
 - **A short `back_off` can make it worse**, because the AMF needs its `time` for each phone that it turns away too. With
   `2s`, 300 phones that come back in the same second can keep an AMF that needs `5ms` for a message full for good.
-- **Some are never turned away:** phones that are already connected, that the network calls, that leave, or that have an
+- **The AMF never turns some away:** phones that are already connected, that the network calls, that leave, or that have an
   emergency or a high priority.
 - **A phone that is turned away stays registered** if it was. It keeps its data sessions, but cannot use them meanwhile.
 
@@ -2240,8 +2240,13 @@ hears of them (TS 38.413 §8.7.7):
 - **First half of them, then more.** As long as the AMF is full, it asks again after each `ask_gnbs`, and each time half
   as many can come as before, down to 1%. Once it is not full any more, twice as many can come each time. At the end it
   sends an `OverloadStop`. The steps are our own choice, because 3GPP leaves them open.
-- **The gNB chooses by chance**, among the phones that the AMF would turn away too. Each of the others has to wait 1 to 16
-  seconds, as in a full cell.
+- **The gNB chooses by chance**, among the phones that want something themselves and have no priority. Each of those that do
+  not get in has to wait 1 to 16 seconds, as in a full cell.
+- **It also turns away phones that want to leave** while they sleep, because it cannot see that (TS 38.413 §8.7.7.2). Such a
+  phone is gone, as it may be (TS 24.501 §5.5.2.2.6 b), but the AMF does not hear of it and has it registered until it misses
+  the phone. With `ask_gnbs: none`, all can leave properly.
+- **A phone that [rests](#quiet-phones) comes back without being asked**, which real gNBs can hold back too (TS 23.501
+  §5.19.5.2).
 - **Each of the two can be turned off alone.** Here is what they do in an AMF that needs `5ms` for a message, when
   phones come to one gNB for the first time within 10 seconds. So many are registered after 5 minutes:
 
@@ -2306,7 +2311,8 @@ reduce their requests (TS 29.500 §6.4.3, and TS 29.244 §6.2.4 for UPFs). Funct
 - **All slices that can be full are held back together**, because one NSACF counts for all. A phone that also wants another
   slice is turned away completely. The AMF only looks at slices with a limit for `phones` and the SMF at those with one
   for `sessions`.
-- **What goes on is not held back**, such as handovers, updates and phones that leave. Neither are urgent requests.
+- **What goes on is not held back**, such as handovers, updates and phones that leave. Neither are phones with an
+  emergency or a high priority, which no scenario has yet.
 - **Another UPF takes the sessions** that a full one does not get, also if it is farther away or a [spare](#upfs-and-servers), because the
   SMF considers the load (TS 23.501 §6.3.3.3). If there is none, the SMF refuses them. If several are full, each
   gets as much less as it asks for, but those that ask for less also take what the others do not get. What others took counts

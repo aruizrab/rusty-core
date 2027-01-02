@@ -530,8 +530,9 @@ sessions together. The gNB counts for itself, so it can drop what the phone and 
 - `steps` has the step with [`change_policy`](scenarios.md#policies-that-change) that sets this rate for the slice and
   direction now, which is the newest if several do. If it is a fault, the row has its [label](#labels). Without any, it is a usual rate, that of the contract, or `IncludedData`.
 
-A gNB reports `PhoneRejected` for each phone that it turns away. If it has no room, `wait` says how many seconds the
-phone has to wait.
+A gNB reports `PhoneRejected` for each phone that it turns away. If it has no room, or the AMF has too much to do, `wait`
+says how many seconds the phone has to wait. `AmfOverloaded` says that [the AMF asked it](scenarios.md#phones-that-the-core-turns-away)
+to turn phones away, and `reduction` how many percent of them. `AmfRecovered` says that all can come again.
 
 A phone can drop a connection and connect to the same gNB again while something from the old connection is still on its
 way. So the first message of the new one has a number, `attempt` in `data`, and the gNB first answers `Heard` with it on

@@ -13,7 +13,7 @@ use rusty_core_codec::{
         Timer as BackOff,
         sm::{EstablishmentReject, SmCause},
     },
-    sbi::nsmf,
+    sbi::nsmf::{self, SmContextRef},
 };
 use rusty_core_node::{Ctx, NodeId};
 use rusty_core_types::{Gather as _, Snssai, collections::BTreeSet};
@@ -41,8 +41,9 @@ impl Smf {
     /// The UPFs that do not get a new session now, because they have too much to do. Another one can take it, because
     /// the SMF considers their load (TS 23.501 §6.3.3.3). Chance decides once for all of them. So if each asks for half
     /// as many, no UPF takes half of the sessions, however many UPFs there are.
-    pub(crate) fn full_upfs(&self, ctx: &mut Ctx<'_, Self>) -> BTreeSet<NodeId> {
-        if self.config.back_off.is_none() {
+    pub(crate) fn full_upfs(&self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) -> BTreeSet<NodeId> {
+        // Sessions with priority are the last to be held back (TS 29.244 §6.2.4.5.1). Here they never are.
+        if self.config.back_off.is_none() || self.data_sessions.has_priority(id) {
             return BTreeSet::new();
         }
         let now = ctx.now();

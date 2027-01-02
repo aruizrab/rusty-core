@@ -94,6 +94,9 @@ struct DataSession {
     plmn: Plmn,
     /// The gNB that the phone used when it asked, as far as the AMF said that.
     gnb: Option<GnbId>,
+    /// Whether it goes before others if there is too much to do.
+    #[serde(default)]
+    has_priority: bool,
     /// The request of the phone that all this answers.
     transaction: Transaction,
     stage: Stage,
@@ -352,6 +355,12 @@ enum End {
 }
 
 impl DataSessions {
+    pub(crate) fn has_priority(&self, id: SmContextRef) -> bool {
+        self.contexts
+            .get(&id)
+            .is_some_and(|session| session.has_priority)
+    }
+
     /// Names and addresses from before a restart must not come again, or late messages and packets
     /// would find the wrong session.
     pub(crate) fn start(&mut self, first_id: u64, since: Duration) {

@@ -14,7 +14,7 @@ use rusty_core_node::HideKeys;
 use rusty_core_types::{Dnn, GnbId, Guami, PduSessionId, Snssai, Supi};
 use serde::{Deserialize, Serialize};
 
-use super::{Operation, RecoveryTime, Request, RequestId, Response, ResponseTo};
+use super::{Operation, RecoveryTime, Request, RequestId, Response, ResponseTo, is_false};
 use crate::{nas::NasContainer, ngap::Transfer};
 
 /// A message of this service, in either direction.
@@ -59,6 +59,7 @@ impl HideKeys for Message {
                         dnn: _,
                         nas: _,
                         gnb: _,
+                        has_priority: _,
                         recovery_time: _,
                     },
             })
@@ -158,6 +159,10 @@ pub struct CreateSmContext {
     /// §5.4.4.9). Absent if the SMF does not need it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gnb: Option<GnbId>,
+    /// Whether the phone connected for an emergency or with priority. The header `3gpp-Sbi-Message-Priority` says that
+    /// (TS 29.500 §6.8.4).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_priority: bool,
     /// When the AMF started. Without it, the SMF would keep the sessions that the AMF forgot
     /// (TS 23.527 §6.4.2).
     pub recovery_time: RecoveryTime,

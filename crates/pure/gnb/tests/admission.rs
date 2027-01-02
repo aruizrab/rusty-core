@@ -244,10 +244,11 @@ fn a_part_of_them_gets_in_until_the_amf_recovers() {
 #[test]
 fn nobody_is_turned_away_without_an_action() {
     let mut bench = Bench::ready();
-    bench.amf(OverloadStart {
+    let did = bench.amf(OverloadStart {
         response: None,
         reduction: LoadReduction::new(99),
     });
+    assert_eq!(did, [Did::Reported(Event::AmfRecovered)]);
     assert_eq!(
         of_a_thousand(&mut bench, RrcEstablishmentCause::MoData),
         1000
