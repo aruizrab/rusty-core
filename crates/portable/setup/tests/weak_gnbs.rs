@@ -171,12 +171,14 @@ fn a_phone_goes_to_another_gnb_and_back() {
 fn a_phone_without_another_gnb_waits() {
     let steps = [
         "ice: {at: 10s, for: 20s, who: west, do: weaken, by: 80}",
-        "ping: {at: 20s, who: one, do: ping}",
+        "old: {at: 20s, who: one, do: ping}",
+        "ping: {at: 29s, who: one, do: ping}",
     ];
     let (simulation, log) = run("[west]", &steps);
-    // The phone answers for its ping, although it was away.
+    // The phone answers for its pings, although it was away.
     let expected = simulation.expected();
     assert!(expected.unpredictable.is_empty() && expected.uncounted_pings.is_empty());
+    // The first ping has waited for too long.
     let expected = [
         (1000, "registered"),
         (11_000, "link failed"),
@@ -231,9 +233,7 @@ fn a_phone_that_rests_goes_elsewhere_or_waits() {
         (22_000, "not resumed"),
         (30_000, "cell found"),
         (30_000, "registered"),
-        (30_000, "answered"),
-        (32_000, "rests"),
-        (40_000, "resumed"),
+        // The early ping is too old by then. Without anything to send, the phone has no connection that could rest.
         (40_000, "answered"),
         (42_000, "rests"),
     ];

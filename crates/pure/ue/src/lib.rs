@@ -285,6 +285,9 @@ pub struct Phone {
     traffic: Option<Box<OwnTraffic>>,
     /// What waits for a user plane, in the order in which it came.
     unsent: Vec<Unsent>,
+    /// Runs while something waits and there is no gNB.
+    #[serde(default)]
+    patience: Option<TimerId>,
     /// Only for a phone that misbehaves, because an honest one needs nothing of it.
     misbehaving: Option<Box<Misbehaving>>,
     /// Only for a phone that moves, so that the others need no memory for it.
@@ -510,6 +513,7 @@ impl Phone {
             pings: Pings::default(),
             traffic: traffic.map(|traffic| Box::new(OwnTraffic::new(traffic, habits))),
             unsent: Vec::new(),
+            patience: None,
             misbehaving: replays.then(Default::default),
             moving: movement.map(|movement| Box::new(Moving::new(movement))),
             listening: None,
@@ -560,6 +564,12 @@ impl Phone {
     pub fn waiting_pings(&self) -> usize {
         let unsent = self.unsent.iter().filter(|unsent| unsent.is_ping());
         unsent.count() + self.pings.waiting()
+    }
+
+    /// How many pings it was told to send, and could not.
+    #[must_use]
+    pub const fn pings_not_sent(&self) -> u64 {
+        self.pings.not_sent()
     }
 
     /// How many of its pings were answered.
@@ -889,6 +899,7 @@ impl Phone {
             Timer::Misbehave => return self.misbehave(ctx),
             Timer::NoRoom => return self.try_again(ctx),
             Timer::Silence => return self.link_failed(ctx),
+            Timer::Patience => return self.drop_old(ctx),
             Timer::FullSlice => return self.slice_may_have_room(ctx),
             Timer::Burst(stream) => return self.burst_is_due(stream, ctx),
             Timer::Count(stream) => return self.count_on(stream, ctx),
