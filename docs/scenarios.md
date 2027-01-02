@@ -2338,7 +2338,8 @@ reduce their requests (TS 29.500 §6.4.3, and TS 29.244 §6.2.4 for UPFs). Funct
 - **If a UPF restarts and no other one has room, sessions wait for it.** All that waited go on at once. That can be too much
   for a slow one, or for another one if the UPF never comes back. A real SMF has the same problem.
 - **A UPF that is far too full is lost anyway.** While it answers something at least every 12 seconds, the SMF waits up to a
-  minute for each answer. If one takes longer, the SMF takes the UPF for dead and ends its sessions. A far too full SMF
+  minute for each answer. If one takes longer or never comes, the SMF takes the UPF for dead and ends its sessions. One never
+  comes if all six copies of a request are lost, for example because the `queue` of the UPF has no room. A far too full SMF
   does that too, because the answers of the UPF wait in its own queue.
 - **An AUSF asks the UDM as before**, because the AMF has already held back for both. An AMF asks nobody, because it has
   the gNBs.
