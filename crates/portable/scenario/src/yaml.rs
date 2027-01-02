@@ -251,6 +251,17 @@ impl Node {
         }
     }
 
+    /// The same map with something else under a key that it has.
+    pub(crate) fn with(&self, name: &str, value: Self) -> Self {
+        let mut changed = self.clone();
+        if let Yaml::Map(map) = &mut changed.value
+            && let Some((_, old)) = map.iter_mut().find(|(key, _)| key.name() == name)
+        {
+            *old = value;
+        }
+        changed
+    }
+
     /// The text of a key. Nothing if it holds others, which no name does.
     pub(crate) fn name(&self) -> &str {
         match &self.value {

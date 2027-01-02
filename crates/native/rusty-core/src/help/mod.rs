@@ -65,8 +65,8 @@ Usage:
   rusty-core call [<option>...] [<call> [<field>=<value>...]]
                                        Make a call of the control API of a live core
   rusty-core validate <file>           Check a scenario without running it
-  rusty-core presets [<name>]          List the profiles of phones that a scenario can
-                                       use by their names, or print one of them
+  rusty-core presets [<name>]          List the profiles of phones and the limits that a
+                                       scenario can use by name, or print one of them
   rusty-core schema                    Print the JSON Schema of scenario files
   rusty-core --version                 Print the version
   rusty-core <command> --help          Explain a command, with its options and their

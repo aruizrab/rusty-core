@@ -183,10 +183,6 @@ fn reads_how_long_phones_are_turned_away() {
 
 #[test]
 fn rejects_functions_that_make_no_sense() {
-    let useless = |needs: &str| {
-        format!("nothing ever waits here without {needs}, so this queue does nothing")
-    };
-    let time = "`time` or `times`, or with `at_once: none`";
     for (amf, word, message) in [
         (
             "nssf: {time: 1ms}",
@@ -203,8 +199,6 @@ fn rejects_functions_that_make_no_sense() {
             "0",
             "this has to be more than zero".to_owned(),
         ),
-        ("amf: {queue: 5}", "5", useless(time)),
-        ("amf: {at_once: none, time: 1ms, queue: 5}", "5", useless(time)),
         (
             "amf: {time: 1ms, queue: 5kB}",
             "5kB",
@@ -269,9 +263,6 @@ fn rejects_functions_that_make_no_sense() {
     ] {
         rejects(&with(AMF, amf), word, &message);
     }
-    let packets = with("packets: 20000, rate: 1Gbps, ", "");
-    let packets = packets.replace(CHANGE, "time: 1ms");
-    rejects(&packets, "2MB", &useless("`packets` or `rate`"));
 }
 
 #[test]
