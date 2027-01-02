@@ -804,7 +804,7 @@ a `register` of the same moment is lost. So leave some time between these steps 
 
 A phone only does this while it is registered. If it has lost its connection, it first asks the
 core for a new one, also to send a `ping` or traffic in a session that it has. What it wants to send
-waits until the core has connected the session again. If a step is not possible, the phone reports
+waits until the core has connected the session again, but [not for long without a gNB](#gnbs-that-fail). If a step is not possible, the phone reports
 that it could not. The same happens if the session is in use already, or if the network told
 the phone to wait before it asks again. A phone that a step registers again starts without data
 sessions.
@@ -863,7 +863,7 @@ timeline:
   are in their flows again afterwards.
 - **At the very moment of a change**, what is due then in the traffic of before may still be sent. What a host is late
   with then, because the phone had no connection to order it, is not. What the phone was about to send while it had no
-  connection goes out as soon as it has one, but no more than 32 bursts. It reports the others as not sent. If a change
+  connection goes out as soon as it has one, but no more than 32 bursts, and [without a gNB](#gnbs-that-fail) only the newest. It reports the others as not sent. If a change
   of a host's stream is shorter than the way to that host, a burst in between can come twice.
 - **`validate` does not check whether each of these phones opens the session.** Those without
   `open_session_after` only do so if a step says so.
@@ -1828,8 +1828,8 @@ So a study of which phone suffers needs `real_packets: "100%"`.
 A stream starts when the phone opens its data session, stops when the phone loses that, and starts over with the next
 one, with other random numbers. All end one second before the run, so that everything arrives. A phone that cannot send a
 burst, for example because the core does not answer, reports that and drops it. That is not a failure of the run, but its
-last line says how many there were. A phone that hears [no gNB](#gnbs-that-fail) keeps up to 32 bursts and
-pings instead, sends them once it hears one, and drops what is more. That begins when it notices: what it sends in the second before is lost.
+last line says how many there were. A phone that hears [no gNB](#gnbs-that-fail) keeps its
+newest bursts and pings for 1.5 seconds instead, and sends them if it hears one by then. That begins when it notices: what it sends in the second before is lost.
 
 For a stream that the host begins, the phone sends one packet when the stream starts, which tells the host what to
 send and when. That stands for signing in to a server that sends messages. The host goes on if the phone leaves without
@@ -2369,6 +2369,21 @@ reaches it.
   there at once, and so does one that [rests](#quiet-phones).
 - **Without another gNB, a phone waits.** It reports `NoCell`, stays registered (TS 24.501 §5.2.3.2.6), and goes on when a gNB is
   back or it comes to another one. In a scenario without `radio`, a phone knows no gNB but its own.
+- **What a phone wants to send then waits for 1.5 seconds at most.** After that it drops the ping or the burst, with
+  `PingNotSent` or `BurstNotSent`, and the last line of the run counts them.
+  - At most 32 pings and bursts wait at a time, and a newer one takes the place of the oldest. So only the newest ones go
+    out when a gNB is back. From then until the core has connected the session, nothing gets too old, but while 32 wait, the
+    phone drops new ones.
+  - What tells a host to begin or end [a stream](#traffic) waits for as long as it takes, and does not count. What such a
+    stream missed in up to 10 seconds then comes at once.
+  - If a phone loses its gNB while it still waits for the core to connect a session, that attempt fails, and it drops at
+    once all that waited for it, with `NoUserPlane`. That includes what tells a host to begin a stream, which then counts
+    as a burst that was not sent, and what tells it to end one, which nothing reports. Then the host goes on, and the phone
+    tells it again when it gets more of that stream.
+  - The specifications do not say what a phone without a gNB does with its data, and we found no public measurements of real
+    phones. So this is our choice: the longest time that a network can name for a phone to drop a packet that it cannot
+    send, without the extensions and `infinity` (`discardTimer`, TS 38.331 §6.3.2, TS 38.323 §5.3). An app that sends again
+    what got lost is not simulated.
 - **A phone does not try to go on with its connection elsewhere**, as with an RRC re-establishment (TS 38.331 §5.3.7). It makes a
   new one, and what was on its way is lost.
 - **The AMF notices after 20 seconds**, because the gNB does not answer any more. That is our choice: with the settings of

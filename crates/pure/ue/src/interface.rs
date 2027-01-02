@@ -571,6 +571,8 @@ pub enum Timer {
     RestUpdate,
     /// T319: the gNB did not answer a phone that rested and wants to come back.
     Resume,
+    /// Something has waited too long for a gNB.
+    Patience,
 }
 
 /// Why a phone refuses a challenge that comes with EAP (TS 24.501 §5.4.1.2.2.4).
@@ -926,6 +928,8 @@ pub enum SendFailure {
     /// The session has no user plane, and the phone does not ask for one, because T3525 runs: the
     /// network did not answer its last service requests (TS 24.501 §5.6.1.7 a).
     Pausing,
+    /// The phone hears no gNB, and this waited for too long, or too much else did.
+    NoCell,
     /// The phone has no IPv4 address in the session.
     NoIpv4Address,
     /// The rules of the session do not say in which flow to send it.
@@ -939,6 +943,7 @@ impl fmt::Display for SendFailure {
             Self::NotOpen => "the session is not open",
             Self::NoUserPlane => "the session has no user plane",
             Self::Pausing => PAUSING,
+            Self::NoCell => "the phone hears no gNB",
             Self::NoIpv4Address => "the phone has no IPv4 address",
             Self::NoFlow => "the phone does not know which flow to use",
         })

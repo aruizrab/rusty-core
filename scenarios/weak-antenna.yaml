@@ -4,8 +4,8 @@
 #
 # The visitors walk around in the area of three gNBs. The middle one gets weaker little by little. Those who
 # have a connection to it are handed over to the others, or lose it if they hear no gNB well enough. The
-# meter does not move, may use only the middle one, and is far from it. So it loses the network, keeps its
-# pings for later, and is back once the ice has gone. The format is described in docs/scenarios.md.
+# meter does not move, may use only the middle one, and is far from it. So it loses the network, drops its
+# pings after a moment, and is back once the ice has gone. The format is described in docs/scenarios.md.
 format: 2
 seed: 1
 
