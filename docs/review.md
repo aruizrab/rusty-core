@@ -103,6 +103,13 @@ request.
   withdraw a blocking one.
 - **`CHANGES NEEDED` needs another review** after the fixes, by another fresh
   reviewer.
+- **That review is a short one if only texts or tests were wrong.** The reviewer then looks at what changed since the last
+  review, and not at the whole change again. The reviewer, not the author, checks that all of this is true:
+  - The last review is from the maintainer's account, which agents use, and its text starts with `Independent review:`.
+    Anyone can post a review, and GitHub also lists replies on threads as reviews. Neither counts.
+  - None of its blocking findings is about what the program does. If two reviewed the same commit, that holds for both.
+  - Since the commit on its `Commit:` line, only documentation, comments and tests have changed, besides clean merges from
+    `main`.
 - **`PASS` covers the commit it names.** Any later commit needs a new review,
   except a clean merge from `main`. Whoever merges the pull request confirms
   that the merge commit adds nothing of its own. Its parents must be the
