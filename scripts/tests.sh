@@ -310,7 +310,9 @@ notes() { # version
 }
 printf '%s\n' '# Changelog' '## [Unreleased]' '- Later' '' '## [1.1.0] - 2027-02-01' '' 'Text that' 'wraps.' '' \
   '### Added' '' '- One [file](docs/a.md)' '  and [more](docs/b.md#c), [web](https://example.com/x).' '- Two' \
-  '  that runs' '' '  ```sh' '  one' '    two' '' '  # three' '  ```' '  and goes' '  on.' '' \
+  '  that runs' '' '  ```sh' '  one' '    two' '' '  # three' \
+  '  [0-9](\.[0-9])' '  ````' '  and goes' '  on.' '' \
+  '~~~~' a '~~~' b '~~~~' '````' '```' c '````' \
   '## [1.0.0]' '- No date' '## [0.9.0] - 2027-01-01' '### Added' '[1.1.0]: https://example.com' >"$specs/changelog.md"
 files=https://github.com/aruizrab/rusty-core/blob/v1.1.0
 expect "release notes are unwrapped, with links that work" "Text that wraps.
@@ -325,8 +327,19 @@ expect "release notes are unwrapped, with links that work" "Text that wraps.
     two
 
   # three
-  \`\`\`
-  and goes on." "$(notes 1.1.0)"
+  [0-9](\.[0-9])
+  \`\`\`\`
+  and goes on.
+
+~~~~
+a
+~~~
+b
+~~~~
+\`\`\`\`
+\`\`\`
+c
+\`\`\`\`" "$(notes 1.1.0)"
 expect "a release without a date is refused" refused "$(notes 1.0.0)"
 expect "a release without changes is refused" refused "$(notes 0.9.0)"
 expect "a release that the changelog does not have is refused" refused "$(notes 1.1)"

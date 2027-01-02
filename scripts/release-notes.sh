@@ -15,19 +15,36 @@ heading=$(grep -F "## [$version]" "$changelog" || true)
   exit 1
 }
 
+# Lines of code get a mark, \001, so that sed leaves their links alone.
 notes=$(
   awk -v heading="$heading" '
     $0 == heading { on = 1; next }
     /^## / || /^\[[^]]+\]: / { on = 0 }
     !on { next }
-    /^ *```/ { code = !code; print line; line = $0; next }
-    code { print line; line = $0; next }
+    fence != "" {
+      print "\001" $0
+      end = $0
+      gsub(/[ \t\r]/, "", end)
+      if (index(end, fence) == 1 && end ~ /^(`+|~+)$/) { fence = ""; closed = 1 }
+      next
+    }
+    /^ *(```+[^`]*|~~~+.*)$/ {
+      if (!closed) print line
+      closed = 0
+      fence = $0
+      sub(/^ +/, "", fence)
+      match(fence, /^(`+|~+)/)
+      fence = substr(fence, 1, RLENGTH)
+      print "\001" $0
+      next
+    }
+    closed { line = $0; closed = 0; next }
     /^ *$/ || /^#/ || /^ *[-*] / { print line; line = $0; next }
-    line == "" || line ~ /^ *```$/ { print line; line = $0; next }
+    line == "" { print line; line = $0; next }
     { sub(/^ +/, ""); line = line " " $0 }
-    END { print line }
+    END { if (!closed) print line }
   ' "$changelog" |
-    sed -E "/./,\$!d; s,\]\(([^):#]+(#[^)]*)?)\),](${files}/\1),g"
+    sed -E "/./,\$!d; /^\x01/ { s///; b; }; s,\]\(([^):#]+(#[^)]*)?)\),](${files}/\1),g"
 )
 grep -q '^ *[-*] ' <<<"$notes" || {
   echo "error: the changelog lists nothing for $version" >&2
