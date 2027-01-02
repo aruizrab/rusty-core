@@ -204,7 +204,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
           ref: refs/heads/main
-      # Otherwise it was made on main, where the last job of CI does the rest.
+      # If this is repeated later, the release can be back already.
       - run: |
           gh auth setup-git
           under_way=$(scripts/release-under-way.sh)
