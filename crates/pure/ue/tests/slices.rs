@@ -328,6 +328,112 @@ fn a_phone_that_got_no_slice_registers_again_after_some_time() {
     assert_eq!(bench.wait(Duration::from_mins(100)), []);
 }
 
+/// A phone that registers again, which shows at once what it asks for, and is rejected.
+fn turned_away(reject: RegistrationReject) -> (Bench, Vec<Did>) {
+    let (mut bench, _) = told_of_full(accept_with_full(&[1, 2, 3], &[]));
+    assert_eq!(asks_for(&mut bench), Some(slices(&[1, 2, 3])));
+    let did = bench.protected(reject);
+    (bench, did)
+}
+
+/// A phone that is not registered asks again every 12 minutes for a slice that is away, and earlier for a full one.
+/// Then it asks for both (§4.6.2.2 c and §5.2.2.3.3).
+#[test]
+fn a_phone_that_got_no_slice_asks_again_for_one_that_is_away() {
+    let away = |slice| refused(slice, SliceRefusal::NotInArea);
+    let gone = |slice| refused(slice, SliceRefusal::NotInNetwork);
+    let full = |slice, seconds| full(slice, Some(Timer::Seconds(seconds)));
+    for (others, seconds, asked) in [
+        ([away(1), away(2), away(3)], 720, [1, 2, 3].as_slice()),
+        ([away(1), gone(2), gone(3)], 720, &[1]),
+        ([away(1), full(2, 40), full(3, 50)], 40, &[1, 2]),
+        ([full(1, 40), away(2), gone(3)], 40, &[1, 2]),
+    ] {
+        let reject = || RegistrationReject {
+            cause: REFUSED,
+            refused_slices: others.to_vec(),
+            extended_refusals: true,
+            wait: None,
+        };
+        let (mut bench, did) = turned_away(reject());
+        let after = Duration::from_secs(seconds);
+        // Only once.
+        let plans = (did.iter()).filter(|it| matches!(it, Did::Reported(Event::WillRetry { .. })));
+        let plans: Vec<_> = plans.collect();
+        assert_eq!(plans, [&Did::Reported(Event::WillRetry { after })]);
+        for _ in 0..3 {
+            bench.radio(Downlink::Release);
+            assert_eq!(bench.wait(Duration::from_secs(seconds - 1)), []);
+            let did = bench.wait(Duration::from_secs(1));
+            assert_eq!(requested(&mut bench, &did), Some(slices(asked)));
+            bench.protected(reject());
+        }
+        // Nothing is left of its plan when it leaves.
+        bench.radio(Downlink::Release);
+        tell(&mut bench, Command::Deregister);
+        assert_eq!(bench.wait(Duration::from_mins(100)), [], "{others:?}");
+    }
+    // Nobody brings back what the network does not have.
+    let (mut bench, _) = turned_away(RegistrationReject {
+        refused_slices: [1, 2, 3].map(gone).to_vec(),
+        ..RegistrationReject::new(REFUSED)
+    });
+    bench.radio(Downlink::Release);
+    assert_eq!(bench.wait(Duration::from_mins(100)), []);
+}
+
+/// The slices that it was refused still count then (§5.5.1.2.5, cause 62).
+#[test]
+fn a_phone_that_is_told_to_register_does_not_wait_any_more() {
+    let others = [1, 2, 3].map(|slice| refused(slice, SliceRefusal::NotInArea));
+    let (mut bench, _) = turned_away(RegistrationReject {
+        refused_slices: others.to_vec(),
+        ..RegistrationReject::new(REFUSED)
+    });
+    bench.radio(Downlink::Release);
+    bench.wait(Duration::from_mins(5));
+    assert_eq!(asks_for(&mut bench), None);
+    bench.protected(RegistrationReject::new(GmmCause::NoSuitableCells));
+    bench.radio(Downlink::Release);
+    assert_eq!(bench.wait(Duration::from_mins(100)), []);
+}
+
+/// It is not registered, but that makes no difference for what it asks for when it comes again.
+#[test]
+fn a_phone_that_is_told_to_leave_while_it_waits_forgets_what_was_away() {
+    let others = [1, 2, 3].map(|slice| refused(slice, SliceRefusal::NotInArea));
+    let (mut bench, _) = turned_away(RegistrationReject {
+        refused_slices: others.to_vec(),
+        ..RegistrationReject::new(REFUSED)
+    });
+    bench.radio(Downlink::Release);
+    tell(&mut bench, Command::Deregister);
+    assert_eq!(asks_for(&mut bench), Some(slices(&[1, 2, 3])));
+}
+
+/// Anyone could have sent the second rejection. The phone waits only for the end of its doubt (§5.3.20.2), although
+/// it still knows that its slices are away.
+#[test]
+fn a_phone_that_doubts_a_rejection_does_not_wait_for_a_slice_too() {
+    let others = [1, 2, 3].map(|slice| refused(slice, SliceRefusal::NotInArea));
+    let (mut bench, _) = turned_away(RegistrationReject {
+        refused_slices: others.to_vec(),
+        ..RegistrationReject::new(REFUSED)
+    });
+    bench.radio(Downlink::Release);
+    assert_eq!(asks_for(&mut bench), None);
+    let did = bench.plain(RegistrationReject::new(REFUSED));
+    let plans = did.iter().filter_map(|it| match it {
+        Did::Reported(Event::WillRetry { after }) => Some(*after),
+        _ => None,
+    });
+    let plans: Vec<_> = plans.collect();
+    assert!(
+        matches!(plans[..], [after] if after >= Duration::from_mins(30)),
+        "{did:?}"
+    );
+}
+
 /// Until the network accepts an update, the phone asks for nothing else (§5.1.3.2.1.4.4 and §5.5.1.3.5, cause 62).
 /// How long that takes depends on why it got no slice.
 #[test]
