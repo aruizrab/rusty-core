@@ -86,8 +86,8 @@ place of `main`, an agent may approve the runs of these two pull requests of our
 
 Afterwards the agent tells the maintainer how it went, and asks whether this holds from then on. Until the answer, no agent
 publishes a second one this way. What is picked into a release branch gets a review and all checks, as on `main`. No agent
-pushes to a release branch, or to the branches of these pull requests, except to delete a release branch that is
-[given up](docs/releasing.md#give-a-branch-up), or to create one again at the tag of its release.
+pushes to a release branch, or to the branches of these pull requests, except to delete those of a release that is
+[given up](docs/releasing.md#give-a-branch-up), or to create a release branch again at the tag of its release.
 
 Two more decisions wait, which follows from delegating at all. Agents cannot extend their own
 authority, so a change that removes or weakens this section, the review rules or

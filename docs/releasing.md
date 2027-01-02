@@ -15,7 +15,8 @@ mix them: while a release branch exists, `main` makes no release and no candidat
 | Release candidate, such as `v0.3.0-rc.1` | The maintainer, or an agent when something is worth testing | Starts a workflow |
 
 An agent that prepares a release writes that on [issue #938](https://github.com/aruizrab/rusty-core/issues/938), and again
-when it is published, so that no second one begins.
+when it is published, so that no second one begins. Where this page tells others to wait, it writes that at the top of the
+issue below a heading that begins with `# STOP`, which `scripts/main-state.sh` shows to whoever wants to merge.
 
 Before 1.0, releases are small and frequent, so that people can soon use what is new. A release is due once
 something new is worth using, and at the latest when a new feature has waited two days. It does not wait for other features.
@@ -65,7 +66,8 @@ to change. Compare the last release with the commit where the branch was cut, wh
 `git merge-base origin/main origin/release/<version>` prints. Write it under `Unreleased` in the
 [changelog](../CHANGELOG.md) on `main`, have it reviewed and merged, and [pick it](#3-pick-a-fix-or-the-introduction).
 Until the release is back on `main`, nothing else goes under `Unreleased`. What else is worth more than a title goes into
-[a file of its own](../changelog/README.md), as always.
+[a file of its own](../changelog/README.md), as always. Files in `changelog/` that were there at the cut belong to this
+release: change one only to pick that change too, and do not rename it. Otherwise the release cannot come back to `main`.
 
 ### 3. Pick a fix or the introduction
 
@@ -78,10 +80,13 @@ git switch --create pick-1a2b3c4 origin/release/0.10.0
 git cherry-pick 1a2b3c4
 ```
 
-Push it, and open a pull request **into `release/0.10.0`** with the title that the commit has on `main`, without the number
-at its end. Its description links the same issue. It gets all checks and a [review](review.md) like any other. When you
-merge it, keep the title with the number that GitHub adds. The scripts find the commit on `main` by this title, and refuse
-the whole branch if the change is not the same. So also look whether the introduction is still true after a fix.
+Push it, and open a pull request **into `release/0.10.0`**. Its title is the whole one that the commit has on `main`, **also
+the number at its end**, such as `fix(smf): release the address (#1301)`. The scripts find the commit by it. In the
+description, write `Closes #` with the number of the same issue. It gets all checks and a [review](review.md) like any other, and `pr-policy`
+compares it with the commit on `main`. At the merge, GitHub adds a second number. Keep both:
+`fix(smf): release the address (#1301) (#1302)`.
+
+After a fix, look whether the introduction is still true.
 
 If the cherry-pick conflicts, [give the branch up](#give-a-branch-up).
 
@@ -121,7 +126,7 @@ approve and merge it as in step 4. The agent looks whether the parent of its com
 
 After that, CI on `main` deletes the branch. The tag keeps its commits.
 
-Nobody reviews the pull requests of steps 4 and 5. The check `pr-policy` makes their commits again with our scripts, and
+Nobody reviews the two pull requests of steps 4 and 5. The check `pr-policy` makes their commits again with our scripts, and
 fails if there is any difference. If a person or an agent pushes to one, another workflow, which the pull request cannot
 change, closes it. So do not edit them, and do not tap **Update branch**.
 
@@ -134,7 +139,8 @@ to get out, which cannot be picked. It is too late once the release pull request
 1. Close the release pull request `chore: release <version>`, if it is open.
 2. Delete the branch `release/<version>` under [Branches](https://github.com/aruizrab/rusty-core/branches), or with
    `git push origin --delete release/<version>`.
-3. Start again with step 1. It takes the newest `main`, so compare the introduction with what landed since. The numbers of
+3. Delete `automation/release-<version>` too, if it is there. If the next try has another version, nothing else does that.
+4. Start again with step 1. It takes the newest `main`, so compare the introduction with what landed since. The numbers of
    the candidates go on.
 
 ## Release candidate
@@ -228,22 +234,27 @@ or opens a new one.
   published before all files are signed and uploaded.
 - **The code of a candidate has to change:** fix `main` and start the next one. On a release branch, [pick the
   fix](#3-pick-a-fix-or-the-introduction) first.
-- **Start a release, or the last job of CI on a release branch, stops halfway:** run it again, with the version for the
-  workflow. It does only what is missing.
+- **Start a release stops halfway:** if it has created the branch, run it again with the version. Otherwise run it as before.
+  It does only what is missing. If you had chosen **without introduction**, choose that again.
+- **The last job of CI on a release branch stops halfway:** re-run it.
 - **The release branch is refused because of a commit:** it has something that is not exactly a commit of `main`, or has another
   title. [Give it up](#give-a-branch-up).
-- **Somebody pushed to one of the pull requests of our workflows, so it was closed:** run **Start a release** with the
-  version for that of the release, or wait for the next merge to `main` for the other two.
+- **Somebody pushed to one of the pull requests of our workflows, so it was closed:** for the one into a release branch, run
+  **Start a release** with the version, and with **without introduction** if the release was started like that. For one into
+  `main`, re-run the last job of the newest CI run on `main`.
 - **The pull request that brings a release back cannot be made:** the run says which file of `main` is in the way, because
   somebody changed text that the release was made from. Put that text back on `main`, and what is new into another file in `changelog/`.
 - **A release branch is gone before its release is back on `main`:** create it again at the tag, because the checks look at it:
   `git push origin 'v<version>^{commit}:refs/heads/release/<version>'`.
 - **`main` has a version without a tag while a release branch exists:** somebody merged the release pull request of `main`
-  although it was closed. Revert that commit.
+  although it was closed. Revert that commit, in a pull request whose title begins with `chore:`, because a `revert:` would
+  be news for the next release.
 - **The release on a branch cannot be published, because its CI or its build cannot pass:** the maintainer deletes its draft
-  and its tag, as in the next point. Before that, no other release can start. Then [give the branch up](#give-a-branch-up).
+  under [Releases](https://github.com/aruizrab/rusty-core/releases) and its tag under
+  [Tags](https://github.com/aruizrab/rusty-core/tags), if they exist. While the tag is there, no other release can start. Then
+  [give the branch up](#give-a-branch-up), and repair it on `main`.
 - **The merge made no release:** open the CI run of the merged commit and re-run it.
-- **The same for a release on `main`:** the release was never
+- **A release on `main` cannot be published, because its CI or its build cannot pass:** the release was never
   published, so take it back. The maintainer deletes its draft under
   [Releases](https://github.com/aruizrab/rusty-core/releases) and its tag under
   [Tags](https://github.com/aruizrab/rusty-core/tags), if they exist. Then the pull request with the fix

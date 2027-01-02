@@ -111,8 +111,8 @@ released() { # tag, commit
   : >"$CALLS"
   if PATH=$work/bin:$PATH scripts/check-release.sh "$1" "$2" 2>"$work/log"; then echo pass; else sed 's/^error: //' "$work/log"; fi
 }
-policy() { # head, author, branch, base, commit of the base. Prints why pr-policy refuses it, because any reason would do otherwise.
-  if PR_TITLE='chore: release 0.2.0' PR_BODY='' PR_AUTHOR=$2 PR_BRANCH=$3 PR_IS_FORK=false PR_BASE=${4:-main} \
+policy() { # head, author, branch, base, commit of the base, title, description. Prints why pr-policy refuses it, because any reason would do otherwise.
+  if PR_TITLE=${6:-chore: release 0.2.0} PR_BODY=${7:-} PR_AUTHOR=$2 PR_BRANCH=$3 PR_IS_FORK=false PR_BASE=${4:-main} \
     BASE_SHA=${5:-main} HEAD_SHA=$1 PATH=$work/bin:$PATH scripts/check-pull-request.sh >"$work/log" 2>&1; then echo pass
   else sed -n 's/^::error:://p' "$work/log"; fi
 }
