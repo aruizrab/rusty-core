@@ -454,10 +454,13 @@ another one. This is what happens to phones:
 - One without a connection learns it when it connects again, and one that is being handed over learns it after that.
   A handover into another tracking area can change its slices too.
 - A registered phone that loses all its slices also loses its connection. It registers again at once, and the core
-  rejects that as long as there is no slice for it. A phone with `requested_slices` tries again after 12 minutes, and
+  rejects that as long as there is no slice for it. A phone with `requested_slices` tries again once, after 12 minutes, and
   others wait until they are told to `register`. One that [moves](#movement) also tries again as soon as it uses a
   gNB in another tracking area. With `requested_slices`, it can come back to the area without its slices and be rejected
   there again, and without, it [keeps away](#quiet-phones).
+- Until a phone with `requested_slices` tries again, it sends nothing and opens or closes no data session (TS 24.501
+  §5.1.3.2.1.4.4), also if the slice is back already. A data session that it is told to open meanwhile is opened then. A `ping`
+  and its traffic are not sent, because its sessions end when it registers again.
 - A phone with `requested_slices` that was rejected and is told to `register` before the 12 minutes are over may not ask
   for the slices that it was refused (TS 24.501 §5.5.1.2.5). It gets its default slice, and nothing tells the core that
   it wants others. It asks for them again in another tracking area, or after it left the network.
@@ -500,6 +503,11 @@ A slice needs one of the two. This is what happens when it is full:
   one for each phone. Then the phone asks again by itself, as often as needed. Before that it does not get the slice, also
   not in another tracking area. The same happens if a slice that [went away](#slices-that-go-away) comes back and others
   take all the places.
+- A phone that got no slice at all stops waiting if it registers before its time is over, because it is told to `register` or
+  [moves](#movement) to another tracking area. It may not name the full slice yet (TS 24.501 §5.5.1.2.5, cause 62), so the
+  core rejects it with `NoSuitableCells` if it has no default slice for it. Then the phone has to keep away from that
+  area (cause 15 there), also when its time is over. It comes back if it is told to `register` after that, or if it moves
+  to an area that has not rejected it so. One that moves also tries the others again [after 12 hours](#quiet-phones).
 - A default slice with a limit for `phones` is only for phones that ask for it in `requested_slices` (TS 24.501 §5.5.1.2.4).
   The core rejects a phone that could get nothing else. If it has no `requested_slices`, `validate` says so, and it does not
   come back by itself.

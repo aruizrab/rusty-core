@@ -459,9 +459,9 @@ struct Registered {
     update: Option<Box<Update>>,
     /// Whether T3512 is the only reason for the update.
     only_periodic: bool,
-    /// Whether the phone came to another area, or the core had no time for its update (TS 24.501 §5.5.1.3.5), and
-    /// the network has accepted no update since, also if the phone is back. Then its registration does not count
-    /// (5U2 NOT UPDATED, TS 24.501 §5.1.3.2.2).
+    /// Whether the phone came to another area, or the core had no time for its update or no slice for it
+    /// (TS 24.501 §5.5.1.3.5), and the network has accepted no update since, also if the phone is back. Then its
+    /// registration does not count (5U2 NOT UPDATED, TS 24.501 §5.1.3.2.2).
     is_outdated: bool,
     /// T3512. It runs while the phone has no connection.
     periodic: Option<TimerId>,
