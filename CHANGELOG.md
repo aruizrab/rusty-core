@@ -8,14 +8,26 @@ says how a new section is made.
 
 ## [Unreleased]
 
-A UPF that has more to do than it can is not [taken for dead](docs/scenarios.md#functions-that-ask-others-to-hold-back) any more as
-long as it answers something, so its data sessions stay open.
+One line gives a network [ready-made limits](docs/presets.md#ready-made-limits): those of a stadium, of a normal day, or of a core on a
+small computer. A short fault no longer leaves its [label](docs/datasets.md#labels) on ordinary traffic until the end of the run. And a UPF that has
+more to do than it can is not [taken for dead](docs/scenarios.md#functions-that-ask-others-to-hold-back) any more as long as it answers something, so
+its data sessions stay open.
 
 **If you used 0.11.0:**
 
+- **If you train on `label`, make datasets with faults or misbehaving phones again.** After a short fault, ordinary traffic and other things that
+  go on by the clock could keep its label until the end of the run, in 0.11.0 and every version before.
+  Only the column `label` was wrong. This lists the recordings in `runs`, also those of `batch`, that can be concerned:
+
+  ```sql
+  SELECT DISTINCT filename FROM read_parquet('runs/**/events.parquet', filename = true)
+  WHERE label IS NOT NULL AND (name = 'TrafficChanged' OR kind = 'timer_set' AND name IN ('Burst', 'Push', 'Count',
+    'Inactivity', 'Heartbeat', 'Measurement', 'PeriodicUpdate', 'RestUpdate', 'Renew', 'Rest', 'Period', 'UsageTime'));
+  ```
+
 - **Files with `time` or `times` for a UPF or an SMF,** also in a `change_limits` step: some datasets are worth making again. When one of
   these was very busy, all data sessions of a UPF that still worked could end at once. That happened in 0.10.0 and before too. This lists the
-  recordings in `runs`, also those of `batch`, in which the core gave up a UPF or an SMF, for this reason or because it was really gone:
+  recordings in which the core gave up a UPF or an SMF, for this reason or because it was really gone:
 
   ```sql
   SELECT DISTINCT filename FROM read_parquet('runs/**/events.parquet', filename = true)
@@ -23,7 +35,7 @@ long as it answers something, so its data sessions stay open.
   ```
 
   If the defense of busy functions is off, such a file can also end with fewer data sessions now.
-- **Files with faults on `n4` or `sbi`** that lose or delay messages can give another result, because the core waits longer for an
+- **Files in which messages on `n4` or `sbi` get lost or come late,** for example by a fault, can give another result, because the core waits longer for an
   answer. Recordings that you have are not wrong, but don't mix them with new ones.
 - **Snapshots** that 0.11.0 saved cannot be restored.
 
